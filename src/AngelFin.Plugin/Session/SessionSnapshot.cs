@@ -1,0 +1,61 @@
+namespace AngelFin.Plugin.Session;
+
+/// <summary>
+/// The kind of session event a <see cref="SessionSnapshot"/> was derived from.
+/// </summary>
+public enum SessionEventType
+{
+    PlaybackStart,
+    PlaybackProgress,
+    PlaybackStopped
+}
+
+/// <summary>
+/// A normalized, immutable snapshot of a Jellyfin playback session event
+/// (PLG-004). Downstream consumers (clock, enforcement engine) receive these
+/// instead of touching raw SDK event args.
+/// </summary>
+public sealed record SessionSnapshot
+{
+    /// <summary>The event this snapshot was derived from.</summary>
+    public required SessionEventType EventType { get; init; }
+
+    /// <summary>Jellyfin session id.</summary>
+    public required string SessionId { get; init; }
+
+    /// <summary>Jellyfin user id, when available on the session.</summary>
+    public string? UserId { get; init; }
+
+    /// <summary>The playing item's id (Jellyfin internal id).</summary>
+    public required Guid ItemId { get; init; }
+
+    /// <summary>Client play session id, when reported.</summary>
+    public string? PlaySessionId { get; init; }
+
+    /// <summary>Media source id, when reported.</summary>
+    public string? MediaSourceId { get; init; }
+
+    /// <summary>Client-reported playback position in ticks (10,000,000 per second). Null when unknown.</summary>
+    public long? PositionTicks { get; init; }
+
+    /// <summary>Whether the client reported itself paused (progress events only, when known).</summary>
+    public bool? IsPaused { get; init; }
+
+    /// <summary>The selected audio stream index, when reported.</summary>
+    public int? AudioStreamIndex { get; init; }
+
+    /// <summary>Languages of the item's audio streams (in stream order).</summary>
+    public IReadOnlyList<string> AudioLanguages { get; init; } = Array.Empty<string>();
+
+    /// <summary>The item's TMDB id, when present in ProviderIds.</summary>
+    public string? TmdbId { get; init; }
+
+    /// <summary>The item's IMDb id, when present in ProviderIds.</summary>
+    public string? ImdbId { get; init; }
+
+    /// <summary>Whether playback ran to completion (stop events only).</summary>
+    public bool? PlayedToCompletion { get; init; }
+
+    /// <summary>When the server observed the event (UTC).</summary>
+    public required DateTimeOffset ObservedAtUtc { get; init; }
+}

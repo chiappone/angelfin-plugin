@@ -1,0 +1,51 @@
+using MediaBrowser.Model.Entities;
+
+namespace AngelFin.Plugin.Session;
+
+/// <summary>
+/// Pure mapping from raw Jellyfin session event data to <see cref="SessionSnapshot"/>.
+/// Values are passed as primitives/collections extracted by the adapter so this
+/// class stays unit-testable without a live server or item database.
+/// </summary>
+public static class SessionSnapshotMapper
+{
+    /// <summary>Audio stream language codes derived from the item's media streams.</summary>
+    public static IReadOnlyList<string> AudioLanguages(IEnumerable<MediaStream>? streams) =>
+        streams?.Where(s => s.Type == MediaStreamType.Audio)
+            .Select(s => s.Language ?? string.Empty)
+            .ToArray() ?? Array.Empty<string>();
+
+    public static SessionSnapshot FromEvent(
+        SessionEventType eventType,
+        string sessionId,
+        string? userId,
+        Guid itemId,
+        string? playSessionId,
+        string? mediaSourceId,
+        long? positionTicks,
+        bool? isPaused,
+        int? audioStreamIndex,
+        IEnumerable<MediaStream>? mediaStreams,
+        DateTimeOffset observedAtUtc,
+        bool? playedToCompletion = null,
+        IReadOnlyDictionary<string, string>? providerIds = null)
+    {
+        return new SessionSnapshot
+        {
+            EventType = eventType,
+            SessionId = sessionId,
+            UserId = userId,
+            ItemId = itemId,
+            PlaySessionId = playSessionId,
+            MediaSourceId = mediaSourceId,
+            PositionTicks = positionTicks,
+            IsPaused = isPaused,
+            AudioStreamIndex = audioStreamIndex,
+            AudioLanguages = AudioLanguages(mediaStreams),
+            TmdbId = providerIds is not null && providerIds.TryGetValue("Tmdb", out var tmdb) ? tmdb : null,
+            ImdbId = providerIds is not null && providerIds.TryGetValue("Imdb", out var imdb) ? imdb : null,
+            PlayedToCompletion = playedToCompletion,
+            ObservedAtUtc = observedAtUtc
+        };
+    }
+}
