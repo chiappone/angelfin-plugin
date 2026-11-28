@@ -1,0 +1,226 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using AngelFin.Plugin.Execution;
+using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Planning;
+using AngelFin.Plugin.Session;
+using AngelFin.Plugin.Tests.Session;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AngelFin.Plugin.Tests.Execution;
+
+/// <summary>
+/// End-to-end pipeline tests (mocked provider): event source → coordinator →
+/// engines → recording command adapter. Uses the live-test preferences
+/// (muteLead 1500 / muteTail 200 / skipLead 800 / landing 500 / cluster 60s).
+/// Fixture: mute interval 10s–12s (language), skip intervals 60s–70s and
+/// 100s–110s (sexNudity, gap 30s → cluster to 60s–110s).
+/// </summary>
+public class PlaybackEnforcementCoordinatorTests : IDisposable
+{
+    private const string FilterJson = """
+        {
+          "schemaVersion": 1,
+          "filterId": "test-filter",
+          "work": { "tmdbId": 12345, "title": "Test Movie", "year": 2026, "mediaType": "movie" },
+          "edition": { "name": "default", "runtimeMs": 7200000 },
+          "entries": [
+            { "startMs": 10000, "endMs": 12000, "recommendedAction": "mute", "category": "language", "severity": 3 },
+            { "startMs": 60000, "endMs": 70000, "recommendedAction": "skip", "category": "sexNudity", "severity": 4 },
+            { "startMs": 100000, "endMs": 110000, "recommendedAction": "skip", "category": "sexNudity", "severity": 4 }
+          ]
+        }
+        """;
+
+    private static readonly FilterPreferences TestPrefs = new()
+    {
+        MuteLeadMs = 1500,
+        MuteTailMs = 200,
+        SkipLeadMs = 800,
+        SkipLandingMs = 500,
+        ClusterSkipGapMs = 60000
+    };
+
+    private readonly string _tempDir;
+    private readonly FakeSessionEventSource _source = new();
+    private readonly FakeSessionCommandAdapter _adapter = new();
+
+    public PlaybackEnforcementCoordinatorTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "angelfin-coordinator-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempDir);
+        File.WriteAllText(Path.Combine(_tempDir, "filter.json"), FilterJson);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_tempDir, recursive: true); } catch { }
+    }
+
+    private PlaybackEnforcementCoordinator CreateCoordinator()
+    {
+        var loader = new FilterLoader(
+            NullLogger<FilterLoader>.Instance,
+            new FilterLoadOptions { FilterDataDirectory = _tempDir });
+        return new PlaybackEnforcementCoordinator(
+            _source, loader, _adapter, TestPrefs, NullLogger<PlaybackEnforcementCoordinator>.Instance);
+    }
+
+    private static SessionSnapshot Snapshot(
+        SessionEventType type,
+        long? positionTicks = null,
+        string sessionId = "sess-1") => new()
+    {
+        EventType = type,
+        SessionId = sessionId,
+        ItemId = Guid.NewGuid(),
+        PositionTicks = positionTicks,
+        TmdbId = "12345",
+        ObservedAtUtc = DateTimeOffset.UtcNow
+    };
+
+    private void Progress(long positionMs) => _source.Raise(Snapshot(SessionEventType.PlaybackProgress, positionMs * 10_000));
+
+    [Fact]
+    public void Start_MatchesFilter_CreatesSessionState()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Assert.Equal(new[] { "sess-1" }, coordinator.ActiveSessions);
+    }
+
+    [Fact]
+    public void UnknownItem_CreatesNoState()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+
+        var snapshot = Snapshot(SessionEventType.PlaybackStart, 0);
+        _source.Raise(snapshot with { TmdbId = "99999" });
+        _source.Raise(Snapshot(SessionEventType.PlaybackProgress, 1000 * 10_000) with { TmdbId = "99999" });
+
+        Assert.Empty(coordinator.ActiveSessions);
+        Assert.Empty(_adapter.Mutes);
+        Assert.Empty(_adapter.Seeks);
+    }
+
+    [Fact]
+    public void MuteWindow_FiresMute_BeforeInterval_AndUnmutesAfterTail()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Progress(8000); // window starts at 10000-1500=8500 → not yet
+        Assert.Empty(_adapter.Mutes);
+
+        Progress(8600); // inside window → mute
+        Assert.Equal(new[] { "sess-1" }, _adapter.Mutes);
+        Assert.Empty(_adapter.Unmutes);
+
+        Progress(12250); // window ends at 12200 → unmute
+        Assert.Equal(new[] { "sess-1" }, _adapter.Unmutes);
+        Assert.Single(_adapter.Mutes);
+        Assert.Single(_adapter.Unmutes); // exactly one release, no flapping
+    }
+
+    [Fact]
+    public void SkipCluster_SeeksOnce_ToLandingOffset_NoDoubleExecution()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Progress(59300); // trigger from 59200 → seek to 110000+500
+        var seek = Assert.Single(_adapter.Seeks);
+        Assert.Equal(110_500, seek);
+
+        // Client lands at 110500: reconciles in-flight, position at target → no re-seek.
+        Progress(110500);
+        Progress(111000);
+        Assert.Single(_adapter.Seeks);
+    }
+
+    [Fact]
+    public void BackwardSeek_ReArmsSkip_AndFiresAgain()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Progress(59300);
+        Assert.Single(_adapter.Seeks);
+
+        // User seeks backward far below the interval (rearm threshold = landing+lead = 1300ms).
+        Progress(50000);
+        Progress(59300);
+        Assert.Equal(2, _adapter.Seeks.Count);
+        Assert.All(_adapter.Seeks, t => Assert.Equal(110_500, t));
+    }
+
+    [Fact]
+    public void Pause_MidMute_HoldsState_NoFlapping()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Progress(8600);
+        Assert.Single(_adapter.Mutes);
+
+        var paused = Snapshot(SessionEventType.PlaybackProgress, 9000 * 10_000) with { IsPaused = true };
+        _source.Raise(paused);
+        _source.Raise(paused with { ObservedAtUtc = DateTimeOffset.UtcNow.AddSeconds(3) });
+
+        Assert.Single(_adapter.Mutes);
+        Assert.Empty(_adapter.Unmutes);
+    }
+
+    [Fact]
+    public void Stop_ReleasesPluginOwnedMute_AndTearsDown()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Progress(8600);
+        Assert.Single(_adapter.Mutes);
+
+        _source.Raise(Snapshot(SessionEventType.PlaybackStopped));
+        Assert.Single(_adapter.Unmutes);
+        Assert.Empty(coordinator.ActiveSessions);
+    }
+
+    [Fact]
+    public void RestartPlayback_GetsFreshEngines()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Progress(59300);
+        _source.Raise(Snapshot(SessionEventType.PlaybackStopped));
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+        Progress(59300);
+
+        // Fresh skip engine: the seek fires again in the new session.
+        Assert.Equal(2, _adapter.Seeks.Count);
+    }
+
+    /// <summary>Recording IPlaybackCommandAdapter fake.</summary>
+    public sealed class FakeSessionCommandAdapter : IPlaybackCommandAdapter
+    {
+        public List<string> Mutes { get; } = new();
+        public List<string> Unmutes { get; } = new();
+        public List<long> Seeks { get; } = new();
+
+        public void ExecuteMute(string sessionId) => Mutes.Add(sessionId);
+        public void ExecuteUnmute(string sessionId) => Unmutes.Add(sessionId);
+        public void ExecuteSeek(string sessionId, long targetMs) => Seeks.Add(targetMs);
+    }
+}

@@ -1,20 +1,21 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
+using AngelFin.Plugin.Execution;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Planning;
+using AngelFin.Plugin.Session;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Plugins;
 using Microsoft.Extensions.Logging;
 
 namespace AngelFin.Plugin;
 
 /// <summary>
-/// AngelFin plugin entry point (PLG-001).
-/// Provides plugin configuration and owns the local filter-document loader (PLG-002).
+/// AngelFin plugin entry point (PLG-001). Owns the filter-document loader
+/// (PLG-002) and, since PLG-012/PLG-014, the live playback enforcement
+/// pipeline: session events → playback clock → plan compiler → mute/skip
+/// engines → Jellyfin session commands (Mute/Unmute/Seek).
 /// </summary>
 public class AngelFinPlugin : BasePlugin<PluginConfiguration>
 {
@@ -22,10 +23,13 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
 
     private readonly ILogger<AngelFinPlugin> _logger;
     private readonly FilterLoader _filterLoader;
+    private readonly PlaybackEnforcementCoordinator? _coordinator;
 
     public AngelFinPlugin(
         MediaBrowser.Controller.IServerApplicationPaths applicationPaths,
         MediaBrowser.Model.Serialization.IXmlSerializer xmlSerializer,
+        ISessionManager sessionManager,
+        ILoggerFactory loggerFactory,
         ILogger<AngelFinPlugin> logger)
         : base(applicationPaths, xmlSerializer)
     {
@@ -47,16 +51,61 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
             "AngelFin filters loaded: {Loaded} valid, {Quarantined} quarantined",
             loadResult.Loaded.Count,
             loadResult.Quarantined.Count);
+
+        if (Configuration.EnablePlaybackEnforcement)
+        {
+            var prefs = new FilterPreferences
+            {
+                MuteLeadMs = Configuration.MuteLeadMs,
+                MuteTailMs = Configuration.MuteTailMs,
+                SkipLeadMs = Configuration.SkipLeadMs,
+                SkipLandingMs = Configuration.SkipLandingMs,
+                ClusterSkipGapMs = Configuration.ClusterSkipGapMs,
+                Categories = new CategoryToggles
+                {
+                    Language = Configuration.EnableLanguage,
+                    SexNudity = Configuration.EnableSexNudity,
+                    Violence = Configuration.EnableViolence,
+                    Substances = Configuration.EnableSubstances,
+                    Misc = Configuration.EnableMisc
+                }
+            };
+
+            var source = new JellyfinSessionEventSource(
+                new JellyfinSessionPlaybackEvents(sessionManager),
+                loggerFactory.CreateLogger<JellyfinSessionEventSource>());
+            var coordinator = new PlaybackEnforcementCoordinator(
+                source,
+                _filterLoader,
+                new JellyfinPlaybackCommandAdapter(
+                    new JellyfinSessionCommandSurface(sessionManager),
+                    loggerFactory.CreateLogger<JellyfinPlaybackCommandAdapter>()),
+                prefs,
+                loggerFactory.CreateLogger<PlaybackEnforcementCoordinator>());
+
+            coordinator.Start();
+            _coordinator = coordinator;
+        }
+        else
+        {
+            logger.LogInformation("AngelFin playback enforcement is DISABLED by configuration.");
+        }
     }
 
     public override string Name => "AngelFin";
     public override string Description =>
         "Community-powered content filtering: mute or skip unwanted content during playback.";
     public override Guid Id => new(PluginGuid);
+
+    /// <summary>The live enforcement pipeline, when enabled (null when disabled).</summary>
+    public PlaybackEnforcementCoordinator? Coordinator => _coordinator;
 }
 
 /// <summary>
-/// Plugin configuration page fields (PLG-001).
+/// Plugin configuration page fields (PLG-001) plus the PLG-012/PLG-014
+/// enforcement toggle and playback preferences.
+/// NOTE: EnablePlaybackEnforcement currently defaults to TRUE for the live
+/// PLG-012/PLG-014 test phase — flip to false before general release.
 /// </summary>
 public class PluginConfiguration : BasePluginConfiguration
 {
@@ -68,4 +117,19 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Scoped device token for registry authentication (PLG-051).</summary>
     public string DeviceToken { get; set; } = string.Empty;
+
+    /// <summary>Master toggle for live mute/skip enforcement. TRUE while testing (PLG-012/PLG-014).</summary>
+    public bool EnablePlaybackEnforcement { get; set; } = true;
+
+    public long MuteLeadMs { get; set; } = 1500;
+    public long MuteTailMs { get; set; } = 200;
+    public long SkipLeadMs { get; set; } = 800;
+    public long SkipLandingMs { get; set; } = 500;
+    public long ClusterSkipGapMs { get; set; } = 60000;
+
+    public bool EnableLanguage { get; set; } = true;
+    public bool EnableSexNudity { get; set; } = true;
+    public bool EnableViolence { get; set; } = true;
+    public bool EnableSubstances { get; set; } = false;
+    public bool EnableMisc { get; set; } = true;
 }
