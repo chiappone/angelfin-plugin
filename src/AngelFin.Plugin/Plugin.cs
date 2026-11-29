@@ -60,6 +60,7 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
                 MuteTailMs = Configuration.MuteTailMs,
                 SkipLeadMs = Configuration.SkipLeadMs,
                 SkipLandingMs = Configuration.SkipLandingMs,
+                UserSeekGraceMs = (int)Math.Clamp(Configuration.UserSeekGraceMs, 0, 60_000),
                 ClusterSkipGapMs = Configuration.ClusterSkipGapMs,
                 Categories = new CategoryToggles
                 {
@@ -74,12 +75,23 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
             var source = new JellyfinSessionEventSource(
                 new JellyfinSessionPlaybackEvents(sessionManager),
                 loggerFactory.CreateLogger<JellyfinSessionEventSource>());
+            var seekOptions = new SeekTransportOptions
+            {
+                Strategy = ParseSeekStrategy(Configuration.SeekStrategy, logger),
+                HttpBaseUrl = string.IsNullOrWhiteSpace(Configuration.SeekHttpBaseUrl)
+                    ? null
+                    : Configuration.SeekHttpBaseUrl,
+                ApiKey = string.IsNullOrWhiteSpace(Configuration.JellyfinApiKey)
+                    ? null
+                    : Configuration.JellyfinApiKey
+            };
             var coordinator = new PlaybackEnforcementCoordinator(
                 source,
                 _filterLoader,
                 new JellyfinPlaybackCommandAdapter(
                     new JellyfinSessionCommandSurface(sessionManager),
-                    loggerFactory.CreateLogger<JellyfinPlaybackCommandAdapter>()),
+                    loggerFactory.CreateLogger<JellyfinPlaybackCommandAdapter>(),
+                    seekOptions),
                 prefs,
                 loggerFactory.CreateLogger<PlaybackEnforcementCoordinator>());
 
@@ -93,6 +105,28 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
     }
 
     public override string Name => "AngelFin";
+
+    /// <summary>Parses the SeekStrategy config string (BUG 2).</summary>
+    private static SeekStrategy ParseSeekStrategy(string? value, ILogger logger)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "auto":
+            case null:
+            case "":
+                return SeekStrategy.Auto;
+            case "command":
+                return SeekStrategy.Command;
+            case "queryparam":
+            case "query-param":
+                return SeekStrategy.QueryParam;
+            default:
+                logger.LogWarning(
+                    "AngelFin unknown SeekStrategy '{Value}' — falling back to 'auto'", value);
+                return SeekStrategy.Auto;
+        }
+    }
+
     public override string Description =>
         "Community-powered content filtering: mute or skip unwanted content during playback.";
     public override Guid Id => new(PluginGuid);
@@ -126,6 +160,26 @@ public class PluginConfiguration : BasePluginConfiguration
     public long SkipLeadMs { get; set; } = 800;
     public long SkipLandingMs { get; set; } = 500;
     public long ClusterSkipGapMs { get; set; } = 60000;
+
+    /// <summary>
+    /// Grace period (ms) after a manual user seek during which skip firing is
+    /// suppressed, so user seeks inside/near skip blocks are not bounced (BUG 1).
+    /// </summary>
+    public long UserSeekGraceMs { get; set; } = 10_000;
+
+    /// <summary>
+    /// Seek command strategy (BUG 2, Fire TV): "auto" (default) = internal
+    /// command, switching a session to query-param HTTP on a detected
+    /// stop/restart failure; "command" = always internal; "queryParam" =
+    /// always POST /Sessions/{id}/Playing/Seek?seekPositionTicks=N.
+    /// </summary>
+    public string SeekStrategy { get; set; } = "auto";
+
+    /// <summary>Loopback base URL of the local Jellyfin API for the query-param seek leg.</summary>
+    public string SeekHttpBaseUrl { get; set; } = string.Empty;
+
+    /// <summary>Jellyfin API key used for the query-param seek leg (do not commit real keys).</summary>
+    public string JellyfinApiKey { get; set; } = string.Empty;
 
     public bool EnableLanguage { get; set; } = true;
     public bool EnableSexNudity { get; set; } = true;

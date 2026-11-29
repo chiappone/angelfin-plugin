@@ -8,6 +8,7 @@ using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
 using AngelFin.Plugin.Tests.Execution;
 using AngelFin.Plugin.Tests.Session;
+using AngelFin.Plugin.Tests.Playback;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AngelFin.Plugin.Tests.Enforcement;
@@ -87,8 +88,10 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
         """;
 
     private readonly string _tempDir;
+    private readonly FakeTimeProvider _time = new();
     private readonly FakeSessionEventSource _source = new();
     private readonly PlaybackEnforcementCoordinatorTests.FakeSessionCommandAdapter _adapter = new();
+    private long _lastProgressMs;
 
     public PlaybackEnforcementCoordinatorModeTests()
     {
@@ -112,20 +115,27 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             loader,
             _adapter,
             new FilterPreferences { Mode = mode },
-            NullLogger<PlaybackEnforcementCoordinator>.Instance);
+            NullLogger<PlaybackEnforcementCoordinator>.Instance,
+            _time);
     }
 
-    private void Progress(long positionMs) => _source.Raise(new SessionSnapshot
+    private void Progress(long positionMs)
     {
-        EventType = SessionEventType.PlaybackProgress,
-        SessionId = "sess-1",
-        ItemId = Guid.NewGuid(),
-        PositionTicks = positionMs * 10_000,
-        AudioStreamIndex = 0,
-        AudioLanguages = new[] { "eng" },
-        TmdbId = "12345",
-        ObservedAtUtc = DateTimeOffset.UtcNow
-    });
+        var delta = positionMs - _lastProgressMs;
+        _time.Advance(TimeSpan.FromMilliseconds(Math.Max(delta, 100)));
+        _lastProgressMs = positionMs;
+        _source.Raise(new SessionSnapshot
+        {
+            EventType = SessionEventType.PlaybackProgress,
+            SessionId = "sess-1",
+            ItemId = Guid.NewGuid(),
+            PositionTicks = positionMs * 10_000,
+            AudioStreamIndex = 0,
+            AudioLanguages = new[] { "eng" },
+            TmdbId = "12345",
+            ObservedAtUtc = _time.UtcNow
+        });
+    }
 
     [Fact]
     public void ReportOnly_EvaluatesPipeline_ButExecutesNothing()
@@ -143,7 +153,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
-            ObservedAtUtc = DateTimeOffset.UtcNow
+            ObservedAtUtc = _time.UtcNow
         });
 
         // Mute window (8500–12200 with defaults) → would-mute intent.
@@ -172,7 +182,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
-            ObservedAtUtc = DateTimeOffset.UtcNow
+            ObservedAtUtc = _time.UtcNow
         });
         Progress(8600);
         _source.Raise(new SessionSnapshot
@@ -183,7 +193,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
-            ObservedAtUtc = DateTimeOffset.UtcNow
+            ObservedAtUtc = _time.UtcNow
         });
 
         Assert.Empty(_adapter.Mutes);
@@ -207,7 +217,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
-            ObservedAtUtc = DateTimeOffset.UtcNow
+            ObservedAtUtc = _time.UtcNow
         });
         Progress(59300);
 
@@ -230,7 +240,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
-            ObservedAtUtc = DateTimeOffset.UtcNow
+            ObservedAtUtc = _time.UtcNow
         });
 
         Progress(8600);

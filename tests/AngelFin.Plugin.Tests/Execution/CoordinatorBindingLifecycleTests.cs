@@ -6,6 +6,7 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
 using AngelFin.Plugin.Tests.Session;
+using AngelFin.Plugin.Tests.Playback;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AngelFin.Plugin.Tests.Execution;
@@ -42,8 +43,10 @@ public class CoordinatorBindingLifecycleTests : IDisposable
     };
 
     private readonly string _tempDir;
+    private readonly FakeTimeProvider _time = new();
     private readonly FakeSessionEventSource _source = new();
     private readonly PlaybackEnforcementCoordinatorTests.FakeSessionCommandAdapter _adapter = new();
+    private long _lastProgressMs;
 
     public CoordinatorBindingLifecycleTests()
     {
@@ -63,10 +66,10 @@ public class CoordinatorBindingLifecycleTests : IDisposable
             NullLogger<FilterLoader>.Instance,
             new FilterLoadOptions { FilterDataDirectory = _tempDir });
         return new PlaybackEnforcementCoordinator(
-            _source, loader, _adapter, TestPrefs, NullLogger<PlaybackEnforcementCoordinator>.Instance);
+            _source, loader, _adapter, TestPrefs, NullLogger<PlaybackEnforcementCoordinator>.Instance, _time);
     }
 
-    private static SessionSnapshot Snapshot(
+    private SessionSnapshot Snapshot(
         SessionEventType type,
         long? positionTicks = null,
         int? audioStreamIndex = 0,
@@ -82,16 +85,21 @@ public class CoordinatorBindingLifecycleTests : IDisposable
         AudioLanguages = audioLanguages ?? new[] { "jpn" },
         TmdbId = "12345",
         PlayedToCompletion = playedToCompletion,
-        ObservedAtUtc = DateTimeOffset.UtcNow
+        ObservedAtUtc = _time.UtcNow
     };
 
-    private void Progress(long positionMs, int? audioIndex = 0, string[]? langs = null, string sessionId = "sess-1") =>
+    private void Progress(long positionMs, int? audioIndex = 0, string[]? langs = null, string sessionId = "sess-1")
+    {
+        var delta = positionMs - _lastProgressMs;
+        _time.Advance(TimeSpan.FromMilliseconds(Math.Max(delta, 100)));
+        _lastProgressMs = positionMs;
         _source.Raise(Snapshot(
             SessionEventType.PlaybackProgress,
             positionMs * 10_000,
             audioIndex,
             langs,
             sessionId));
+    }
 
     // ---- PLG-023 ----
 

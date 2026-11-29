@@ -140,4 +140,108 @@ public class SkipExecutionEngineTests
         Assert.Null(engine.Evaluate(Scene.EndMs + 100_000));
         Assert.Equal(0, engine.FiredCount);
     }
+
+    // ---- BUG 1: manual-seek grace period ----
+
+    [Fact]
+    public void UserSeekIntoBlock_SuppressesFire_DuringGrace_AndWhileInside()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        // User seeks into the middle of the block.
+        engine.OnUserSeek(75_000);
+
+        // Inside grace: no fire even though the position is in the trigger window.
+        Assert.Null(engine.Evaluate(75_000));
+
+        // After grace expires, still inside the block: no fire (user chose to be there).
+        time.AdvanceSeconds(11);
+        Assert.Null(engine.Evaluate(75_500));
+        Assert.Equal(0, engine.FiredCount);
+    }
+
+    [Fact]
+    public void UserSeekNearBlockStart_WithinLeadWindow_IsSuppressed()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(Scene.StartMs - 100); // inside the lead window
+        time.AdvanceSeconds(11);
+
+        Assert.Null(engine.Evaluate(Scene.StartMs - 50));
+        Assert.Null(engine.Evaluate(Scene.StartMs + 1_000));
+        Assert.Equal(0, engine.FiredCount);
+    }
+
+    [Fact]
+    public void UserSeekBeforeBlock_BlockStillFires_OnEntryAfterGrace()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        // User seeks backward to well before the block.
+        engine.OnUserSeek(30_000);
+
+        // During grace: even the lead window does not fire.
+        time.AdvanceSeconds(5);
+        Assert.Null(engine.Evaluate(Scene.StartMs - 800));
+
+        // After grace: playhead reaches the lead window → fires as normal (M5 semantics).
+        time.AdvanceSeconds(6);
+        var seek = engine.Evaluate(Scene.StartMs - 500);
+        Assert.NotNull(seek);
+        Assert.Equal(Scene.EndMs + 500, seek!.TargetMs);
+    }
+
+    [Fact]
+    public void LandedSuppression_Clears_WhenPlayheadExitsBlock()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(75_000);
+        time.AdvanceSeconds(11);
+
+        // Playhead exits past the target: landed-suppression drops...
+        engine.OnPositionReport(Scene.EndMs + 500);
+
+        // ...and a backward re-arm re-enables the block (a later user seek backward
+        // before the block re-arms it; a NEW user seek landing inside re-suppresses).
+        engine.OnPositionReport(Scene.StartMs - 2_000);
+        var seek = engine.Evaluate(Scene.StartMs - 800);
+        Assert.NotNull(seek);
+    }
+
+    [Fact]
+    public void UserSeek_DoesNotAffectOtherBlocks_Ahead()
+    {
+        var time = new FakeTimeProvider();
+        var second = new SkipInterval(120_000, 130_000, "violence");
+        var engine = new SkipExecutionEngine([Scene, second], new SkipExecutionEngineOptions(), time);
+
+        // User seeks into the first block; the second block is untouched.
+        engine.OnUserSeek(75_000);
+        time.AdvanceSeconds(11);
+
+        var seek = engine.Evaluate(120_500);
+        Assert.NotNull(seek);
+        Assert.Equal(130_500, seek!.TargetMs);
+    }
+
+    [Fact]
+    public void Stop_ClearsGraceAndLandedSuppression()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(75_000);
+        time.AdvanceSeconds(11);
+        engine.Stop();
+
+        var seek = engine.Evaluate(75_000);
+        Assert.NotNull(seek);
+        Assert.Equal(Scene.EndMs + 500, seek!.TargetMs);
+    }
 }

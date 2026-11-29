@@ -25,6 +25,17 @@ public sealed class SkipExecutionEngineOptions
     /// does not see the scene's tail (spec §4, default 500 ms).
     /// </summary>
     public long SkipLandingMs { get; set; } = 500;
+
+    /// <summary>
+    /// Wall-clock grace period after a USER seek during which skip firing is
+    /// suppressed (default 10 s). Spec §5.3: re-arm "appropriately if a user
+    /// deliberately seeks backward" — a manual seek must never be instantly
+    /// bounced forward by the engine. A block the user landed inside/near is
+    /// additionally suppressed until the playhead exits it (the user chose to
+    /// be there). After the grace expires, normal enforcement resumes — a
+    /// block the user seeked backward BEFORE still fires on entry.
+    /// </summary>
+    public long UserSeekGraceMs { get; set; } = 10_000;
 }
 
 /// <summary>
@@ -69,13 +80,23 @@ public sealed class SkipExecutionEngine
     private readonly SkipExecutionEngineOptions _options;
     private readonly List<SkipInterval> _skips;
     private readonly HashSet<(long StartMs, long EndMs)> _fired = new();
+    private readonly HashSet<(long StartMs, long EndMs)> _userLanded = new();
+    private readonly ITimeProvider _timeProvider;
     private bool _seekInFlight;
+    private DateTimeOffset _graceUntilUtc = DateTimeOffset.MinValue;
 
     public SkipExecutionEngine(IEnumerable<SkipInterval> skips, SkipExecutionEngineOptions? options = null)
+        : this(skips, options, Playback.SystemTimeProvider.Instance)
+    {
+    }
+
+    public SkipExecutionEngine(IEnumerable<SkipInterval> skips, SkipExecutionEngineOptions? options, Playback.ITimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(skips);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         _skips = skips.OrderBy(s => s.StartMs).ToList();
         _options = options ?? new SkipExecutionEngineOptions();
+        _timeProvider = timeProvider;
     }
 
     public SkipExecutionEngineOptions Options => _options;
@@ -90,7 +111,8 @@ public sealed class SkipExecutionEngine
     /// Evaluate the estimated playback position (milliseconds) and return a
     /// seek intent when the estimate enters [startMs − SkipLeadMs, …) of a
     /// not-yet-fired interval. Returns null when no seek is due (including
-    /// while a previous seek is in flight).
+    /// while a previous seek is in flight, during a user-seek grace period,
+    /// or for a block the user manually seeked into).
     /// </summary>
     public SeekCommand? Evaluate(long estimatedPositionMs)
     {
@@ -99,19 +121,36 @@ public sealed class SkipExecutionEngine
             return null;
         }
 
+        var inGrace = _timeProvider.UtcNow < _graceUntilUtc;
+
         foreach (var skip in _skips)
         {
+            var key = (skip.StartMs, skip.EndMs);
             var triggerFromMs = skip.StartMs - _options.SkipLeadMs;
             var targetMs = skip.EndMs + _options.SkipLandingMs;
 
-            // Fire from SkipLeadMs before the interval start until the target
-            // is reached (covers missed windows under report lag); anything at
-            // or past the target is pointless and never seeked backward.
-            if (estimatedPositionMs >= triggerFromMs && estimatedPositionMs < targetMs && _fired.Add((skip.StartMs, skip.EndMs)))
+            if (estimatedPositionMs < triggerFromMs || estimatedPositionMs >= targetMs)
             {
-                _seekInFlight = true;
-                return new SeekCommand(targetMs);
+                continue;
             }
+
+            // A block the user manually seeked into/near is suppressed until
+            // the playhead exits it — the user chose to be there.
+            if (_userLanded.Contains(key))
+            {
+                continue;
+            }
+
+            // During the user-seek grace period, no skip fires at all; the
+            // mark is NOT persisted, so a block still ahead of the playhead
+            // fires on entry once the grace expires.
+            if (inGrace || !_fired.Add(key))
+            {
+                continue;
+            }
+
+            _seekInFlight = true;
+            return new SeekCommand(targetMs);
         }
 
         return null;
@@ -129,15 +168,43 @@ public sealed class SkipExecutionEngine
     }
 
     /// <summary>
+    /// The coordinator detected a USER seek (a position change NOT caused by a
+    /// plugin seek, i.e. the skip engine had no seek in flight when the clock
+    /// flagged the jump). Starts the wall-clock grace period
+    /// (<see cref="SkipExecutionEngineOptions.UserSeekGraceMs"/>) during which
+    /// no skip fires, and permanently (for this pass) suppresses any block the
+    /// user landed inside/near — until the playhead exits its window.
+    /// </summary>
+    public void OnUserSeek(long landedPositionMs)
+    {
+        _seekInFlight = false;
+        _graceUntilUtc = _timeProvider.UtcNow + TimeSpan.FromMilliseconds(_options.UserSeekGraceMs);
+
+        _userLanded.RemoveWhere(key => landedPositionMs >= key.EndMs + _options.SkipLandingMs);
+
+        foreach (var skip in _skips)
+        {
+            var triggerFromMs = skip.StartMs - _options.SkipLeadMs;
+            var targetMs = skip.EndMs + _options.SkipLandingMs;
+            if (landedPositionMs >= triggerFromMs && landedPositionMs < targetMs)
+            {
+                _userLanded.Add((skip.StartMs, skip.EndMs));
+            }
+        }
+    }
+
+    /// <summary>
     /// Reconcile after a fresh client position report (milliseconds). Clears
-    /// seek-in-flight so future seeks can be raised, and implements backward
-    /// seek re-arm: a report dropping more than SkipLandingMs + SkipLeadMs
-    /// below a fired interval's start resets that interval's fired flag so it
-    /// can fire again on the next approach.
+    /// seek-in-flight so future seeks can be raised, drops landed-suppression
+    /// for blocks the playhead has exited, and implements backward seek
+    /// re-arm: a report dropping more than SkipLandingMs + SkipLeadMs below a
+    /// fired interval's start resets that interval's fired flag so it can fire
+    /// again on the next approach.
     /// </summary>
     public void OnPositionReport(long positionMs)
     {
         _seekInFlight = false;
+        _userLanded.RemoveWhere(key => positionMs >= key.EndMs + _options.SkipLandingMs);
 
         if (_fired.Count == 0)
         {
@@ -166,5 +233,7 @@ public sealed class SkipExecutionEngine
     {
         _seekInFlight = false;
         _fired.Clear();
+        _userLanded.Clear();
+        _graceUntilUtc = DateTimeOffset.MinValue;
     }
 }

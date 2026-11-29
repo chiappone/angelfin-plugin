@@ -24,6 +24,7 @@ public sealed class FilterPreferences
     public const int MaxLeadMs = 5000;
     public const int MinClusterSkipGapMs = 0;
     public const int MaxClusterSkipGapMs = 300000;
+    public const int MaxUserSeekGraceMs = 60000;
 
     [JsonPropertyName("muteLeadMs")]
     public int MuteLeadMs { get; set; } = 1500;
@@ -36,6 +37,10 @@ public sealed class FilterPreferences
 
     [JsonPropertyName("skipLandingMs")]
     public int SkipLandingMs { get; set; } = 500;
+
+    /// <summary>Grace period (ms) after a user seek during which skips do not fire (BUG 1 fix).</summary>
+    [JsonPropertyName("userSeekGraceMs")]
+    public int UserSeekGraceMs { get; set; } = 10_000;
 
     [JsonPropertyName("clusterSkipGapMs")]
     public int ClusterSkipGapMs { get; set; } = 60000;
@@ -74,6 +79,7 @@ public sealed class FilterPreferences
         MuteTailMs = MuteTailMs,
         SkipLeadMs = SkipLeadMs,
         SkipLandingMs = SkipLandingMs,
+        UserSeekGraceMs = UserSeekGraceMs,
         ClusterSkipGapMs = ClusterSkipGapMs,
         Categories = new Dictionary<string, bool>(Categories),
         ActionOverrides = new Dictionary<string, string>(ActionOverrides),
@@ -89,6 +95,7 @@ public sealed class FilterPreferences
         MuteTailMs = Clamp(MuteTailMs, MinLeadMs, MaxLeadMs);
         SkipLeadMs = Clamp(SkipLeadMs, MinLeadMs, MaxLeadMs);
         SkipLandingMs = Clamp(SkipLandingMs, MinLeadMs, MaxLeadMs);
+        UserSeekGraceMs = Clamp(UserSeekGraceMs, 0, MaxUserSeekGraceMs);
         ClusterSkipGapMs = Clamp(ClusterSkipGapMs, MinClusterSkipGapMs, MaxClusterSkipGapMs);
     }
 

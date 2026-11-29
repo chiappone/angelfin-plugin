@@ -96,3 +96,128 @@ public class JellyfinPlaybackCommandAdapterTests
         Assert.Empty(surface.PlaystateCommands);
     }
 }
+
+/// <summary>Recording ISeekTransport fake (BUG 2 seek-strategy tests).</summary>
+public sealed class FakeSeekTransport : ISeekTransport
+{
+    public List<(string SessionId, long Ticks)> CommandSeeks { get; } = new();
+    public List<(string SessionId, long Ticks)> QueryParamSeeks { get; } = new();
+    public Exception? ThrowOnQueryParam { get; set; }
+
+    public Task SendSeekCommandAsync(string sessionId, long ticks, CancellationToken cancellationToken)
+    {
+        CommandSeeks.Add((sessionId, ticks));
+        return Task.CompletedTask;
+    }
+
+    public Task SendSeekQueryParamAsync(string sessionId, long ticks, CancellationToken cancellationToken)
+    {
+        if (ThrowOnQueryParam is not null)
+        {
+            throw ThrowOnQueryParam;
+        }
+
+        QueryParamSeeks.Add((sessionId, ticks));
+        return Task.CompletedTask;
+    }
+}
+
+public class JellyfinSeekStrategyTests
+{
+    private static (JellyfinPlaybackCommandAdapter Adapter, FakeSeekTransport Transport) Create(
+        SeekTransportOptions options)
+    {
+        var transport = new FakeSeekTransport();
+        var adapter = new JellyfinPlaybackCommandAdapter(
+            new FakeSessionCommandSurface(), transport, NullLogger<JellyfinPlaybackCommandAdapter>.Instance, () => options);
+        return (adapter, transport);
+    }
+
+    [Fact]
+    public void Auto_Default_UsesCommandLeg()
+    {
+        var (adapter, transport) = Create(new SeekTransportOptions());
+
+        adapter.ExecuteSeek("sess-1", 1000);
+
+        var seek = Assert.Single(transport.CommandSeeks);
+        Assert.Equal(("sess-1", 10_000_000), seek);
+        Assert.Empty(transport.QueryParamSeeks);
+    }
+
+    [Fact]
+    public void Auto_ReportSeekFailure_SwitchesSessionToQueryParam()
+    {
+        var (adapter, transport) = Create(new SeekTransportOptions
+        {
+            HttpBaseUrl = "http://127.0.0.1:8096",
+            ApiKey = "key"
+        });
+
+        adapter.ReportSeekFailure("sess-1");
+        adapter.ExecuteSeek("sess-1", 1000);
+
+        Assert.Single(transport.QueryParamSeeks);
+        Assert.Empty(transport.CommandSeeks);
+
+        // Other sessions still use the command leg.
+        adapter.ExecuteSeek("sess-2", 1000);
+        Assert.Single(transport.CommandSeeks);
+    }
+
+    [Fact]
+    public void Auto_ReportSeekFailure_WithoutHttpConfig_KeepsCommandLeg()
+    {
+        var (adapter, transport) = Create(new SeekTransportOptions());
+
+        adapter.ReportSeekFailure("sess-1");
+        adapter.ExecuteSeek("sess-1", 1000);
+
+        Assert.Single(transport.CommandSeeks);
+        Assert.Empty(transport.QueryParamSeeks);
+    }
+
+    [Fact]
+    public void CommandStrategy_IgnoresFailureSignature()
+    {
+        var (adapter, transport) = Create(new SeekTransportOptions
+        {
+            Strategy = SeekStrategy.Command,
+            HttpBaseUrl = "http://127.0.0.1:8096",
+            ApiKey = "key"
+        });
+
+        adapter.ReportSeekFailure("sess-1");
+        adapter.ExecuteSeek("sess-1", 1000);
+
+        Assert.Single(transport.CommandSeeks);
+        Assert.Empty(transport.QueryParamSeeks);
+    }
+
+    [Fact]
+    public void QueryParamStrategy_WithHttpConfig_UsesQueryParamLeg()
+    {
+        var (adapter, transport) = Create(new SeekTransportOptions
+        {
+            Strategy = SeekStrategy.QueryParam,
+            HttpBaseUrl = "http://127.0.0.1:8096/",
+            ApiKey = "key"
+        });
+
+        adapter.ExecuteSeek("sess-1", 1000);
+
+        Assert.Single(transport.QueryParamSeeks);
+        Assert.Empty(transport.CommandSeeks);
+    }
+
+    [Fact]
+    public void QueryParamStrategy_WithoutHttpConfig_FallsBackToCommand()
+    {
+        var (adapter, transport) = Create(new SeekTransportOptions { Strategy = SeekStrategy.QueryParam });
+
+        adapter.ExecuteSeek("sess-1", 1000);
+
+        Assert.Single(transport.CommandSeeks);
+        Assert.Empty(transport.QueryParamSeeks);
+    }
+}

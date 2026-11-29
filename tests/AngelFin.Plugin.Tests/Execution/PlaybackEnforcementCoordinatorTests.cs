@@ -7,6 +7,7 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
 using AngelFin.Plugin.Tests.Session;
+using AngelFin.Plugin.Tests.Playback;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AngelFin.Plugin.Tests.Execution;
@@ -44,8 +45,10 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
     };
 
     private readonly string _tempDir;
+    private readonly FakeTimeProvider _time = new();
     private readonly FakeSessionEventSource _source = new();
     private readonly FakeSessionCommandAdapter _adapter = new();
+    private long _lastProgressMs;
 
     public PlaybackEnforcementCoordinatorTests()
     {
@@ -65,10 +68,10 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
             NullLogger<FilterLoader>.Instance,
             new FilterLoadOptions { FilterDataDirectory = _tempDir });
         return new PlaybackEnforcementCoordinator(
-            _source, loader, _adapter, TestPrefs, NullLogger<PlaybackEnforcementCoordinator>.Instance);
+            _source, loader, _adapter, TestPrefs, NullLogger<PlaybackEnforcementCoordinator>.Instance, _time);
     }
 
-    private static SessionSnapshot Snapshot(
+    private SessionSnapshot Snapshot(
         SessionEventType type,
         long? positionTicks = null,
         string sessionId = "sess-1") => new()
@@ -80,10 +83,24 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
         AudioStreamIndex = 0,
         AudioLanguages = new[] { "eng" },
         TmdbId = "12345",
-        ObservedAtUtc = DateTimeOffset.UtcNow
+        ObservedAtUtc = _time.UtcNow
     };
 
-    private void Progress(long positionMs) => _source.Raise(Snapshot(SessionEventType.PlaybackProgress, positionMs * 10_000));
+    /// <summary>
+    /// Raise a progress report with wall time consistent with playback speed,
+    /// so only genuine position jumps classify as seeks (user-seek grace).
+    /// Pass <paramref name="advanceSeconds"/> to simulate a user seek (position
+    /// moves further than wall time).
+    /// </summary>
+    private void Progress(long positionMs, double? advanceSeconds = null)
+    {
+        var delta = advanceSeconds is double seconds
+            ? TimeSpan.FromSeconds(seconds)
+            : TimeSpan.FromMilliseconds(Math.Max(positionMs - _lastProgressMs, 100));
+        _time.Advance(delta);
+        _lastProgressMs = positionMs;
+        _source.Raise(Snapshot(SessionEventType.PlaybackProgress, positionMs * 10_000));
+    }
 
     [Fact]
     public void Start_MatchesFilter_CreatesSessionState()
@@ -158,8 +175,10 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
         Progress(59300);
         Assert.Single(_adapter.Seeks);
 
-        // User seeks backward far below the interval (rearm threshold = landing+lead = 1300ms).
+        // User seeks backward far below the interval (rearm threshold = landing+lead = 1300ms),
+        // then plays forward past the 10s user-seek grace — the block re-fires.
         Progress(50000);
+        _time.AdvanceSeconds(11);
         Progress(59300);
         Assert.Equal(2, _adapter.Seeks.Count);
         Assert.All(_adapter.Seeks, t => Assert.Equal(110_500, t));
@@ -212,6 +231,55 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
 
         // Fresh skip engine: the seek fires again in the new session.
         Assert.Equal(2, _adapter.Seeks.Count);
+    }
+
+    // ---- BUG 1: manual-seek grace period ----
+
+    [Fact]
+    public void UserSeekIntoSkipBlock_IsNotBounced()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        // User seeks into the middle of the clustered 60s–110s skip block.
+        Progress(20000);
+        Progress(65000, advanceSeconds: 0.1); // clock jump → user seek → grace + landed suppression
+        _time.AdvanceSeconds(11);
+        Progress(66000, advanceSeconds: 0.1);
+
+        Assert.Empty(_adapter.Seeks);
+    }
+
+    [Fact]
+    public void UserSeekBeforeSkipBlock_StillFires_OnEntryAfterGrace()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        // User seeks backward to before the block (clock jump → user seek).
+        Progress(20000);
+        Progress(50000);
+        _time.AdvanceSeconds(11); // grace expires
+        Progress(59300);          // playhead reaches the trigger window
+
+        var seek = Assert.Single(_adapter.Seeks);
+        Assert.Equal(110_500, seek);
+    }
+
+    [Fact]
+    public void UserSeek_LandsWithinLeadWindow_DoesNotFireDuringGrace()
+    {
+        using var coordinator = CreateCoordinator();
+        coordinator.Start();
+        _source.Raise(Snapshot(SessionEventType.PlaybackStart, 0));
+
+        Progress(20000);
+        Progress(59300, advanceSeconds: 0.1); // user seek lands inside the lead window
+        Progress(59400, advanceSeconds: 0.1); // still in grace: no fire
+
+        Assert.Empty(_adapter.Seeks);
     }
 
     /// <summary>Recording IPlaybackCommandAdapter fake.</summary>

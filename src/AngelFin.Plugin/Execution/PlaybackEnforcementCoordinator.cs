@@ -43,18 +43,28 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     private readonly Dictionary<string, SessionEnforcementState> _sessions = new(StringComparer.Ordinal);
     private readonly AudioTrackBindingService _audioBinding = new();
     private readonly SessionLifecycleManager _lifecycle = new();
+    private readonly ITimeProvider _timeProvider;
+
+    /// <summary>Stop within this window after a plugin seek, followed by a restart from ~0, is the Fire TV seek-failure signature (BUG 2).</summary>
+    private static readonly TimeSpan SeekFailureWindow = TimeSpan.FromSeconds(15);
+
+    /// <summary>BUG 2: per-session seek-failure tracking (survives lifecycle teardown so stop→restart is visible).</summary>
+    private readonly Dictionary<string, (DateTimeOffset SeekIssuedUtc, bool Pending)> _seekFailureTracker =
+        new(StringComparer.Ordinal);
 
     public PlaybackEnforcementCoordinator(
         ISessionEventSource source,
         FilterLoader filterLoader,
         IPlaybackCommandAdapter adapter,
         FilterPreferences? preferences,
-        ILogger<PlaybackEnforcementCoordinator> logger)
+        ILogger<PlaybackEnforcementCoordinator> logger,
+        ITimeProvider? timeProvider = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _filterLoader = filterLoader ?? throw new ArgumentNullException(nameof(filterLoader));
         _prefs = preferences ?? new FilterPreferences();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _timeProvider = timeProvider ?? SystemTimeProvider.Instance;
 
         // PLG-031 (spec §4): mode support. Mode filtering happens at the
         // adapter boundary — the engines stay pure and evaluate identically
@@ -169,6 +179,30 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
     private void HandleStart(SessionSnapshot snapshot)
     {
+        // BUG 2 failure signature, phase 2: a PlaybackStart shortly after a
+        // stop that followed a plugin seek, restarting from ~0, is the Fire TV
+        // stop/restart response to the internal playstate-command seek.
+        bool reportFailure;
+        lock (_lock)
+        {
+            reportFailure = _seekFailureTracker.TryGetValue(snapshot.SessionId, out var tracker)
+                && tracker.Pending
+                && (snapshot.PositionTicks is null || snapshot.PositionTicks < 10_000_000); // < 1 s
+            _seekFailureTracker.Remove(snapshot.SessionId);
+        }
+
+        if (reportFailure)
+        {
+            _logger.LogWarning(
+                "AngelFin seek failure signature on session {SessionId}: playback stopped and restarted from ~0 "
+                + "after a plugin seek (Moonfin Android TV known issue)",
+                snapshot.SessionId);
+            if (_adapter is ISeekFailureSink sink)
+            {
+                sink.ReportSeekFailure(snapshot.SessionId);
+            }
+        }
+
         SessionEnforcementState? previous;
         lock (_lock)
         {
@@ -233,9 +267,14 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             }
         }
 
-        if (snapshot.PositionTicks is long ticks)
+        // BUG 2 (Fire TV seek fallback): capture whether a PLUGIN seek was in
+        // flight before any reconciliation — if the clock then flags a seek,
+        // it was caused by us, not by the user.
+        var pluginSeekInFlight = state.Skip.SeekInFlight;
+
+        if (snapshot.PositionTicks is long reportedTicksForClock)
         {
-            state.Clock.OnReport(ticks, snapshot.ObservedAtUtc);
+            state.Clock.OnReport(reportedTicksForClock, snapshot.ObservedAtUtc);
         }
 
         if (snapshot.IsPaused == true)
@@ -243,13 +282,27 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             state.Clock.Pause();
         }
 
-        // A clock-detected seek (user seek or our own skip seek) reconciles the
-        // mute engine: release any plugin-owned mute and clear segment memory.
+        // A clock-detected seek reconciles the mute engine: release any
+        // plugin-owned mute and clear segment memory. Distinguish USER seeks
+        // (skip engine had nothing in flight) from our own skip seeks: a user
+        // seek starts the skip-engine grace period (BUG 1) so manual seeks
+        // inside/near skip blocks are not bounced forward.
         if (state.Clock.SeekCount != state.LastSeekCount)
         {
             state.LastSeekCount = state.Clock.SeekCount;
             _logger.LogInformation("AngelFin seek detected on session {SessionId} — resetting mute state", snapshot.SessionId);
             state.Mute.Reset();
+
+            if (!pluginSeekInFlight)
+            {
+                var landedMs = snapshot.PositionTicks is long landedTicks
+                    ? landedTicks / TimeSpan.TicksPerMillisecond
+                    : (state.Clock.EstimateTicks() ?? 0) / TimeSpan.TicksPerMillisecond;
+                _logger.LogInformation(
+                    "AngelFin user seek on session {SessionId} → {LandedMs} ms — skip grace {GraceMs} ms active",
+                    snapshot.SessionId, landedMs, _prefs.UserSeekGraceMs);
+                state.Skip.OnUserSeek(landedMs);
+            }
         }
 
         var estimateTicks = state.Clock.EstimateTicks();
@@ -271,6 +324,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             _logger.LogInformation(
                 "AngelFin SKIP: session {SessionId} seek → {TargetMs} ms (trigger position {PositionMs} ms)",
                 snapshot.SessionId, command.TargetMs, positionMs);
+            RecordSeekIssued(snapshot.SessionId);
             _adapter.ExecuteSeek(snapshot.SessionId, command.TargetMs);
         }
 
@@ -279,6 +333,20 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
     private void HandleStopped(SessionSnapshot snapshot)
     {
+        // BUG 2 failure signature, phase 1: playback stopped within the
+        // detection window after a plugin-issued seek. If the next
+        // PlaybackStart restarts from ~0, ReportSeekFailure switches the
+        // session to the query-param seek strategy (Moonfin Android TV).
+        lock (_lock)
+        {
+            if (_seekFailureTracker.TryGetValue(snapshot.SessionId, out var tracker)
+                && _timeProvider.UtcNow - tracker.SeekIssuedUtc <= SeekFailureWindow)
+            {
+                tracker.Pending = true;
+                _seekFailureTracker[snapshot.SessionId] = tracker;
+            }
+        }
+
         // Teardown already happened synchronously via the lifecycle manager's
         // SessionTornDown event (PLG-042) — exactly once, idempotent on
         // repeated stop events.
@@ -319,13 +387,19 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
             var state = new SessionEnforcementState
             {
-                Clock = new PlaybackClock(),
+                Clock = new PlaybackClock(time: _timeProvider),
                 Mute = new MuteExecutionEngine(
                     plan.MuteIntervals.Select(i => new MuteInterval { StartMs = i.StartMs, EndMs = i.EndMs }),
                     new MutePreferences { MuteLeadMs = _prefs.MuteLeadMs, MuteTailMs = _prefs.MuteTailMs }),
                 Skip = new SkipExecutionEngine(
                     plan.SkipIntervals.Select(i => new SkipInterval(i.StartMs, i.EndMs, string.Empty)),
-                    new SkipExecutionEngineOptions { SkipLeadMs = _prefs.SkipLeadMs, SkipLandingMs = _prefs.SkipLandingMs }),
+                    new SkipExecutionEngineOptions
+                    {
+                        SkipLeadMs = _prefs.SkipLeadMs,
+                        SkipLandingMs = _prefs.SkipLandingMs,
+                        UserSeekGraceMs = _prefs.UserSeekGraceMs
+                    },
+                    _timeProvider),
                 FilterTitle = document.Work.Title ?? document.FilterId,
                 AudioStreamIndex = snapshot.AudioStreamIndex,
                 AudioLanguages = snapshot.AudioLanguages.ToList(),
@@ -362,6 +436,15 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     {
         _sessions.Remove(sessionId, out var state);
         return state;
+    }
+
+    /// <summary>BUG 2: note that a plugin seek was just issued on this session (failure-signature tracking).</summary>
+    private void RecordSeekIssued(string sessionId)
+    {
+        lock (_lock)
+        {
+            _seekFailureTracker[sessionId] = (_timeProvider.UtcNow, Pending: false);
+        }
     }
 
     private FilterDocument? FindFilter(SessionSnapshot snapshot)

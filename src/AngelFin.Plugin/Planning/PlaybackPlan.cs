@@ -21,6 +21,10 @@ public sealed record FilterPreferences
     [JsonPropertyName("skipLandingMs")]
     public long SkipLandingMs { get; init; } = 500;
 
+    /// <summary>Grace period (ms) after a user seek during which skips do not fire (BUG 1 fix).</summary>
+    [JsonPropertyName("userSeekGraceMs")]
+    public long UserSeekGraceMs { get; init; } = 10_000;
+
     [JsonPropertyName("clusterSkipGapMs")]
     public long ClusterSkipGapMs { get; init; } = 60000;
 
