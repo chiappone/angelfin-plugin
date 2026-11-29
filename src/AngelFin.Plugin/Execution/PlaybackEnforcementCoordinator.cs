@@ -41,6 +41,8 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     private readonly ILogger<PlaybackEnforcementCoordinator> _logger;
     private readonly object _lock = new();
     private readonly Dictionary<string, SessionEnforcementState> _sessions = new(StringComparer.Ordinal);
+    private readonly AudioTrackBindingService _audioBinding = new();
+    private readonly SessionLifecycleManager _lifecycle = new();
 
     public PlaybackEnforcementCoordinator(
         ISessionEventSource source,
@@ -76,6 +78,26 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             _logger.LogInformation(
                 "AngelFin enforcement mode '{Mode}' active — commands are logged, never executed",
                 _mode);
+        }
+        // PLG-042: lifecycle state machine drives teardown exactly once per
+        // session — on stop, session end, or plugin unload (TearDownAll).
+        _lifecycle.SessionTornDown += OnLifecycleTornDown;
+    }
+
+    private void OnLifecycleTornDown(string sessionId, SessionLifecycleState reason)
+    {
+        SessionEnforcementState? state;
+        lock (_lock)
+        {
+            _sessions.Remove(sessionId, out state);
+        }
+
+        if (state is not null)
+        {
+            _logger.LogInformation(
+                "AngelFin enforcement torn down for session {SessionId} (lifecycle={Lifecycle})",
+                sessionId, reason);
+            state.TearDown(_adapter, _logger);
         }
     }
 
@@ -116,6 +138,11 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         {
             return;
         }
+
+        // PLG-042: advance the per-session lifecycle state machine first; a
+        // terminal transition (stop / session end) synchronously tears the
+        // enforcement state down via OnLifecycleTornDown (exactly once).
+        _lifecycle.Observe(snapshot);
 
         try
         {
@@ -158,6 +185,52 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         if (state is null)
         {
             return;
+        }
+
+        // PLG-042: progress for a session that already stopped/ended (late
+        // duplicate events) must not resurrect enforcement state.
+        var lifecycleState = _lifecycle.GetState(snapshot.SessionId);
+        if (lifecycleState is SessionLifecycleState.Stopped or SessionLifecycleState.Ended)
+        {
+            return;
+        }
+
+        // PLG-023: an audio track change mid-session re-evaluates the language
+        // binding; a flipped decision rebuilds the plan (degraded language
+        // mutes are dropped report-only, or reinstated when it recovers).
+        if (state.AudioStreamIndex != snapshot.AudioStreamIndex
+            || !state.AudioLanguages.SequenceEqual(
+                snapshot.AudioLanguages, StringComparer.OrdinalIgnoreCase))
+        {
+            var document = FindFilter(snapshot);
+            var newStatus = document is null
+                ? state.BindingStatus
+                : _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage).Status;
+
+            if (newStatus != state.BindingStatus)
+            {
+                _logger.LogInformation(
+                    "AngelFin audio track changed on session {SessionId} — binding {Old} → {New}, rebuilding plan",
+                    snapshot.SessionId, state.BindingStatus, newStatus);
+
+                SessionEnforcementState? old;
+                lock (_lock)
+                {
+                    _sessions.Remove(snapshot.SessionId, out old);
+                }
+
+                old?.TearDown(_adapter, _logger);
+                state = EnsureState(snapshot, reset: true);
+                if (state is null)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                state.AudioStreamIndex = snapshot.AudioStreamIndex;
+                state.AudioLanguages = snapshot.AudioLanguages.ToList();
+            }
         }
 
         if (snapshot.PositionTicks is long ticks)
@@ -206,17 +279,10 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
     private void HandleStopped(SessionSnapshot snapshot)
     {
-        SessionEnforcementState? state;
-        lock (_lock)
-        {
-            _sessions.Remove(snapshot.SessionId, out state);
-        }
-
-        if (state is not null)
-        {
-            _logger.LogInformation("AngelFin enforcement stopped for session {SessionId}", snapshot.SessionId);
-            state.TearDown(_adapter, _logger);
-        }
+        // Teardown already happened synchronously via the lifecycle manager's
+        // SessionTornDown event (PLG-042) — exactly once, idempotent on
+        // repeated stop events.
+        _logger.LogInformation("AngelFin enforcement stopped for session {SessionId}", snapshot.SessionId);
     }
 
     /// <summary>
@@ -240,7 +306,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 return null;
             }
 
-            var plan = CompilePlan(document);
+            var plan = CompilePlan(document, snapshot);
             if (plan.MuteIntervals.Count == 0 && plan.SkipIntervals.Count == 0)
             {
                 return null;
@@ -260,7 +326,10 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 Skip = new SkipExecutionEngine(
                     plan.SkipIntervals.Select(i => new SkipInterval(i.StartMs, i.EndMs, string.Empty)),
                     new SkipExecutionEngineOptions { SkipLeadMs = _prefs.SkipLeadMs, SkipLandingMs = _prefs.SkipLandingMs }),
-                FilterTitle = document.Work.Title ?? document.FilterId
+                FilterTitle = document.Work.Title ?? document.FilterId,
+                AudioStreamIndex = snapshot.AudioStreamIndex,
+                AudioLanguages = snapshot.AudioLanguages.ToList(),
+                BindingStatus = _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage).Status
             };
 
             state.Mute.CommandRequested += (_, args) =>
@@ -328,15 +397,35 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     /// (prefs.ClusterSkipGapMs, same-category only — language never merges)
     /// applied to the preference-eligible skip entries BEFORE the compiler, so
     /// clusters survive the compiler's overlap normalization as single blocks.
+    ///
+    /// PLG-023: when the audio-track binding degrades (unknown or mismatched
+    /// active track language), language-category MUTE entries are dropped to
+    /// report-only (logged, never fired); language-category skips and all
+    /// visual-category intervals are unaffected.
     /// </summary>
-    private PlaybackPlan CompilePlan(FilterDocument document)
+    private PlaybackPlan CompilePlan(FilterDocument document, SessionSnapshot snapshot)
     {
+        var binding = _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage);
+        var degradeLanguageMutes = binding.Status == AudioBindingStatus.DegradeLanguageMutesToReportOnly;
+
+        if (degradeLanguageMutes)
+        {
+            _logger.LogWarning(
+                "AngelFin audio binding degraded for session {SessionId}: {Reason} — "
+                + "language-category mutes are report-only for this session",
+                snapshot.SessionId, binding.Reason);
+        }
+
         var eligible = document.Entries
             .Where(e => e.EndMs > e.StartMs)
             .Where(e => e.Severity >= _prefs.MinSeverity)
             .Where(e => _prefs.Categories.IsEnabled(e.Category))
             .Where(e => !_prefs.OnlyReviewed || e.Provenance?.Reviewed == true)
             .Where(e => ResolveAction(e) != "none")
+            // PLG-023 degraded language mutes never fire (report-only).
+            .Where(e => !degradeLanguageMutes
+                || e.Category != "language"
+                || ResolveAction(e) != "mute")
             .ToList();
 
         var skipEntries = eligible.Where(e => ResolveAction(e) == "skip").ToList();
@@ -365,7 +454,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             SchemaVersion = document.SchemaVersion,
             FilterId = document.FilterId,
             Work = document.Work,
-            Edition = document.Edition,
+            Edition = document.Edition ?? new Filters.EditionInfo(),
             Entries = eligible
                 .Where(e => ResolveAction(e) != "skip")
                 .Concat(clusteredSkipEntries)
@@ -396,6 +485,10 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     {
         _source.SnapshotReceived -= OnSnapshot;
 
+        // PLG-042: plugin disable/unload — tear down ALL sessions through the
+        // lifecycle manager (raises exactly one teardown per active session).
+        _lifecycle.TearDownAll("plugin unloaded");
+
         SessionEnforcementState[] states;
         lock (_lock)
         {
@@ -416,6 +509,12 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         public required SkipExecutionEngine Skip { get; init; }
         public required string FilterTitle { get; init; }
         public int LastSeekCount { get; set; }
+
+        // PLG-023: last-seen audio track selection + binding decision, so a
+        // track change mid-session can be detected and the decision recomputed.
+        public int? AudioStreamIndex { get; set; }
+        public List<string> AudioLanguages { get; set; } = new();
+        public AudioBindingStatus BindingStatus { get; set; }
 
         public void TearDown(IPlaybackCommandAdapter adapter, ILogger logger)
         {

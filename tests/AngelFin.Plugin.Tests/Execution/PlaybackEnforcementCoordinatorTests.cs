@@ -77,6 +77,8 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
         SessionId = sessionId,
         ItemId = Guid.NewGuid(),
         PositionTicks = positionTicks,
+        AudioStreamIndex = 0,
+        AudioLanguages = new[] { "eng" },
         TmdbId = "12345",
         ObservedAtUtc = DateTimeOffset.UtcNow
     };

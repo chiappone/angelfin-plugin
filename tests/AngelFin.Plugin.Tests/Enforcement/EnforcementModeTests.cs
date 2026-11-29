@@ -121,6 +121,8 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
         SessionId = "sess-1",
         ItemId = Guid.NewGuid(),
         PositionTicks = positionMs * 10_000,
+        AudioStreamIndex = 0,
+        AudioLanguages = new[] { "eng" },
         TmdbId = "12345",
         ObservedAtUtc = DateTimeOffset.UtcNow
     });
@@ -138,6 +140,8 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             SessionId = "sess-1",
             ItemId = Guid.NewGuid(),
             PositionTicks = 0,
+            AudioStreamIndex = 0,
+            AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
             ObservedAtUtc = DateTimeOffset.UtcNow
         });
@@ -165,6 +169,8 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             SessionId = "sess-1",
             ItemId = Guid.NewGuid(),
             PositionTicks = 0,
+            AudioStreamIndex = 0,
+            AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
             ObservedAtUtc = DateTimeOffset.UtcNow
         });
@@ -174,6 +180,8 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             EventType = SessionEventType.PlaybackStopped,
             SessionId = "sess-1",
             ItemId = Guid.NewGuid(),
+            AudioStreamIndex = 0,
+            AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
             ObservedAtUtc = DateTimeOffset.UtcNow
         });
@@ -196,6 +204,8 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             SessionId = "sess-1",
             ItemId = Guid.NewGuid(),
             PositionTicks = 0,
+            AudioStreamIndex = 0,
+            AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
             ObservedAtUtc = DateTimeOffset.UtcNow
         });
@@ -217,6 +227,8 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             SessionId = "sess-1",
             ItemId = Guid.NewGuid(),
             PositionTicks = 0,
+            AudioStreamIndex = 0,
+            AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
             ObservedAtUtc = DateTimeOffset.UtcNow
         });
