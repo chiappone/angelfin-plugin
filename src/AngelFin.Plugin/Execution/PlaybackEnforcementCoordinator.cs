@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Planning;
@@ -36,6 +37,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     private readonly FilterLoader _filterLoader;
     private readonly IPlaybackCommandAdapter _adapter;
     private readonly FilterPreferences _prefs;
+    private readonly EnforcementMode _mode;
     private readonly ILogger<PlaybackEnforcementCoordinator> _logger;
     private readonly object _lock = new();
     private readonly Dictionary<string, SessionEnforcementState> _sessions = new(StringComparer.Ordinal);
@@ -49,10 +51,36 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _filterLoader = filterLoader ?? throw new ArgumentNullException(nameof(filterLoader));
-        _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
         _prefs = preferences ?? new FilterPreferences();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+
+        // PLG-031 (spec §4): mode support. Mode filtering happens at the
+        // adapter boundary — the engines stay pure and evaluate identically
+        // in every mode. Non-enforce modes wrap the adapter in a gate that
+        // logs "would have ..." intents and executes nothing.
+        if (!EnforcementModeParser.TryParse(_prefs.Mode, out var mode))
+        {
+            _logger.LogWarning(
+                "AngelFin unknown enforcement mode '{Mode}' — falling back to 'enforce'", _prefs.Mode);
+        }
+
+        _mode = mode;
+        if (_mode == EnforcementMode.Enforce)
+        {
+            _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+        }
+        else
+        {
+            _adapter = new EnforcementModeGate(
+                adapter ?? throw new ArgumentNullException(nameof(adapter)), _mode, _logger);
+            _logger.LogInformation(
+                "AngelFin enforcement mode '{Mode}' active — commands are logged, never executed",
+                _mode);
+        }
     }
+
+    /// <summary>Resolved enforcement mode (diagnostics/tests).</summary>
+    public EnforcementMode Mode => _mode;
 
     /// <summary>Session ids currently being enforced (diagnostics/tests).</summary>
     public IReadOnlyList<string> ActiveSessions
