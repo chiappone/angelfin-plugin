@@ -83,6 +83,7 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
         AudioStreamIndex = 0,
         AudioLanguages = new[] { "eng" },
         TmdbId = "12345",
+        RuntimeMs = 7_200_000,
         ObservedAtUtc = _time.UtcNow
     };
 

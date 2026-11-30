@@ -84,6 +84,7 @@ public class CoordinatorBindingLifecycleTests : IDisposable
         AudioStreamIndex = audioStreamIndex,
         AudioLanguages = audioLanguages ?? new[] { "jpn" },
         TmdbId = "12345",
+        RuntimeMs = 7_200_000,
         PlayedToCompletion = playedToCompletion,
         ObservedAtUtc = _time.UtcNow
     };

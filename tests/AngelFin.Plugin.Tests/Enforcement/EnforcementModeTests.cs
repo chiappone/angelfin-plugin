@@ -133,6 +133,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
+            RuntimeMs = 7_200_000,
             ObservedAtUtc = _time.UtcNow
         });
     }
@@ -153,6 +154,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
+            RuntimeMs = 7_200_000,
             ObservedAtUtc = _time.UtcNow
         });
 
@@ -182,6 +184,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
+            RuntimeMs = 7_200_000,
             ObservedAtUtc = _time.UtcNow
         });
         Progress(8600);
@@ -193,6 +196,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
+            RuntimeMs = 7_200_000,
             ObservedAtUtc = _time.UtcNow
         });
 
@@ -217,6 +221,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
+            RuntimeMs = 7_200_000,
             ObservedAtUtc = _time.UtcNow
         });
         Progress(59300);
@@ -240,6 +245,7 @@ public class PlaybackEnforcementCoordinatorModeTests : IDisposable
             AudioStreamIndex = 0,
             AudioLanguages = new[] { "eng" },
             TmdbId = "12345",
+            RuntimeMs = 7_200_000,
             ObservedAtUtc = _time.UtcNow
         });
 

@@ -9,6 +9,10 @@ public sealed record EditionDetails
     [JsonPropertyName("runtimeMs")]
     public long? RuntimeMs { get; set; }
 
+    /// <summary>The playing file's runtime at bind time (detects file changes, PLG-022).</summary>
+    [JsonPropertyName("itemRuntimeMs")]
+    public long? ItemRuntimeMs { get; set; }
+
     [JsonPropertyName("label")]
     public string? Label { get; set; }
 

@@ -35,11 +35,11 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
 
 ## Epic PLG-2 — Edition Matching & Item Resolution (P1)
 
-- [ ] **PLG-020** Item → work resolution via Jellyfin `ProviderIds` (Tmdb/Imdb); title+year as logged low-confidence fallback only.
+- [x] **PLG-020** Item → work resolution via Jellyfin `ProviderIds` (Tmdb/Imdb); title+year as logged low-confidence fallback only.
   - Acceptance: session snapshot's TmdbId/ImdbId resolve to a filter document; title+year fallback logs `resolution=low-confidence`; unit tests for both paths and no-id case. (§3.3, §5.3)
-- [ ] **PLG-021** v1 matching predicate: confirmed = TMDB id match AND |runtime diff| ≤ 60s (± edition label when both declare). Anything else = unconfirmed → report-only until user accepts binding (§3.3).
+- [x] **PLG-021** v1 matching predicate: confirmed = TMDB id match AND |runtime diff| ≤ 60s (± edition label when both declare). Anything else = unconfirmed → report-only until user accepts binding (§3.3).
   - Acceptance: predicate pure + unit-tested (exact / ±60s boundary / 61s / edition label mismatch); unconfirmed match never enforces without explicit user binding. (§3.3)
-- [ ] **PLG-022** Edition metadata capture: local runtime, edition hints; persist filter↔media-source binding; revalidate on file/edition change.
+- [x] **PLG-022** Edition metadata capture: local runtime, edition hints; persist filter↔media-source binding; revalidate on file/edition change.
   - Acceptance: binding persisted per media source id; runtime change >60s invalidates binding; revalidation runs on playback start. (§3.3, §3.5)
 - [x] **PLG-023** Audio-track language binding: resolve session audio language; on unknown/mismatched track, degrade `language`-category mutes to report-only; visual skips unaffected (§3.3).
   - Acceptance: session audio language (from snapshot media streams) gates language-category mutes; unknown language → mutes logged not fired; skip intervals unaffected; unit tests. (§3.3)
@@ -53,7 +53,7 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
 
 - [ ] **PLG-030** Per-Jellyfin-user preferences (§4 document shape): per-user storage with server defaults; config UI in plugin settings.
   - Acceptance: preferences resolve per UserId falling back to server defaults; editing the live WH prefs (muteLead 1500 etc.) takes effect on next playback start without restart. (§4)
-- [ ] **PLG-031** Modes: `enforce`, `report-only` (log what would have fired, act on nothing); `notify` only if client capability exists — probe and document.
+- [x] **PLG-031** Modes: `enforce`, `report-only` (log what would have fired, act on nothing); `notify` only if client capability exists — probe and document.
   - Acceptance: report-only mode logs intents with zero Mute/Seek commands sent (log-verified); mode switchable per user; notify probed via session capabilities and documented. (§4, §5.3)
 - [ ] **PLG-032** Category toggles + severity floor + action overrides enforcement in the compile engine (with PLG-015 tests).
   - Acceptance: disabled categories/substances-off verified end-to-end live (already the Phase 1 default); overrides remap mute↔skip↔none; tests extend PLG-015 suite. (§4)

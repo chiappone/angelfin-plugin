@@ -62,7 +62,10 @@ public sealed class JellyfinSessionEventSource : ISessionEventSource
             mediaStreams: TryGetMediaStreams(item),
             observedAtUtc: DateTimeOffset.UtcNow,
             playedToCompletion: playedToCompletion,
-            providerIds: item?.ProviderIds);
+            providerIds: item?.ProviderIds,
+            title: item?.Name,
+            productionYear: item?.ProductionYear,
+            runtimeTicks: item?.RunTimeTicks);
 
         SnapshotReceived?.Invoke(snapshot);
     }

@@ -28,7 +28,10 @@ public static class SessionSnapshotMapper
         IEnumerable<MediaStream>? mediaStreams,
         DateTimeOffset observedAtUtc,
         bool? playedToCompletion = null,
-        IReadOnlyDictionary<string, string>? providerIds = null)
+        IReadOnlyDictionary<string, string>? providerIds = null,
+        string? title = null,
+        int? productionYear = null,
+        long? runtimeTicks = null)
     {
         return new SessionSnapshot
         {
@@ -44,6 +47,10 @@ public static class SessionSnapshotMapper
             AudioLanguages = AudioLanguages(mediaStreams),
             TmdbId = providerIds is not null && providerIds.TryGetValue("Tmdb", out var tmdb) ? tmdb : null,
             ImdbId = providerIds is not null && providerIds.TryGetValue("Imdb", out var imdb) ? imdb : null,
+            ProviderIds = providerIds,
+            Title = title,
+            ProductionYear = productionYear,
+            RuntimeMs = runtimeTicks is long ticks && ticks > 0 ? ticks / TimeSpan.TicksPerMillisecond : null,
             PlayedToCompletion = playedToCompletion,
             ObservedAtUtc = observedAtUtc
         };

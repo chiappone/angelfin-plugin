@@ -53,6 +53,18 @@ public sealed record SessionSnapshot
     /// <summary>The item's IMDb id, when present in ProviderIds.</summary>
     public string? ImdbId { get; init; }
 
+    /// <summary>The item's full ProviderIds dictionary (PLG-020), when available.</summary>
+    public IReadOnlyDictionary<string, string>? ProviderIds { get; init; }
+
+    /// <summary>The item's title (PLG-020 low-confidence fallback only).</summary>
+    public string? Title { get; init; }
+
+    /// <summary>The item's production year (PLG-020 low-confidence fallback only).</summary>
+    public int? ProductionYear { get; init; }
+
+    /// <summary>The item's runtime in milliseconds (RunTimeTicks / 10,000), when known.</summary>
+    public long? RuntimeMs { get; init; }
+
     /// <summary>Whether playback ran to completion (stop events only).</summary>
     public bool? PlayedToCompletion { get; init; }
 

@@ -8,6 +8,7 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Plugins;
 using Microsoft.Extensions.Logging;
+using AngelFin.Plugin.Matching;
 
 namespace AngelFin.Plugin;
 
@@ -56,6 +57,7 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
         {
             var prefs = new FilterPreferences
             {
+                Mode = Configuration.EnforcementMode,
                 MuteLeadMs = Configuration.MuteLeadMs,
                 MuteTailMs = Configuration.MuteTailMs,
                 SkipLeadMs = Configuration.SkipLeadMs,
@@ -93,7 +95,13 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
                     loggerFactory.CreateLogger<JellyfinPlaybackCommandAdapter>(),
                     seekOptions),
                 prefs,
-                loggerFactory.CreateLogger<PlaybackEnforcementCoordinator>());
+                loggerFactory.CreateLogger<PlaybackEnforcementCoordinator>(),
+                timeProvider: null,
+                bindingStore: new JsonBindingStore(
+                    Path.Combine(applicationPaths.DataPath, "angelfin", "bindings"),
+                    message => loggerFactory.CreateLogger<AngelFinPlugin>().LogWarning(
+                        "AngelFin bindings: {Message}", message)),
+                claimRegistry: ConfigureClaims(logger));
 
             coordinator.Start();
             _coordinator = coordinator;
@@ -105,6 +113,18 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
     }
 
     public override string Name => "AngelFin";
+
+    /// <summary>PLG-061: configure the session-claim registry (watcher mutual exclusion).</summary>
+    private SessionClaimRegistry ConfigureClaims(ILogger logger)
+    {
+        SessionClaimRegistry.Shared.Configure(
+            Configuration.ClaimSessions,
+            Path.Combine(ApplicationPaths.DataPath, "angelfin"));
+        logger.LogInformation(
+            "AngelFin session claims {State} (watcher mutual exclusion, PLG-061)",
+            Configuration.ClaimSessions ? "ENABLED" : "DISABLED");
+        return SessionClaimRegistry.Shared;
+    }
 
     /// <summary>Parses the SeekStrategy config string (BUG 2).</summary>
     private static SeekStrategy ParseSeekStrategy(string? value, ILogger logger)
@@ -154,6 +174,21 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Master toggle for live mute/skip enforcement. TRUE while testing (PLG-012/PLG-014).</summary>
     public bool EnablePlaybackEnforcement { get; set; } = true;
+
+    /// <summary>
+    /// Global enforcement mode (PLG-031, spec §4): "enforce" (default) executes
+    /// commands; "report-only" logs every would-be action and sends nothing;
+    /// "notify" is reserved (behaves as report-only until a client-capability
+    /// probe exists). Unknown values fall back to enforce with a warning.
+    /// </summary>
+    public string EnforcementMode { get; set; } = "enforce";
+
+    /// <summary>
+    /// PLG-061: when true (default), the plugin claims sessions it owns so the
+    /// Angelfin app's Node mute-watcher stands down (docs/MUTUAL-EXCLUSION.md).
+    /// Set false only when the watcher is disabled.
+    /// </summary>
+    public bool ClaimSessions { get; set; } = true;
 
     public long MuteLeadMs { get; set; } = 1500;
     public long MuteTailMs { get; set; } = 200;

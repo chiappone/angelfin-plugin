@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
@@ -45,6 +47,12 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     private readonly SessionLifecycleManager _lifecycle = new();
     private readonly ITimeProvider _timeProvider;
 
+    /// <summary>PLG-022: persisted filter↔media-source bindings (null disables persistence).</summary>
+    private readonly IBindingStore? _bindings;
+
+    /// <summary>PLG-061: claimed (plugin-owned) sessions for watcher mutual exclusion.</summary>
+    private readonly SessionClaimRegistry _claims;
+
     /// <summary>Stop within this window after a plugin seek, followed by a restart from ~0, is the Fire TV seek-failure signature (BUG 2).</summary>
     private static readonly TimeSpan SeekFailureWindow = TimeSpan.FromSeconds(15);
 
@@ -58,13 +66,17 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         IPlaybackCommandAdapter adapter,
         FilterPreferences? preferences,
         ILogger<PlaybackEnforcementCoordinator> logger,
-        ITimeProvider? timeProvider = null)
+        ITimeProvider? timeProvider = null,
+        IBindingStore? bindingStore = null,
+        SessionClaimRegistry? claimRegistry = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _filterLoader = filterLoader ?? throw new ArgumentNullException(nameof(filterLoader));
         _prefs = preferences ?? new FilterPreferences();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? SystemTimeProvider.Instance;
+        _bindings = bindingStore;
+        _claims = claimRegistry ?? new SessionClaimRegistry();
 
         // PLG-031 (spec §4): mode support. Mode filtering happens at the
         // adapter boundary — the engines stay pure and evaluate identically
@@ -109,6 +121,9 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 sessionId, reason);
             state.TearDown(_adapter, _logger);
         }
+
+        // PLG-061: we no longer own this session — release the watcher claim.
+        _claims.Release(sessionId);
     }
 
     /// <summary>Resolved enforcement mode (diagnostics/tests).</summary>
@@ -236,7 +251,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             || !state.AudioLanguages.SequenceEqual(
                 snapshot.AudioLanguages, StringComparer.OrdinalIgnoreCase))
         {
-            var document = FindFilter(snapshot);
+            var document = ResolveMatch(snapshot)?.Document;
             var newStatus = document is null
                 ? state.BindingStatus
                 : _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage).Status;
@@ -325,7 +340,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 "AngelFin SKIP: session {SessionId} seek → {TargetMs} ms (trigger position {PositionMs} ms)",
                 snapshot.SessionId, command.TargetMs, positionMs);
             RecordSeekIssued(snapshot.SessionId);
-            _adapter.ExecuteSeek(snapshot.SessionId, command.TargetMs);
+            state.Adapter.ExecuteSeek(snapshot.SessionId, command.TargetMs);
         }
 
         state.Mute.Evaluate(positionMs);
@@ -368,10 +383,29 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 return existing;
             }
 
-            var document = FindFilter(snapshot);
-            if (document is null)
+            var match = ResolveMatch(snapshot);
+            if (match is null)
             {
                 return null;
+            }
+
+            var document = match.Document;
+            var decision = match.Decision;
+
+            // PLG-021: an unconfirmed match NEVER enforces — report-only mode
+            // (log what would fire, act on nothing) until the user accepts a
+            // manual binding (PLG-022/PLG-024).
+            var enforceAllowed = decision.EnforceAllowed && _mode == EnforcementMode.Enforce;
+            var sessionAdapter = _mode == EnforcementMode.Enforce && !enforceAllowed
+                ? new EnforcementModeGate(_adapter, EnforcementMode.ReportOnly, _logger)
+                : _adapter;
+
+            if (!decision.EnforceAllowed)
+            {
+                _logger.LogWarning(
+                    "AngelFin match UNCONFIRMED for session {SessionId} (filter {FilterId}): {Reason} — " +
+                    "REPORT-ONLY: would-be actions are logged, no commands are sent until a binding is accepted",
+                    snapshot.SessionId, document.FilterId, decision.Reason);
             }
 
             var plan = CompilePlan(document, snapshot);
@@ -403,7 +437,13 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 FilterTitle = document.Work.Title ?? document.FilterId,
                 AudioStreamIndex = snapshot.AudioStreamIndex,
                 AudioLanguages = snapshot.AudioLanguages.ToList(),
-                BindingStatus = _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage).Status
+                BindingStatus = _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage).Status,
+                Adapter = sessionAdapter,
+                ReportOnly = !enforceAllowed,
+                PendingBinding = enforceAllowed || decision.Outcome == MatchOutcome.Confirmed
+                    ? null
+                    : new BindingCandidate(
+                        document, snapshot.ItemId, snapshot.MediaSourceId ?? string.Empty, snapshot.RuntimeMs)
             };
 
             state.Mute.CommandRequested += (_, args) =>
@@ -413,21 +453,36 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                     _logger.LogInformation(
                         "AngelFin MUTE: session {SessionId} (interval {Start}–{End} ms)",
                         snapshot.SessionId, args.IntervalStartMs, args.IntervalEndMs);
-                    _adapter.ExecuteMute(snapshot.SessionId);
+                    state.Adapter.ExecuteMute(snapshot.SessionId);
                 }
                 else
                 {
                     _logger.LogInformation(
                         "AngelFin UNMUTE: session {SessionId} (interval {Start}–{End} ms)",
                         snapshot.SessionId, args.IntervalStartMs, args.IntervalEndMs);
-                    _adapter.ExecuteUnmute(snapshot.SessionId);
+                    state.Adapter.ExecuteUnmute(snapshot.SessionId);
                 }
             };
 
             _sessions[snapshot.SessionId] = state;
+
+            // PLG-022: capture edition metadata + persist the binding on a confirmed match.
+            if (decision.Outcome == MatchOutcome.Confirmed)
+            {
+                SaveBinding(document, snapshot);
+            }
+
+            // PLG-061: while we own (enforce) this session, the Node mute-watcher
+            // must stand down — publish the claim.
+            if (enforceAllowed)
+            {
+                _claims.Claim(snapshot.SessionId);
+            }
+
             _logger.LogInformation(
-                "AngelFin enforcing plan for session {SessionId}: {Title} — {Mutes} mute interval(s), {Skips} skip interval(s)",
-                snapshot.SessionId, state.FilterTitle, plan.MuteIntervals.Count, plan.SkipIntervals.Count);
+                "AngelFin enforcing plan for session {SessionId}: {Title} — {Mutes} mute interval(s), {Skips} skip interval(s) ({Mode})",
+                snapshot.SessionId, state.FilterTitle, plan.MuteIntervals.Count, plan.SkipIntervals.Count,
+                state.ReportOnly ? "report-only" : "enforce");
             return state;
         }
     }
@@ -447,32 +502,160 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         }
     }
 
-    private FilterDocument? FindFilter(SessionSnapshot snapshot)
+    private sealed record FilterMatch(FilterDocument Document, EditionMatchDecision Decision);
+
+    /// <summary>
+    /// PLG-020/021 (spec §3.3): resolve the playing item to a work and select a
+    /// filter document via the strict edition predicate. ProviderIds are
+    /// authoritative; the title+year fallback is low-confidence only (logged,
+    /// never enforced). A CONFIRMED match (TMDB + runtime ±60s) wins outright;
+    /// otherwise the best UNCONFIRMED candidate is returned — enforcing it
+    /// requires a still-valid accepted binding (PLG-022), else report-only.
+    /// </summary>
+    private FilterMatch? ResolveMatch(SessionSnapshot snapshot)
     {
         var documents = _filterLoader.LoadFromDirectory().Loaded
             .Select(l => l.Document)
             .ToList();
 
-        if (long.TryParse(snapshot.TmdbId, out var tmdb) && tmdb > 0)
+        if (documents.Count == 0)
         {
-            var byTmdb = documents.FirstOrDefault(d => d.Work.TmdbId == tmdb);
-            if (byTmdb is not null)
+            return null;
+        }
+
+        var lowConfidenceLogged = false;
+        FilterMatch? best = null;
+        foreach (var document in documents)
+        {
+            var binding = _bindings?.Get(snapshot.ItemId, snapshot.MediaSourceId ?? string.Empty);
+            var decision = EditionMatchService.Decide(
+                snapshot,
+                document,
+                binding,
+                onLowConfidence: message =>
+                {
+                    if (!lowConfidenceLogged)
+                    {
+                        lowConfidenceLogged = true;
+                        _logger.LogInformation(
+                            "AngelFin {Message} session={SessionId}", message, snapshot.SessionId);
+                    }
+                });
+
+            if (decision.Outcome == MatchOutcome.Confirmed)
             {
-                return byTmdb;
+                return new FilterMatch(document, decision); // confirmed wins outright
+            }
+
+            if (decision.Outcome == MatchOutcome.Incompatible)
+            {
+                continue;
+            }
+
+            if (best is null || (decision.FromAcceptedBinding && !best.Decision.FromAcceptedBinding))
+            {
+                best = new FilterMatch(document, decision);
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(snapshot.ImdbId))
+        if (best is not null)
         {
-            var byImdb = documents.FirstOrDefault(d => string.Equals(
-                d.Work.ImdbId, snapshot.ImdbId, StringComparison.OrdinalIgnoreCase));
-            if (byImdb is not null)
-            {
-                return byImdb;
-            }
+            _logger.LogInformation(
+                "AngelFin match {Status} for session {SessionId}: filter {FilterId} — {Reason}",
+                best.Decision.EnforceAllowed ? "confirmed" : "UNCONFIRMED",
+                snapshot.SessionId, best.Document.FilterId, best.Decision.Reason);
+        }
+        else
+        {
+            _logger.LogDebug(
+                "AngelFin no matching filter for session {SessionId} (tmdb={TmdbId} imdb={ImdbId} runtime={RuntimeMs}ms)",
+                snapshot.SessionId, snapshot.TmdbId, snapshot.ImdbId, snapshot.RuntimeMs);
         }
 
-        return null;
+        return best;
+    }
+
+    /// <summary>PLG-022: capture edition metadata + persist the filter↔media-source binding.</summary>
+    private void SaveBinding(FilterDocument document, SessionSnapshot snapshot)
+    {
+        if (_bindings is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _bindings.Save(new EditionBinding
+            {
+                ItemGuid = snapshot.ItemId,
+                MediaSourceId = snapshot.MediaSourceId ?? string.Empty,
+                FilterId = document.FilterId,
+                RevisionId = document.RevisionId,
+                MatchOutcome = MatchOutcome.Confirmed,
+                BoundAtUtc = _timeProvider.UtcNow,
+                Edition = new EditionDetails
+                {
+                    RuntimeMs = document.Edition.RuntimeMs,
+                    ItemRuntimeMs = snapshot.RuntimeMs,
+                    Label = document.Edition.Name,
+                    TmdbId = document.Work.TmdbId?.ToString(CultureInfo.InvariantCulture)
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AngelFin failed to persist binding for item {ItemId}", snapshot.ItemId);
+        }
+    }
+
+    /// <summary>
+    /// PLG-022/PLG-024: persist a user-accepted binding for a session's current
+    /// unconfirmed match, promoting it to enforce on the next playback start.
+    /// Returns false when the session has no unconfirmed match (or persistence
+    /// is disabled).
+    /// </summary>
+    public bool AcceptBinding(string sessionId)
+    {
+        SessionEnforcementState? state;
+        lock (_lock)
+        {
+            _sessions.TryGetValue(sessionId, out state);
+        }
+
+        var candidate = state?.PendingBinding;
+        if (candidate is null || _bindings is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            _bindings.Save(new EditionBinding
+            {
+                ItemGuid = candidate.ItemId,
+                MediaSourceId = candidate.MediaSourceId,
+                FilterId = candidate.Document.FilterId,
+                RevisionId = candidate.Document.RevisionId,
+                MatchOutcome = MatchOutcome.Unconfirmed, // user-accepted despite predicate mismatch
+                BoundAtUtc = _timeProvider.UtcNow,
+                Edition = new EditionDetails
+                {
+                    RuntimeMs = candidate.Document.Edition.RuntimeMs,
+                    ItemRuntimeMs = candidate.RuntimeMs,
+                    Label = candidate.Document.Edition.Name,
+                    TmdbId = candidate.Document.Work.TmdbId?.ToString(CultureInfo.InvariantCulture)
+                }
+            });
+            _logger.LogInformation(
+                "AngelFin binding accepted for item {ItemId}: filter {FilterId} (media source {MediaSourceId})",
+                candidate.ItemId, candidate.Document.FilterId, candidate.MediaSourceId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AngelFin failed to persist accepted binding for item {ItemId}", candidate.ItemId);
+            return false;
+        }
     }
 
     /// <summary>
@@ -572,6 +755,9 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         // lifecycle manager (raises exactly one teardown per active session).
         _lifecycle.TearDownAll("plugin unloaded");
 
+        // PLG-061: releasing every claim so the watcher can resume.
+        _claims.ReleaseAll();
+
         SessionEnforcementState[] states;
         lock (_lock)
         {
@@ -585,12 +771,28 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         }
     }
 
+    private sealed record BindingCandidate(
+        FilterDocument Document,
+        Guid ItemId,
+        string MediaSourceId,
+        long? RuntimeMs);
+
     private sealed class SessionEnforcementState
     {
         public required PlaybackClock Clock { get; init; }
         public required MuteExecutionEngine Mute { get; init; }
         public required SkipExecutionEngine Skip { get; init; }
         public required string FilterTitle { get; init; }
+
+        /// <summary>PLG-021: commands go through this (gated when report-only).</summary>
+        public required IPlaybackCommandAdapter Adapter { get; init; }
+
+        /// <summary>PLG-021: true when the match is unconfirmed (or mode is non-enforce).</summary>
+        public bool ReportOnly { get; init; }
+
+        /// <summary>PLG-022: set when an unconfirmed match could be accepted as a binding.</summary>
+        public BindingCandidate? PendingBinding { get; init; }
+
         public int LastSeekCount { get; set; }
 
         // PLG-023: last-seen audio track selection + binding decision, so a
