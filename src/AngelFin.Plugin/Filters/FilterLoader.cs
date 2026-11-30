@@ -16,6 +16,9 @@ public sealed class FilterLoadOptions
     /// <summary>Directory scanned for *.json filter documents. Required for directory loading.</summary>
     public string? FilterDataDirectory { get; set; }
 
+    /// <summary>How long a cached directory scan stays valid (default 5s). Files added or changed are picked up within this window.</summary>
+    public TimeSpan CacheTtl { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Maximum single interval length in ms (spec §3.2 / §7). Default 600,000 (10 min).</summary>
     public long MaxSingleIntervalMs { get; set; } = 600_000;
 
@@ -73,13 +76,26 @@ public sealed class FilterLoader
     private readonly ILogger _logger;
     private readonly FilterLoadOptions _options;
 
+    // Directory-scan cache: avoids re-reading/re-parsing every *.json on each
+    // LoadFromDirectory call (FindFilter runs ~1/sec during playback). The cache
+    // is keyed by directory + file fingerprint (count, max LastWriteTimeUtc), so
+    // new/changed/deleted files bypass the TTL and reload immediately.
+    private FilterLoadResult? _cache;
+    private string? _cacheDir;
+    private (int Count, DateTime MaxWriteUtc) _cacheFingerprint;
+    private DateTime _cacheTimeUtc;
+
     public FilterLoader(ILogger logger, FilterLoadOptions options)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _options = options ?? throw new ArgumentNullException(nameof(options));
     }
 
-    /// <summary>Loads all *.json files from the configured data directory.</summary>
+    /// <summary>
+    /// Loads all *.json files from the configured data directory. Results are cached
+    /// per directory for <see cref="FilterLoadOptions.CacheTtl"/>; any file added,
+    /// changed, or removed invalidates the cache immediately via the fingerprint check.
+    /// </summary>
     public FilterLoadResult LoadFromDirectory()
     {
         var result = new FilterLoadResult();
@@ -90,6 +106,48 @@ public sealed class FilterLoader
             return result;
         }
 
+        var fingerprint = FingerprintDirectory(dir);
+        if (_cache is not null
+            && _cacheDir == dir
+            && _cacheFingerprint == fingerprint
+            && DateTime.UtcNow - _cacheTimeUtc < _options.CacheTtl)
+        {
+            return _cache;
+        }
+
+        result = LoadFromDirectoryUncached(dir);
+        _cache = result;
+        _cacheDir = dir;
+        _cacheFingerprint = fingerprint;
+        _cacheTimeUtc = DateTime.UtcNow;
+        return result;
+    }
+
+    /// <summary>(file count, max LastWriteTimeUtc) over top-level *.json files. Stat-only — cheap per call.</summary>
+    private static (int Count, DateTime MaxWriteUtc) FingerprintDirectory(string dir)
+    {
+        var count = 0;
+        var maxWrite = DateTime.MinValue;
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly))
+        {
+            count++;
+            try
+            {
+                var write = File.GetLastWriteTimeUtc(file);
+                if (write > maxWrite) maxWrite = write;
+            }
+            catch
+            {
+                // Unreadable metadata: treat as unchanged; the read itself will quarantine.
+            }
+        }
+
+        return (count, maxWrite);
+    }
+
+    private FilterLoadResult LoadFromDirectoryUncached(string dir)
+    {
+        var result = new FilterLoadResult();
         foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly))
         {
             string json;
