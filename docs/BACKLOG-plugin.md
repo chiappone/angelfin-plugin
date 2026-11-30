@@ -45,6 +45,9 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
   - Acceptance: session audio language (from snapshot media streams) gates language-category mutes; unknown language → mutes logged not fired; skip intervals unaffected; unit tests. (§3.3)
 - [ ] **PLG-024** Manual binding UI: when unconfirmed match, plugin surfaces "accept this filter for this file?" prompt + list of available revisions.
   - Acceptance: plugin status page lists unconfirmed matches with candidate revisions; accepting persists a binding (PLG-022); rejecting keeps report-only. (§3.3)
+- [ ] **PLG-025** Plugin management dashboard: a single Jellyfin admin page (AngelFin → Dashboard) unifying the UI surfaces from PLG-024/030/031/032/033 instead of scattered config fields.
+  - Sections: (1) **Filters** — active filters with match status (confirmed/unconfirmed/report-only), edition bound, coverage per category (feeds PLG-033); (2) **Bindings** — unconfirmed matches with candidate revisions + accept/reject (IS PLG-024's UI); (3) **Preferences** — per-user modes and category toggles (feeds PLG-030/031/032); (4) **Activity** — recent enforcement events (mutes/skips fired with positions and session/client), the first thing to check when playback "seems off".
+  - Acceptance: dashboard renders from plugin state without server restart; activity log retains last N events per session; all actions persist (bindings via PLG-022, prefs via PLG-030); no sensitive data (keys/tokens) displayed. Depends on PLG-020–022 match data.
 
 ## Epic PLG-3 — Preferences & Modes (P1)
 
