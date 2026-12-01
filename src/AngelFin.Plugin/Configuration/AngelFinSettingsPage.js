@@ -62,6 +62,42 @@ export default function (view, params) {
         });
     }
 
+    // Dirty tracking: Save stays disabled until a field differs from the loaded baseline.
+    let baseline = {};
+
+    function snapshot() {
+        baseline = {};
+        fields.forEach(function (f) {
+            const input = el(f);
+            if (!input) return;
+            baseline[f] = input.type === 'checkbox' ? input.checked : input.value;
+        });
+    }
+
+    function isDirty() {
+        return fields.some(function (f) {
+            const input = el(f);
+            if (!input || !(f in baseline)) return false;
+            return input.type === 'checkbox' ? input.checked !== baseline[f] : input.value !== baseline[f];
+        });
+    }
+
+    function refreshDirty() {
+        const btn = el('afSaveBtn');
+        if (btn) btn.disabled = !isDirty();
+    }
+
+    function bindDirtyTracking() {
+        const form = el('AfCfgForm');
+        if (!form) return;
+        form.addEventListener('input', function (ev) {
+            if (ev.target && ev.target.id === 'afSearch') return;
+            refreshDirty();
+        });
+        form.addEventListener('change', refreshDirty);
+        refreshDirty();
+    }
+
     function loadConfig() {
         window.ApiClient.getPluginConfiguration(AngelFinSettingsConfig.pluginUniqueId).then(function (config) {
             fields.forEach(function (f) {
@@ -70,6 +106,8 @@ export default function (view, params) {
                 if (input.type === 'checkbox') { input.checked = !!config[f]; }
                 else { input.value = config[f] !== undefined && config[f] !== null ? config[f] : ''; }
             });
+            snapshot();
+            refreshDirty();
         }).catch(function () {
             setStatus('Failed to load plugin configuration', 'err');
         });
@@ -89,6 +127,8 @@ export default function (view, params) {
                 });
                 return window.ApiClient.updatePluginConfiguration(AngelFinSettingsConfig.pluginUniqueId, config);
             }).then(function () {
+                snapshot();
+                refreshDirty();
                 setStatus('Saved.', 'ok');
             }, function (err) {
                 setStatus('Save failed: ' + (err && err.message ? err.message : err), 'err');
@@ -99,6 +139,7 @@ export default function (view, params) {
     view.addEventListener('viewshow', function () {
         bindNav();
         bindSearch();
+        bindDirtyTracking();
         bindSave();
         selectSection('connection');
         loadConfig();

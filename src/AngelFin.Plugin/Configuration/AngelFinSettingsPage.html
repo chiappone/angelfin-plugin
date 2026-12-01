@@ -2,7 +2,7 @@
 <div id="afSettingsRoot">
   <aside id="afSidebar">
     <div id="afBrand">
-      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+      <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
         <path d="M4 24 C10 24 12 10 20 6 L28 6 L24 14 C18 16 14 26 6 26 Z" fill="#00a4dc"/>
         <path d="M20 6 L28 6 L24 14 L20 12 Z" fill="#22b8e6"/>
         <circle cx="24.2" cy="9" r="1.1" fill="#0f1117"/>
@@ -13,16 +13,31 @@
       </div>
     </div>
     <nav id="afNav">
-      <button type="button" data-section="connection" class="active"><span class="nav-icon"> plug</span><span><span class="nav-label">Connection</span><span class="nav-sub">Studio &amp; registry endpoints</span></span></button>
-      <button type="button" data-section="enforcement"><span class="nav-icon"> shield</span><span><span class="nav-label">Enforcement</span><span class="nav-sub">Filtering behavior</span></span></button>
-      <button type="button" data-section="timing"><span class="nav-icon"> timer</span><span><span class="nav-label">Timing</span><span class="nav-sub">Lead / tail offsets</span></span></button>
-      <button type="button" data-section="categories"><span class="nav-icon"> filter</span><span><span class="nav-label">Categories</span><span class="nav-sub">What gets filtered</span></span></button>
-      <button type="button" data-section="advanced"><span class="nav-icon"> settings</span><span><span class="nav-label">Advanced</span><span class="nav-sub">Seek transport</span></span></button>
+      <button type="button" data-section="connection" class="active">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10"/><path d="M22 12 18 8l-4 4 4 4z" fill="currentColor" stroke="none"/><path d="M12 12 2 22"/><path d="M15 9l3 3"/></svg></span>
+        <span><span class="nav-label">Connection</span><span class="nav-sub">Studio &amp; registry endpoints</span></span>
+      </button>
+      <button type="button" data-section="enforcement">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
+        <span><span class="nav-label">Enforcement</span><span class="nav-sub">Filtering behavior</span></span>
+      </button>
+      <button type="button" data-section="timing">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5"/><path d="M9 2h6"/><path d="M19 5l1.5 1.5"/></svg></span>
+        <span><span class="nav-label">Timing</span><span class="nav-sub">Lead / tail offsets</span></span>
+      </button>
+      <button type="button" data-section="categories">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/></svg></span>
+        <span><span class="nav-label">Categories</span><span class="nav-sub">What gets filtered</span></span>
+      </button>
+      <button type="button" data-section="advanced">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+        <span><span class="nav-label">Advanced</span><span class="nav-sub">Seek transport</span></span>
+      </button>
     </nav>
   </aside>
   <main id="afMain">
     <div id="afSearchWrap">
-      <span class="search-icon">🔍</span>
+      <span class="search-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
       <input type="text" id="afSearch" placeholder="Search settings…" autocomplete="off">
     </div>
     <form id="AfCfgForm">
@@ -42,7 +57,7 @@
           <div class="field-row">
             <label for="DeviceToken">Device token</label>
             <input type="password" id="DeviceToken" placeholder="••••••••">
-            <div class="af-callout"><b>Validation:</b> used only for Community registry auth — never sent elsewhere.</div>
+            <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
           </div>
         </section>
         <section id="afSec-enforcement" data-section="enforcement">
@@ -64,7 +79,7 @@
           <div class="field-row check-row">
             <input type="checkbox" id="ClaimSessions">
             <label for="ClaimSessions">Claim sessions (watcher mutual exclusion)</label>
-            <div class="af-callout" style="flex-basis:100%"><b>Validation:</b> prevents the Angelfin app watcher from double-enforcing claimed sessions.</div>
+            <div class="af-callout callout-wide"><span class="callout-lead">Validation:</span> prevents the Angelfin app watcher from double-enforcing claimed sessions.</div>
           </div>
         </section>
         <section id="afSec-timing" data-section="timing">
@@ -110,92 +125,110 @@
           <div class="field-row">
             <label for="JellyfinApiKey">Jellyfin API key</label>
             <input type="password" id="JellyfinApiKey" placeholder="••••••••">
-            <div class="af-callout"><b>Validation:</b> required only for query-param seek transport fallback.</div>
+            <div class="af-callout"><span class="callout-lead">Validation:</span> required only for query-param seek transport fallback.</div>
           </div>
         </section>
         <div id="afSearchEmpty">No settings match your search.</div>
       </div>
       <div id="afSaveBar">
         <span id="AfCfgStatus"></span>
-        <button type="submit" id="afSaveBtn">Save</button>
+        <button type="submit" id="afSaveBtn" disabled>Save</button>
       </div>
     </form>
   </main>
 </div>
 <style>
-#afSettingsRoot {
+#AngelFinSettingsPage #afSettingsRoot {
   --af-panel: #171a23;
   --af-panel-2: #1d212c;
-  --af-input: #1f1f1f;
+  --af-input: #1f232d;
   --af-border: #2a2f3c;
   --af-accent: #00a4dc;
   --af-accent-bright: #22b8e6;
   --af-text: #e8eaf0;
   --af-muted: #8a8d9a;
+  --af-col: 480px;
   display: flex;
-  gap: 20px;
-  max-width: 1080px;
+  gap: 18px;
+  max-width: 960px;
   margin: 0 auto;
-  padding: 24px;
+  padding: 16px 0 8px;
   box-sizing: border-box;
   align-items: flex-start;
   color: var(--af-text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   font-size: 14px;
 }
-#afSettingsRoot * { box-sizing: border-box; }
-#afSidebar { flex: 0 0 210px; background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 12px; padding: 18px 14px; position: sticky; top: 24px; }
-#afBrand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; border-bottom: 1px solid var(--af-border); margin-bottom: 12px; }
-#afBrand svg { flex: 0 0 auto; }
-#afBrandName { font-size: 17px; font-weight: 700; letter-spacing: .3px; }
-#afBrandSub { font-size: 11px; color: var(--af-muted); }
-#afNav { display: flex; flex-direction: column; gap: 4px; }
-#afNav button { all: unset; display: flex; gap: 10px; align-items: center; width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px; cursor: pointer; border-left: 3px solid transparent; transition: background .15s; }
-#afNav button:hover { background: rgba(255,255,255,.04); }
-#afNav button.active { background: rgba(0,164,220,.14); border-left-color: var(--af-accent-bright); }
-#afNav .nav-icon { width: 18px; text-align: center; color: var(--af-accent-bright); font-size: 15px; flex: 0 0 auto; }
-#afNav .nav-label { font-weight: 600; font-size: 13px; }
-#afNav .nav-sub { display: block; font-size: 11px; color: var(--af-muted); font-weight: 400; margin-top: 2px; }
-#afMain { flex: 1 1 auto; min-width: 0; }
-#afSearchWrap { position: relative; margin-bottom: 18px; }
-#afSearchWrap .search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--af-muted); }
-#afSearch { width: 100%; box-sizing: border-box; background: var(--af-input); border: 1px solid var(--af-border); border-radius: 8px; color: var(--af-text); padding: 10px 12px 10px 34px; font-size: 13px; outline: none; }
-#afSearch:focus { border-color: var(--af-accent); }
-#afSearch::placeholder { color: var(--af-muted); }
-#afSections section { display: none; background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 10px; padding: 22px 24px; margin-bottom: 16px; }
-#afSections section.active { display: block; }
-#afSections section.dimmed { display: block; }
-#afSections h3 { margin: 0 0 4px; font-size: 15px; font-weight: 700; }
-#afSections .section-desc { margin: 0 0 16px; color: var(--af-muted); font-size: 12.5px; }
-.field-row { margin-bottom: 14px; }
-.field-row:last-child { margin-bottom: 0; }
-.field-row > label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
-.field-hint { color: var(--af-muted); font-size: 11.5px; margin-top: 5px; }
-#afSettingsRoot input[type="text"], #afSettingsRoot input[type="password"], #afSettingsRoot input[type="number"], #afSettingsRoot select {
-  background: var(--af-input); border: 1px solid var(--af-border); border-radius: 7px;
-  color: var(--af-text); padding: 8px 10px; font-size: 13px; outline: none; width: 100%;
-  max-width: 380px; box-sizing: border-box;
+#AngelFinSettingsPage #afSettingsRoot * { box-sizing: border-box; }
+#AngelFinSettingsPage #afSidebar { flex: 0 0 200px; background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 10px; padding: 14px 10px; position: sticky; top: 16px; }
+#AngelFinSettingsPage #afBrand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 12px; }
+#AngelFinSettingsPage #afBrand svg { flex: 0 0 auto; }
+#AngelFinSettingsPage #afBrandName { font-size: 16px; font-weight: 700; letter-spacing: .3px; }
+#AngelFinSettingsPage #afBrandSub { font-size: 11px; color: var(--af-muted); }
+#AngelFinSettingsPage #afNav { display: flex; flex-direction: column; gap: 2px; }
+#AngelFinSettingsPage #afNav button { all: unset; display: flex; gap: 10px; align-items: center; width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; cursor: pointer; transition: background .15s; }
+#AngelFinSettingsPage #afNav button:hover { background: rgba(255,255,255,.04); }
+#AngelFinSettingsPage #afNav button.active { background: rgba(0,164,220,.14); box-shadow: inset 3px 0 0 var(--af-accent-bright); }
+#AngelFinSettingsPage #afNav .nav-icon { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--af-accent-bright); flex: 0 0 auto; }
+#AngelFinSettingsPage #afNav .nav-icon svg { width: 16px; height: 16px; }
+#AngelFinSettingsPage #afNav button.active .nav-icon { color: var(--af-accent-bright); }
+#AngelFinSettingsPage #afNav .nav-label { font-weight: 600; font-size: 13px; }
+#AngelFinSettingsPage #afNav .nav-sub { display: block; font-size: 11px; color: var(--af-muted); font-weight: 400; margin-top: 2px; }
+#AngelFinSettingsPage #afMain { flex: 1 1 auto; min-width: 0; }
+#AngelFinSettingsPage #afSearchWrap { position: relative; margin-bottom: 14px; }
+#AngelFinSettingsPage #afSearchWrap .search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--af-muted); display: inline-flex; }
+#AngelFinSettingsPage #afSearch { width: 100%; box-sizing: border-box; background: var(--af-input) !important; border: 1px solid var(--af-border) !important; border-radius: 8px; color: var(--af-text) !important; padding: 9px 12px 9px 34px; font-size: 13px; outline: none; }
+#AngelFinSettingsPage #afSearch:focus { border-color: var(--af-accent) !important; }
+#AngelFinSettingsPage #afSearch::placeholder { color: var(--af-muted); }
+#AngelFinSettingsPage #afSections section { display: none; background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 10px; padding: 18px 20px; margin-bottom: 14px; }
+#AngelFinSettingsPage #afSections section.active { display: block; }
+#AngelFinSettingsPage #afSections section.dimmed { display: block; }
+#AngelFinSettingsPage #afSections h3 { margin: 0 0 3px; font-size: 15px; font-weight: 700; }
+#AngelFinSettingsPage #afSections .section-desc { margin: 0 0 14px; color: var(--af-muted); font-size: 12.5px; }
+#AngelFinSettingsPage .field-row { margin-bottom: 13px; }
+#AngelFinSettingsPage .field-row:last-child { margin-bottom: 0; }
+#AngelFinSettingsPage .field-row > label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+#AngelFinSettingsPage .field-hint { color: var(--af-muted); font-size: 11.5px; margin-top: 5px; max-width: var(--af-col); }
+/* Force dark inputs against the dashboard shell's global CSS */
+#AngelFinSettingsPage input[type="text"],
+#AngelFinSettingsPage input[type="password"],
+#AngelFinSettingsPage input[type="number"],
+#AngelFinSettingsPage select {
+  background: var(--af-input) !important;
+  background-color: var(--af-input) !important;
+  color: var(--af-text) !important;
+  border: 1px solid var(--af-border) !important;
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 13px;
+  outline: none;
+  width: 100%;
+  max-width: var(--af-col);
+  box-sizing: border-box;
 }
-#afSettingsRoot input:focus, #afSettingsRoot select:focus { border-color: var(--af-accent); }
-#afSettingsRoot select { max-width: 200px; cursor: pointer; }
-#afSettingsRoot input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 17px; height: 17px; border: 1px solid var(--af-border); border-radius: 5px; background: var(--af-input); cursor: pointer; vertical-align: middle; position: relative; flex: 0 0 auto; }
-#afSettingsRoot input[type="checkbox"]:checked { background: var(--af-accent); border-color: var(--af-accent); }
-#afSettingsRoot input[type="checkbox"]:checked::after { content: '✓'; position: absolute; inset: 0; color: #04121a; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
-.check-row { display: flex; align-items: center; gap: 9px; }
-.check-row > label { margin: 0 !important; font-weight: 500 !important; cursor: pointer; }
-.check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
-.num-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; max-width: 480px; }
-.num-grid .field-row { margin-bottom: 0; }
-.num-grid input { max-width: none; }
-.af-callout { background: rgba(0,116,178,.12); border: 1px solid rgba(0,164,220,.35); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #7fc9ec; margin: 6px 0 14px; }
-.af-callout b { color: var(--af-accent-bright); }
-#afSearchEmpty { display: none; text-align: center; color: var(--af-muted); padding: 40px 0; font-size: 13px; }
-#afSaveBar { position: sticky; bottom: 0; display: flex; justify-content: flex-end; align-items: center; gap: 12px; background: var(--af-panel-2); border: 1px solid var(--af-border); border-radius: 10px; padding: 12px 16px; margin-top: 4px; box-shadow: 0 -4px 18px rgba(0,0,0,.35); }
-#afSaveBtn { background: var(--af-accent-bright); color: #04121a; font-weight: 700; border: none; border-radius: 8px; padding: 9px 22px; font-size: 13.5px; cursor: pointer; }
-#afSaveBtn:hover { filter: brightness(1.1); }
-#afCfgStatus, #AfCfgStatus { font-size: 12.5px; color: var(--af-muted); }
-#afCfgStatus.ok, #AfCfgStatus.ok { color: #4fd88f; }
-#afCfgStatus.err, #AfCfgStatus.err { color: #ff7a7a; }
-@media (max-width: 720px) { #afSettingsRoot { flex-direction: column; } #afSidebar { position: static; width: 100%; box-sizing: border-box; flex: none; } }
+#AngelFinSettingsPage input:focus, #AngelFinSettingsPage select:focus { border-color: var(--af-accent) !important; }
+#AngelFinSettingsPage select { max-width: 200px !important; cursor: pointer; }
+#AngelFinSettingsPage select option { background: var(--af-input); color: var(--af-text); }
+#AngelFinSettingsPage input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 17px !important; height: 17px !important; max-width: none !important; border: 1px solid var(--af-border) !important; border-radius: 5px; background: var(--af-input) !important; cursor: pointer; vertical-align: middle; position: relative; flex: 0 0 auto; }
+#AngelFinSettingsPage input[type="checkbox"]:checked { background: var(--af-accent) !important; border-color: var(--af-accent) !important; }
+#AngelFinSettingsPage input[type="checkbox"]:checked::after { content: '✓'; position: absolute; inset: 0; color: #04121a; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+#AngelFinSettingsPage .check-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+#AngelFinSettingsPage .check-row > label { margin: 0 !important; font-weight: 500 !important; cursor: pointer; }
+#AngelFinSettingsPage .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; max-width: var(--af-col); }
+#AngelFinSettingsPage .num-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; max-width: var(--af-col); }
+#AngelFinSettingsPage .num-grid .field-row { margin-bottom: 0; }
+#AngelFinSettingsPage .num-grid input { max-width: none !important; }
+#AngelFinSettingsPage .af-callout { background: rgba(0,164,220,.06); border: 1px solid rgba(0,164,220,.22); border-radius: 8px; padding: 9px 12px; font-size: 12.5px; color: var(--af-text); margin: 6px 0 2px; max-width: var(--af-col); }
+#AngelFinSettingsPage .af-callout .callout-lead { font-weight: 700; color: var(--af-text); }
+#AngelFinSettingsPage .callout-wide { flex-basis: 100%; }
+#AngelFinSettingsPage #afSearchEmpty { display: none; text-align: center; color: var(--af-muted); padding: 32px 0; font-size: 13px; }
+#AngelFinSettingsPage #afSaveBar { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--af-panel-2); border: 1px solid var(--af-border); border-radius: 10px; padding: 10px 14px; margin-top: 8px; }
+#AngelFinSettingsPage #AfCfgStatus { font-size: 12.5px; color: var(--af-muted); }
+#AngelFinSettingsPage #AfCfgStatus.ok { color: #4fd88f; }
+#AngelFinSettingsPage #AfCfgStatus.err { color: #ff7a7a; }
+#AngelFinSettingsPage #afSaveBtn { background: var(--af-accent-bright); color: #04121a; font-weight: 700; border: none; border-radius: 8px; padding: 8px 22px; font-size: 13.5px; cursor: pointer; }
+#AngelFinSettingsPage #afSaveBtn:hover:not(:disabled) { filter: brightness(1.1); }
+#AngelFinSettingsPage #afSaveBtn:disabled { opacity: .45; cursor: default; }
+@media (max-width: 720px) { #AngelFinSettingsPage #afSettingsRoot { flex-direction: column; } #AngelFinSettingsPage #afSidebar { position: static; width: 100%; box-sizing: border-box; flex: none; } }
 </style>
 </div>

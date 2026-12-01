@@ -234,6 +234,15 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("<style", settings);
         Assert.Contains("<form id=\"AfCfgForm\"", settings);
 
+        // Icons must be inline SVG — Material Icons ligature text / emoji glyphs
+        // render as raw broken text inside the Jellyfin dashboard shell.
+        Assert.Contains("<svg", settings);
+        Assert.DoesNotContain("class=\"nav-icon\"> plug", settings);
+        Assert.DoesNotContain("🔍", settings);
+
+        // Save starts disabled until dirty tracking detects a change.
+        Assert.Contains("id=\"afSaveBtn\" disabled", settings);
+
         // The JS module carries the config round-trip logic and lifecycle hook.
         Assert.Contains("getPluginConfiguration", settingsJs);
         Assert.Contains("updatePluginConfiguration", settingsJs);
