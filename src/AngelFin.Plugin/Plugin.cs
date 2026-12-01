@@ -218,6 +218,14 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
             MenuIcon = "settings",
             EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinSettingsPage.html"
         },
+        // The settings page's behavior lives in a separate JS module loaded via
+        // data-controller="__plugin/angelfinsettingsjs" (OpenSubtitles convention).
+        new PluginPageInfo
+        {
+            Name = "angelfinsettingsjs",
+            DisplayName = "AngelFin Settings JS",
+            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinSettingsPage.js"
+        },
         new PluginPageInfo
         {
             Name = "AngelFin",

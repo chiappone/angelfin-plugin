@@ -204,6 +204,7 @@ public class AngelFinEndpointsTests : IDisposable
     {
         var assembly = typeof(AngelFinDashboardController).Assembly;
         var settings = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.html");
+        var settingsJs = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
         var dashboard = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinDashboardPage.html");
 
         // Every PluginConfiguration property is represented on the settings page.
@@ -219,9 +220,26 @@ public class AngelFinEndpointsTests : IDisposable
             Assert.Contains($"id=\"{field}\"", settings);
         }
 
-        Assert.Contains("getPluginConfiguration", settings);
-        Assert.Contains("updatePluginConfiguration", settings);
-        Assert.Contains(AngelFinPlugin.PluginGuid, settings);
+        // The settings page must be a DASHBOARD FRAGMENT, not a full HTML document:
+        // Jellyfin 12.x injects configuration pages into the dashboard shell via
+        // innerHTML, so inline <script> never executes and a full document breaks
+        // the shell (blank page). Behavior must live in the separate JS module.
+        Assert.DoesNotContain("<!doctype", settings, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<script", settings, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("getPluginConfiguration", settings);
+        Assert.DoesNotContain("updatePluginConfiguration", settings);
+        Assert.Contains("data-role=\"page\"", settings);
+        Assert.Contains("pluginConfigurationPage", settings);
+        Assert.Contains("data-controller=\"__plugin/angelfinsettingsjs\"", settings);
+        Assert.Contains("<style", settings);
+        Assert.Contains("<form id=\"AfCfgForm\"", settings);
+
+        // The JS module carries the config round-trip logic and lifecycle hook.
+        Assert.Contains("getPluginConfiguration", settingsJs);
+        Assert.Contains("updatePluginConfiguration", settingsJs);
+        Assert.Contains(AngelFinPlugin.PluginGuid, settingsJs);
+        Assert.Contains("viewshow", settingsJs);
+        Assert.Contains("export default function", settingsJs);
 
         // Dashboard nav page redirects into the plugin's management UI.
         Assert.Contains("location.replace('/AngelFin')", dashboard);

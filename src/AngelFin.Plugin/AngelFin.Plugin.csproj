@@ -8,6 +8,7 @@
   <ItemGroup>
     <!-- Jellyfin Dashboard integration: embedded configuration pages + dashboard stylesheet. -->
     <EmbeddedResource Include="Configuration\AngelFinSettingsPage.html" />
+    <EmbeddedResource Include="Configuration\AngelFinSettingsPage.js" />
     <EmbeddedResource Include="Configuration\AngelFinDashboardPage.html" />
     <EmbeddedResource Include="Api\AngelFinDashboard.css" />
   </ItemGroup>
