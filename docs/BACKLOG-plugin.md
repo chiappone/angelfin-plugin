@@ -43,21 +43,21 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
   - Acceptance: binding persisted per media source id; runtime change >60s invalidates binding; revalidation runs on playback start. (§3.3, §3.5)
 - [x] **PLG-023** Audio-track language binding: resolve session audio language; on unknown/mismatched track, degrade `language`-category mutes to report-only; visual skips unaffected (§3.3).
   - Acceptance: session audio language (from snapshot media streams) gates language-category mutes; unknown language → mutes logged not fired; skip intervals unaffected; unit tests. (§3.3)
-- [ ] **PLG-024** Manual binding UI: when unconfirmed match, plugin surfaces "accept this filter for this file?" prompt + list of available revisions.
+- [x] **PLG-024** Manual binding UI: when unconfirmed match, plugin surfaces "accept this filter for this file?" prompt + list of available revisions.
   - Acceptance: plugin status page lists unconfirmed matches with candidate revisions; accepting persists a binding (PLG-022); rejecting keeps report-only. (§3.3)
-- [ ] **PLG-025** Plugin management dashboard: a single Jellyfin admin page (AngelFin → Dashboard) unifying the UI surfaces from PLG-024/030/031/032/033 instead of scattered config fields.
+- [x] **PLG-025** Plugin management dashboard: a single Jellyfin admin page (AngelFin → Dashboard) unifying the UI surfaces from PLG-024/030/031/032/033 instead of scattered config fields.
   - Sections: (1) **Filters** — active filters with match status (confirmed/unconfirmed/report-only), edition bound, coverage per category (feeds PLG-033); (2) **Bindings** — unconfirmed matches with candidate revisions + accept/reject (IS PLG-024's UI); (3) **Preferences** — per-user modes and category toggles (feeds PLG-030/031/032); (4) **Activity** — recent enforcement events (mutes/skips fired with positions and session/client), the first thing to check when playback "seems off".
   - Acceptance: dashboard renders from plugin state without server restart; activity log retains last N events per session; all actions persist (bindings via PLG-022, prefs via PLG-030); no sensitive data (keys/tokens) displayed. Depends on PLG-020–022 match data.
 
 ## Epic PLG-3 — Preferences & Modes (P1)
 
-- [ ] **PLG-030** Per-Jellyfin-user preferences (§4 document shape): per-user storage with server defaults; config UI in plugin settings.
+- [x] **PLG-030** Per-Jellyfin-user preferences (§4 document shape): per-user storage with server defaults; config UI in plugin settings.
   - Acceptance: preferences resolve per UserId falling back to server defaults; editing the live WH prefs (muteLead 1500 etc.) takes effect on next playback start without restart. (§4)
 - [x] **PLG-031** Modes: `enforce`, `report-only` (log what would have fired, act on nothing); `notify` only if client capability exists — probe and document.
   - Acceptance: report-only mode logs intents with zero Mute/Seek commands sent (log-verified); mode switchable per user; notify probed via session capabilities and documented. (§4, §5.3)
-- [ ] **PLG-032** Category toggles + severity floor + action overrides enforcement in the compile engine (with PLG-015 tests).
+- [x] **PLG-032** Category toggles + severity floor + action overrides enforcement in the compile engine (with PLG-015 tests).
   - Acceptance: disabled categories/substances-off verified end-to-end live (already the Phase 1 default); overrides remap mute↔skip↔none; tests extend PLG-015 suite. (§4)
-- [ ] **PLG-033** Coverage/limitation surfacing: when a category is `notAnalyzed`/`partial` in the selected revision, show it in plugin status — never claim filtering succeeded (§4, §7).
+- [ ] **PLG-033** Coverage/limitation surfacing: (DISPLAY HALF DONE in PLG-025 dashboard — per-category coverage rendered from doc coverage fields; remaining: any non-display surfacing) when a category is `notAnalyzed`/`partial` in the selected revision, show it in plugin status — never claim filtering succeeded (§4, §7).
   - Acceptance: status endpoint/UI reflects coverage doc fields; unanalyzed category never silently treated as enforced. (§4, §7)
 - [ ] **PLG-034** Padding/clamping: clamp all padding to runtime; apply sanity caps after clustering + overrides; cumulative skip cap 30% hard / 15% warning; cumulative mute cap 30% (configurable).
   - Acceptance: caps enforced AFTER clustering (cluster output re-checked); padding clamped to edition runtime; WH fixture still compiles 15/26 with warnings logged. (§4, §7)

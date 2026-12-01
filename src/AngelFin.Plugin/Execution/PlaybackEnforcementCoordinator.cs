@@ -7,6 +7,8 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Planning;
+using AngelFin.Plugin.Preferences;
+using FilterPreferences = AngelFin.Plugin.Planning.FilterPreferences;
 using AngelFin.Plugin.Session;
 using Microsoft.Extensions.Logging;
 
@@ -53,6 +55,9 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     /// <summary>PLG-061: claimed (plugin-owned) sessions for watcher mutual exclusion.</summary>
     private readonly SessionClaimRegistry _claims;
 
+    /// <summary>PLG-030: per-user preference resolution (null = server-wide preferences only).</summary>
+    private readonly IUserPreferencesStore? _userPrefs;
+
     /// <summary>Stop within this window after a plugin seek, followed by a restart from ~0, is the Fire TV seek-failure signature (BUG 2).</summary>
     private static readonly TimeSpan SeekFailureWindow = TimeSpan.FromSeconds(15);
 
@@ -68,7 +73,8 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         ILogger<PlaybackEnforcementCoordinator> logger,
         ITimeProvider? timeProvider = null,
         IBindingStore? bindingStore = null,
-        SessionClaimRegistry? claimRegistry = null)
+        SessionClaimRegistry? claimRegistry = null,
+        IUserPreferencesStore? userPreferencesStore = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _filterLoader = filterLoader ?? throw new ArgumentNullException(nameof(filterLoader));
@@ -77,6 +83,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         _timeProvider = timeProvider ?? SystemTimeProvider.Instance;
         _bindings = bindingStore;
         _claims = claimRegistry ?? new SessionClaimRegistry();
+        _userPrefs = userPreferencesStore;
 
         // PLG-031 (spec §4): mode support. Mode filtering happens at the
         // adapter boundary — the engines stay pure and evaluate identically
@@ -339,6 +346,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             _logger.LogInformation(
                 "AngelFin SKIP: session {SessionId} seek → {TargetMs} ms (trigger position {PositionMs} ms)",
                 snapshot.SessionId, command.TargetMs, positionMs);
+            RecordActivity("SKIP", snapshot.SessionId, state.FilterTitle, positionMs, state.ReportOnly);
             RecordSeekIssued(snapshot.SessionId);
             state.Adapter.ExecuteSeek(snapshot.SessionId, command.TargetMs);
         }
@@ -392,13 +400,29 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             var document = match.Document;
             var decision = match.Decision;
 
+            // PLG-030: resolve the effective preferences for this session's user
+            // (per-user file merged over server defaults; falls back to the
+            // server-wide preferences when no store/user is known).
+            var prefs = ResolveEffectivePrefs(snapshot.UserId);
+            var sessionMode = EnforcementModeParser.TryParse(prefs.Mode, out var parsedMode)
+                ? parsedMode
+                : EnforcementMode.Enforce;
+
             // PLG-021: an unconfirmed match NEVER enforces — report-only mode
             // (log what would fire, act on nothing) until the user accepts a
-            // manual binding (PLG-022/PLG-024).
-            var enforceAllowed = decision.EnforceAllowed && _mode == EnforcementMode.Enforce;
-            var sessionAdapter = _mode == EnforcementMode.Enforce && !enforceAllowed
-                ? new EnforcementModeGate(_adapter, EnforcementMode.ReportOnly, _logger)
-                : _adapter;
+            // manual binding (PLG-022/PLG-024). PLG-030: a user mode other than
+            // enforce gates this session at the adapter boundary the same way.
+            var enforceAllowed = decision.EnforceAllowed && sessionMode == EnforcementMode.Enforce;
+            IPlaybackCommandAdapter sessionAdapter = _adapter;
+            if (!enforceAllowed)
+            {
+                // Unconfirmed match (or user preference / server mode != enforce):
+                // intercept all commands at the adapter boundary.
+                var gateMode = sessionMode == EnforcementMode.Enforce
+                    ? EnforcementMode.ReportOnly
+                    : sessionMode;
+                sessionAdapter = new EnforcementModeGate(_adapter, gateMode, _logger);
+            }
 
             if (!decision.EnforceAllowed)
             {
@@ -408,7 +432,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                     snapshot.SessionId, document.FilterId, decision.Reason);
             }
 
-            var plan = CompilePlan(document, snapshot);
+            var plan = CompilePlan(document, snapshot, prefs);
             if (plan.MuteIntervals.Count == 0 && plan.SkipIntervals.Count == 0)
             {
                 return null;
@@ -424,14 +448,14 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 Clock = new PlaybackClock(time: _timeProvider),
                 Mute = new MuteExecutionEngine(
                     plan.MuteIntervals.Select(i => new MuteInterval { StartMs = i.StartMs, EndMs = i.EndMs }),
-                    new MutePreferences { MuteLeadMs = _prefs.MuteLeadMs, MuteTailMs = _prefs.MuteTailMs }),
+                    new MutePreferences { MuteLeadMs = prefs.MuteLeadMs, MuteTailMs = prefs.MuteTailMs }),
                 Skip = new SkipExecutionEngine(
                     plan.SkipIntervals.Select(i => new SkipInterval(i.StartMs, i.EndMs, string.Empty)),
                     new SkipExecutionEngineOptions
                     {
-                        SkipLeadMs = _prefs.SkipLeadMs,
-                        SkipLandingMs = _prefs.SkipLandingMs,
-                        UserSeekGraceMs = _prefs.UserSeekGraceMs
+                        SkipLeadMs = prefs.SkipLeadMs,
+                        SkipLandingMs = prefs.SkipLandingMs,
+                        UserSeekGraceMs = prefs.UserSeekGraceMs
                     },
                     _timeProvider),
                 FilterTitle = document.Work.Title ?? document.FilterId,
@@ -453,6 +477,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                     _logger.LogInformation(
                         "AngelFin MUTE: session {SessionId} (interval {Start}–{End} ms)",
                         snapshot.SessionId, args.IntervalStartMs, args.IntervalEndMs);
+                    RecordActivity("MUTE", snapshot.SessionId, state.FilterTitle, args.IntervalStartMs, state.ReportOnly);
                     state.Adapter.ExecuteMute(snapshot.SessionId);
                 }
                 else
@@ -460,11 +485,18 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                     _logger.LogInformation(
                         "AngelFin UNMUTE: session {SessionId} (interval {Start}–{End} ms)",
                         snapshot.SessionId, args.IntervalStartMs, args.IntervalEndMs);
+                    RecordActivity("UNMUTE", snapshot.SessionId, state.FilterTitle, args.IntervalEndMs, state.ReportOnly);
                     state.Adapter.ExecuteUnmute(snapshot.SessionId);
                 }
             };
 
             _sessions[snapshot.SessionId] = state;
+
+            // PLG-024: surface the unconfirmed match for the manual binding flow.
+            if (state.PendingBinding is not null)
+            {
+                SurfacePendingCandidate(document, snapshot);
+            }
 
             // PLG-022: capture edition metadata + persist the binding on a confirmed match.
             if (decision.Outcome == MatchOutcome.Confirmed)
@@ -649,6 +681,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             _logger.LogInformation(
                 "AngelFin binding accepted for item {ItemId}: filter {FilterId} (media source {MediaSourceId})",
                 candidate.ItemId, candidate.Document.FilterId, candidate.MediaSourceId);
+            PendingBindingRegistry.Shared.MarkAccepted(candidate.ItemId);
             return true;
         }
         catch (Exception ex)
@@ -669,7 +702,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     /// report-only (logged, never fired); language-category skips and all
     /// visual-category intervals are unaffected.
     /// </summary>
-    private PlaybackPlan CompilePlan(FilterDocument document, SessionSnapshot snapshot)
+    private PlaybackPlan CompilePlan(FilterDocument document, SessionSnapshot snapshot, Planning.FilterPreferences prefs)
     {
         var binding = _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage);
         var degradeLanguageMutes = binding.Status == AudioBindingStatus.DegradeLanguageMutesToReportOnly;
@@ -684,20 +717,20 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
         var eligible = document.Entries
             .Where(e => e.EndMs > e.StartMs)
-            .Where(e => e.Severity >= _prefs.MinSeverity)
-            .Where(e => _prefs.Categories.IsEnabled(e.Category))
-            .Where(e => !_prefs.OnlyReviewed || e.Provenance?.Reviewed == true)
-            .Where(e => ResolveAction(e) != "none")
+            .Where(e => e.Severity >= prefs.MinSeverity)
+            .Where(e => prefs.Categories.IsEnabled(e.Category))
+            .Where(e => !prefs.OnlyReviewed || e.Provenance?.Reviewed == true)
+            .Where(e => ResolveAction(e, prefs) != "none")
             // PLG-023 degraded language mutes never fire (report-only).
             .Where(e => !degradeLanguageMutes
                 || e.Category != "language"
-                || ResolveAction(e) != "mute")
+                || ResolveAction(e, prefs) != "mute")
             .ToList();
 
-        var skipEntries = eligible.Where(e => ResolveAction(e) == "skip").ToList();
+        var skipEntries = eligible.Where(e => ResolveAction(e, prefs) == "skip").ToList();
         var clustered = Clustering.Cluster(
             skipEntries.Select(e => new SkipInterval(e.StartMs, e.EndMs, e.Category)),
-            _prefs.ClusterSkipGapMs);
+            prefs.ClusterSkipGapMs);
 
         var clusteredSkipEntries = clustered
             .Select(block =>
@@ -722,29 +755,134 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             Work = document.Work,
             Edition = document.Edition ?? new Filters.EditionInfo(),
             Entries = eligible
-                .Where(e => ResolveAction(e) != "skip")
+                .Where(e => ResolveAction(e, prefs) != "skip")
                 .Concat(clusteredSkipEntries)
                 .ToList()
         };
 
-        return new PlaybackPlanCompiler().Compile(compiled, _prefs);
+        return new PlaybackPlanCompiler().Compile(compiled, prefs);
     }
 
-    private string ResolveAction(FilterEntry entry)
+    private string ResolveAction(FilterEntry entry, Planning.FilterPreferences prefs)
     {
         var sub = entry.Subcategory;
         if (!string.IsNullOrEmpty(sub)
-            && _prefs.ActionOverrides.TryGetValue($"{entry.Category}/{sub}", out var subAction))
+            && prefs.ActionOverrides.TryGetValue($"{entry.Category}/{sub}", out var subAction))
         {
             return subAction.Trim().ToLowerInvariant();
         }
 
-        if (_prefs.ActionOverrides.TryGetValue(entry.Category, out var action))
+        if (prefs.ActionOverrides.TryGetValue(entry.Category, out var action))
         {
             return action.Trim().ToLowerInvariant();
         }
 
         return entry.RecommendedAction.Trim().ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// PLG-030: resolve the effective preference document for a user — the
+    /// per-user file (merged over the server default, which is seeded from the
+    /// plugin configuration) mapped onto the compile-engine shape; falls back
+    /// to the server-wide preferences when no store is configured or the
+    /// snapshot has no user id. Never throws.
+    /// </summary>
+    private Planning.FilterPreferences ResolveEffectivePrefs(string? userId)
+    {
+        if (_userPrefs is null || string.IsNullOrWhiteSpace(userId))
+        {
+            return _prefs;
+        }
+
+        try
+        {
+            var user = _userPrefs.Get(userId);
+            var effective = UserPreferenceResolver.ToPlanning(user, _prefs.Mode);
+            _logger.LogInformation(
+                "AngelFin user preferences resolved for user {UserId}: mode={Mode} categories=[{Categories}] " +
+                "minSeverity={MinSeverity} muteLead={MuteLeadMs} seekGrace={GraceMs}",
+                userId, effective.Mode,
+                string.Join(",", new[] { "language", "sexNudity", "violence", "substances", "misc" }
+                    .Where(effective.Categories.IsEnabled)),
+                effective.MinSeverity, effective.MuteLeadMs, effective.UserSeekGraceMs);
+            return effective;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "AngelFin failed to resolve per-user preferences for {UserId} — using server defaults", userId);
+            return _prefs;
+        }
+    }
+
+    /// <summary>
+    /// PLG-024: surface the session's unconfirmed match as a pending candidate
+    /// for the manual binding flow (dashboard + REST endpoints). Rejected
+    /// candidates with an unchanged detection signature are not re-surfaced.
+    /// </summary>
+    private void SurfacePendingCandidate(FilterDocument document, SessionSnapshot snapshot)
+    {
+        var registry = PendingBindingRegistry.Shared;
+        if (!registry.Enabled)
+        {
+            return;
+        }
+
+        try
+        {
+            var revisions = _filterLoader.LoadFromDirectory().Loaded
+                .Select(l => l.Document)
+                .Select(d => new CandidateRevision
+                {
+                    FilterId = d.FilterId,
+                    RevisionId = d.RevisionId,
+                    Title = d.Work.Title,
+                    EditionLabel = d.Edition?.Name,
+                    EditionRuntimeMs = d.Edition?.RuntimeMs
+                })
+                .ToList();
+
+            var surfaced = registry.Surface(
+                snapshot.ItemId,
+                snapshot.MediaSourceId ?? string.Empty,
+                snapshot.RuntimeMs,
+                snapshot.TmdbId,
+                snapshot.ImdbId,
+                revisions,
+                _timeProvider.UtcNow);
+
+            if (surfaced is not null)
+            {
+                _logger.LogInformation(
+                    "AngelFin pending binding candidate surfaced for item {ItemId}: filter {FilterId} — awaiting accept/reject (PLG-024)",
+                    snapshot.ItemId, document.FilterId);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AngelFin failed to surface pending binding candidate for item {ItemId}", snapshot.ItemId);
+        }
+    }
+
+    /// <summary>PLG-025: append an enforcement event to the shared activity ring buffer.</summary>
+    private void RecordActivity(string eventType, string sessionId, string? title, long? positionMs, bool reportOnly)
+    {
+        try
+        {
+            ActivityLog.Shared.Record(new ActivityEvent
+            {
+                TimestampUtc = _timeProvider.UtcNow,
+                EventType = eventType,
+                SessionId = sessionId,
+                ItemTitle = title,
+                PositionMs = positionMs,
+                ReportOnly = reportOnly
+            });
+        }
+        catch
+        {
+            // Activity logging must never affect enforcement.
+        }
     }
 
     public void Dispose()

@@ -51,6 +51,28 @@ public sealed class JsonBindingStore : IBindingStore
 
     public IReadOnlyList<EditionBinding> GetAll(Guid itemGuid) => Load(itemGuid);
 
+    /// <summary>Loads every binding persisted in the store directory (PLG-025 dashboard).</summary>
+    public IReadOnlyList<EditionBinding> LoadAll()
+    {
+        var result = new List<EditionBinding>();
+        if (!Directory.Exists(_directory))
+        {
+            return result;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
+        {
+            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "D", out var itemGuid))
+            {
+                continue;
+            }
+
+            result.AddRange(Load(itemGuid));
+        }
+
+        return result;
+    }
+
     public void Save(EditionBinding binding)
     {
         Directory.CreateDirectory(_directory);

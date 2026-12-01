@@ -32,7 +32,8 @@ public sealed class JsonUserPreferencesStore : IUserPreferencesStore
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
-        WriteIndented = true
+        WriteIndented = true,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
 
     private readonly string _directory;
@@ -40,10 +41,25 @@ public sealed class JsonUserPreferencesStore : IUserPreferencesStore
     private readonly FilterPreferences _serverDefault;
 
     public JsonUserPreferencesStore(string directory, Action<string>? warn = null)
+        : this(directory, serverDefault: null, warn)
+    {
+    }
+
+    /// <summary>
+    /// Creates a store whose server default is seeded from the plugin
+    /// configuration when <paramref name="serverDefault"/> is provided (it is
+    /// still overridden field-by-field by <c>server-defaults.json</c> when that
+    /// file exists). PLG-030: lets unspecified user fields inherit the
+    /// plugin-configured server defaults instead of the built-in spec values.
+    /// </summary>
+    public JsonUserPreferencesStore(
+        string directory,
+        FilterPreferences? serverDefault,
+        Action<string>? warn = null)
     {
         _directory = directory;
         _warn = warn;
-        _serverDefault = LoadServerDefault();
+        _serverDefault = serverDefault is null ? LoadServerDefault() : MergeServerDefault(serverDefault);
     }
 
     public FilterPreferences ServerDefault => _serverDefault.Clone();
@@ -110,6 +126,20 @@ public sealed class JsonUserPreferencesStore : IUserPreferencesStore
         return defaults;
     }
 
+    /// <summary>Seeds the server default from the plugin configuration, still honoring server-defaults.json.</summary>
+    private FilterPreferences MergeServerDefault(FilterPreferences seed)
+    {
+        var path = Path.Combine(_directory, "server-defaults.json");
+        var raw = ReadRaw(path, $"preferences: unreadable server-defaults file {path}, using plugin configuration");
+        var defaults = seed.Clone();
+        if (raw is not null)
+        {
+            ApplyJson(raw, defaults);
+        }
+
+        return defaults;
+    }
+
     private string? ReadRaw(string path, string warning)
     {
         try
@@ -163,6 +193,9 @@ public sealed class JsonUserPreferencesStore : IUserPreferencesStore
                         break;
                     case "clusterSkipGapMs":
                         target.ClusterSkipGapMs = prop.Value.GetInt32();
+                        break;
+                    case "userSeekGraceMs":
+                        target.UserSeekGraceMs = prop.Value.GetInt32();
                         break;
                     case "categories":
                         var categories = prop.Value.Deserialize<Dictionary<string, bool>>(SerializerOptions);

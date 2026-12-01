@@ -77,6 +77,10 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
             var source = new JellyfinSessionEventSource(
                 new JellyfinSessionPlaybackEvents(sessionManager),
                 loggerFactory.CreateLogger<JellyfinSessionEventSource>());
+
+            // PLG-030: per-user preference store under data/angelfin/prefs;
+            // server defaults are seeded from the plugin configuration (and
+            // still overridden by server-defaults.json when present).
             var seekOptions = new SeekTransportOptions
             {
                 Strategy = ParseSeekStrategy(Configuration.SeekStrategy, logger),
@@ -87,6 +91,42 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
                     ? null
                     : Configuration.JellyfinApiKey
             };
+            var bindingStore = new JsonBindingStore(
+                Path.Combine(applicationPaths.DataPath, "angelfin", "bindings"),
+                message => loggerFactory.CreateLogger<AngelFinPlugin>().LogWarning(
+                    "AngelFin bindings: {Message}", message));
+            var serverDefaults = new Preferences.FilterPreferences
+            {
+                MuteLeadMs = (int)Configuration.MuteLeadMs,
+                MuteTailMs = (int)Configuration.MuteTailMs,
+                SkipLeadMs = (int)Configuration.SkipLeadMs,
+                SkipLandingMs = (int)Configuration.SkipLandingMs,
+                UserSeekGraceMs = (int)Math.Clamp(Configuration.UserSeekGraceMs, 0, 60_000),
+                ClusterSkipGapMs = (int)Configuration.ClusterSkipGapMs,
+                Categories = new Dictionary<string, bool>
+                {
+                    ["language"] = Configuration.EnableLanguage,
+                    ["sexNudity"] = Configuration.EnableSexNudity,
+                    ["violence"] = Configuration.EnableViolence,
+                    ["substances"] = Configuration.EnableSubstances,
+                    ["misc"] = Configuration.EnableMisc
+                },
+                Mode = ParseFilterMode(Configuration.EnforcementMode)
+            };
+            var preferencesStore = new Preferences.JsonUserPreferencesStore(
+                Path.Combine(applicationPaths.DataPath, "angelfin", "prefs"),
+                serverDefaults,
+                message => loggerFactory.CreateLogger<AngelFinPlugin>().LogWarning(
+                    "AngelFin preferences: {Message}", message));
+
+            // PLG-024: enable the pending-binding registry for the manual binding flow.
+            PendingBindingRegistry.Shared.Configure(enabled: true);
+
+            // PLG-024/PLG-025: expose runtime handles to the plugin API surface.
+            Api.AngelFinRuntime.BindingStore = bindingStore;
+            Api.AngelFinRuntime.PreferencesStore = preferencesStore;
+            Api.AngelFinRuntime.Filters = _filterLoader;
+
             var coordinator = new PlaybackEnforcementCoordinator(
                 source,
                 _filterLoader,
@@ -97,11 +137,9 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
                 prefs,
                 loggerFactory.CreateLogger<PlaybackEnforcementCoordinator>(),
                 timeProvider: null,
-                bindingStore: new JsonBindingStore(
-                    Path.Combine(applicationPaths.DataPath, "angelfin", "bindings"),
-                    message => loggerFactory.CreateLogger<AngelFinPlugin>().LogWarning(
-                        "AngelFin bindings: {Message}", message)),
-                claimRegistry: ConfigureClaims(logger));
+                bindingStore: bindingStore,
+                claimRegistry: ConfigureClaims(logger),
+                userPreferencesStore: preferencesStore);
 
             coordinator.Start();
             _coordinator = coordinator;
@@ -125,6 +163,14 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
             Configuration.ClaimSessions ? "ENABLED" : "DISABLED");
         return SessionClaimRegistry.Shared;
     }
+
+    /// <summary>Parses the EnforcementMode config string into the preferences FilterMode (PLG-030).</summary>
+    private static Preferences.FilterMode ParseFilterMode(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "report-only" or "reportonly" or "report_only" => Preferences.FilterMode.ReportOnly,
+        "notify" => Preferences.FilterMode.Notify,
+        _ => Preferences.FilterMode.Enforce
+    };
 
     /// <summary>Parses the SeekStrategy config string (BUG 2).</summary>
     private static SeekStrategy ParseSeekStrategy(string? value, ILogger logger)

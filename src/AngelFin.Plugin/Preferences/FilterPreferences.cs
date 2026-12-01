@@ -60,8 +60,12 @@ public sealed class FilterPreferences
     [JsonPropertyName("onlyReviewed")]
     public bool OnlyReviewed { get; set; }
 
+    /// <summary>
+    /// Enforcement mode; null = INHERIT the server default (spec §4). Persisted
+    /// only when explicitly set (WhenWritingNull).
+    /// </summary>
     [JsonPropertyName("mode")]
-    public FilterMode Mode { get; set; } = FilterMode.Enforce;
+    public FilterMode? Mode { get; set; }
 
     public static Dictionary<string, bool> DefaultCategories() => new()
     {

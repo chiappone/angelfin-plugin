@@ -35,7 +35,7 @@ public sealed class FilterPreferencesTests : IDisposable
         Assert.Empty(prefs.ActionOverrides);
         Assert.Equal(1, prefs.MinSeverity);
         Assert.False(prefs.OnlyReviewed);
-        Assert.Equal(FilterMode.Enforce, prefs.Mode);
+        Assert.Null(prefs.Mode); // PLG-030: mode inherits the server default when unspecified
     }
 
     [Fact]
@@ -128,7 +128,7 @@ public sealed class FilterPreferencesTests : IDisposable
         // A third user gets untouched defaults.
         var c = store.Get("user-c");
         Assert.Equal(1500, c.MuteLeadMs);
-        Assert.Equal(FilterMode.Enforce, c.Mode);
+        Assert.Null(c.Mode); // PLG-030: untouched user inherits the server default mode
     }
 
     [Fact]
