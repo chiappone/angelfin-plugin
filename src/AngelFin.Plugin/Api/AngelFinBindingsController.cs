@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using AngelFin.Plugin.Matching;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AngelFin.Plugin.Api;
@@ -43,7 +44,13 @@ public sealed class AngelFinBindingsController : ControllerBase
     }
 
     [HttpPost("accept")]
-    public IActionResult Accept([FromBody] BindingDecisionRequest request)
+    public async Task<IActionResult> Accept()
+    {
+        return AcceptCore(await ReadDecision());
+    }
+
+    /// <summary>Core accept handler; shared by the JSON/form action and tests.</summary>
+    public IActionResult AcceptCore(BindingDecisionRequest request)
     {
         if (request.ItemId == Guid.Empty)
         {
@@ -85,7 +92,13 @@ public sealed class AngelFinBindingsController : ControllerBase
     }
 
     [HttpPost("reject")]
-    public IActionResult Reject([FromBody] BindingDecisionRequest request)
+    public async Task<IActionResult> Reject()
+    {
+        return RejectCore(await ReadDecision());
+    }
+
+    /// <summary>Core reject handler; shared by the JSON/form action and tests.</summary>
+    public IActionResult RejectCore(BindingDecisionRequest request)
     {
         if (request.ItemId == Guid.Empty)
         {
@@ -103,4 +116,28 @@ public sealed class AngelFinBindingsController : ControllerBase
         string.IsNullOrEmpty(filterId)
             ? candidate.Revisions.FirstOrDefault()
             : candidate.Revisions.FirstOrDefault(r => string.Equals(r.FilterId, filterId, StringComparison.Ordinal));
+
+    /// <summary>
+    /// Reads the decision payload from either a JSON request body (REST clients)
+    /// or a urlencoded form post (the dashboard's Accept/Reject buttons).
+    /// </summary>
+    private async Task<BindingDecisionRequest> ReadDecision()
+    {
+        if (Request.HasFormContentType)
+        {
+            var form = await Request.ReadFormAsync();
+            _ = Guid.TryParse(form["itemId"], out var itemId);
+            var filterId = form["filterId"].ToString();
+            return new BindingDecisionRequest(itemId, string.IsNullOrWhiteSpace(filterId) ? null : filterId);
+        }
+
+        try
+        {
+            return await Request.ReadFromJsonAsync<BindingDecisionRequest>() ?? new(Guid.Empty, null);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return new BindingDecisionRequest(Guid.Empty, null);
+        }
+    }
 }

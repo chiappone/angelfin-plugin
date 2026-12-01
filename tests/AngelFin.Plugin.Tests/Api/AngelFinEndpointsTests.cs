@@ -80,7 +80,7 @@ public class AngelFinEndpointsTests : IDisposable
     {
         SurfaceCandidate();
         var controller = new AngelFinBindingsController();
-        var result = controller.Accept(new AngelFinBindingsController.BindingDecisionRequest(ItemId, "f1"));
+        var result = controller.AcceptCore(new AngelFinBindingsController.BindingDecisionRequest(ItemId, "f1"));
 
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.Contains("accepted", ok.Value?.ToString() ?? string.Empty);
@@ -98,7 +98,7 @@ public class AngelFinEndpointsTests : IDisposable
     public void Accept_UnknownItem_Returns404()
     {
         var controller = new AngelFinBindingsController();
-        Assert.IsType<NotFoundObjectResult>(controller.Accept(
+        Assert.IsType<NotFoundObjectResult>(controller.AcceptCore(
             new AngelFinBindingsController.BindingDecisionRequest(Guid.NewGuid(), null)));
     }
 
@@ -107,7 +107,7 @@ public class AngelFinEndpointsTests : IDisposable
     {
         SurfaceCandidate();
         var controller = new AngelFinBindingsController();
-        var result = controller.Reject(new AngelFinBindingsController.BindingDecisionRequest(ItemId, null));
+        var result = controller.RejectCore(new AngelFinBindingsController.BindingDecisionRequest(ItemId, null));
 
         Assert.IsType<OkObjectResult>(result);
         Assert.Null(PendingBindingRegistry.Shared.Find(ItemId));
@@ -120,6 +120,29 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.NotNull(PendingBindingRegistry.Shared.Surface(
             ItemId, "ms-1", 9_000_000, "12345", null,
             new[] { new CandidateRevision { FilterId = "f1" } }, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AcceptFormPost_ParsesFormFields_AndPersistsBinding()
+    {
+        SurfaceCandidate();
+        var controller = new AngelFinBindingsController();
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        http.Request.ContentType = "application/x-www-form-urlencoded";
+        http.Request.Form = new Microsoft.AspNetCore.Http.FormCollection(
+            new Dictionary<string, Microsoft.Extensions.Primitives.StringValues>
+            {
+                ["itemId"] = ItemId.ToString("D"),
+                ["filterId"] = "f1"
+            });
+        controller.ControllerContext = new ControllerContext { HttpContext = http };
+
+        var result = await controller.Accept();
+
+        Assert.IsType<OkObjectResult>(result);
+        var saved = _bindings.LoadAll().Single(b => b.ItemGuid == ItemId);
+        Assert.Equal("f1", saved.FilterId);
+        Assert.Null(PendingBindingRegistry.Shared.Find(ItemId));
     }
 
     // ---- PLG-025: dashboard ----
