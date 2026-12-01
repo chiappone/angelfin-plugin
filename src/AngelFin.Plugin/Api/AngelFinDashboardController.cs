@@ -44,6 +44,25 @@ public sealed class AngelFinDashboardController : ControllerBase
         return Content(BuildHtml(ResolveUserNames()), "text/html; charset=utf-8");
     }
 
+    /// <summary>
+    /// PLG-025: the dashboard stylesheet (Moonbase design tokens), served as a
+    /// static file from the plugin's embedded resources.
+    /// </summary>
+    [HttpGet("styles.css")]
+    public IActionResult Styles()
+    {
+        var assembly = typeof(AngelFinDashboardController).Assembly;
+        using var stream = assembly.GetManifestResourceStream(
+            "AngelFin.Plugin.Api.AngelFinDashboard.css");
+        if (stream is null)
+        {
+            return NotFound();
+        }
+
+        using var reader = new StreamReader(stream);
+        return Content(reader.ReadToEnd(), "text/css; charset=utf-8");
+    }
+
     /// <summary>PLG-030/PLG-025: persist a user's preferences from the dashboard form.</summary>
     [HttpPost("prefs/save")]
     public IActionResult SavePreferences([FromForm] PreferencesForm form)
@@ -130,26 +149,49 @@ public sealed class AngelFinDashboardController : ControllerBase
     private string BuildHtml(IReadOnlyList<string> serverUserIds)
     {
         var html = new StringBuilder();
-        html.Append("""<!DOCTYPE html><html><head><title>AangelFin</title>""".Replace("AangelFin", "AngelFin"));
-        html.Append("<style>body{font-family:sans-serif;margin:1.5em;background:#1b1b1f;color:#ddd}h1,h2{color:#9ab}table{border-collapse:collapse;margin:.5em 0}td,th{border:1px solid #444;padding:4px 10px;font-size:.9em}form{display:inline}button,input[type=submit]{background:#3a6;color:#111;border:0;padding:3px 10px;cursor:pointer}button.rej{background:#b55}.ok{color:#7c7}.warn{color:#e95}.muted{color:#888;font-size:.85em}fieldset{border:1px solid #444;margin:.6em 0}</style>");
-        html.Append("</head><body><h1>AangelFin plugin</h1>".Replace("AangelFin", "AngelFin"));
+        html.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AngelFin</title>")
+            .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
+            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'>")
+            .Append("</head><body>");
 
-        AppendFiltersSection(html);
+        // Topbar: logo + status pills (enforcement mode, filters loaded).
+        var documents = LoadDocuments();
+        var pendingCount = PendingBindingRegistry.Shared.Snapshot().Count;
+        var serverMode = AngelFinRuntime.PreferencesStore?.ServerDefault.Mode;
+        var modeLabel = (serverMode ?? FilterMode.Enforce).ToString().ToLowerInvariant();
+        html.Append("<div class='topbar'>")
+            .Append("<span class='topbar-logo'><span class='logo-mark'>A</span>AngelFin</span>")
+            .Append("<span class='topbar-sep'></span>")
+            .Append("<span class='status-pill").Append(modeLabel == "enforce" ? " ok" : " warn")
+            .Append("'><span class='dot'></span>mode: ").Append(WebUtility.HtmlEncode(modeLabel)).Append("</span>")
+            .Append("<span class='status-pill").Append(documents.Count > 0 ? " ok" : " warn")
+            .Append("'>filters: ").Append(documents.Count).Append("</span>")
+            .Append("<span class='status-pill").Append(pendingCount > 0 ? " warn" : " ok")
+            .Append("'>pending: ").Append(pendingCount).Append("</span>")
+            .Append("<a class='settings-link' href='/web/configurationpage?name=AngelFinSettings'>settings</a>")
+            .Append("</div>");
+
+        html.Append("<div class='content'>");
+        AppendFiltersSection(html, documents);
         AppendBindingsSection(html);
         AppendPreferencesSection(html, serverUserIds);
         AppendActivitySection(html);
-
-        html.Append("</body></html>");
+        html.Append("</div>")
+            .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
+            .Append("</body></html>");
         return html.ToString();
     }
 
-    private void AppendFiltersSection(StringBuilder html)
+    private void AppendFiltersSection(StringBuilder html, List<FilterDocument> documents)
     {
-        html.Append("<h2>Filters</h2>");
-        var documents = LoadDocuments();
+        html.Append("<div class='card'><div class='card-hd'>")
+            .Append(FilterIconSvg())
+            .Append("<h2>Filters</h2>")
+            .Append("<span class='count'>").Append(documents.Count).Append("</span></div><div class='card-bd'>");
+
         if (documents.Count == 0)
         {
-            html.Append("<p class='muted'>No filter documents loaded.</p>");
+            html.Append("<p class='muted'>No filter documents loaded.</p></div></div>");
             return;
         }
 
@@ -160,19 +202,19 @@ public sealed class AngelFinDashboardController : ControllerBase
             var binding = bindings.FirstOrDefault(b => string.Equals(b.FilterId, doc.FilterId, StringComparison.Ordinal));
             var status = binding is null
                 ? PendingBindingRegistry.Shared.Snapshot().Any(c => c.Revisions.Any(r => string.Equals(r.FilterId, doc.FilterId, StringComparison.Ordinal)))
-                    ? "<span class='warn'>unconfirmed (pending)</span>"
-                    : "unmatched"
+                    ? "<span class='status-pill warn'>pending</span>"
+                    : "<span class='status-pill'>unmatched</span>"
                 : binding.MatchOutcome == MatchOutcome.Confirmed
-                    ? "<span class='ok'>confirmed</span>"
-                    : "<span class='warn'>bound (accepted, unconfirmed)</span>";
+                    ? "<span class='status-pill ok'>confirmed</span>"
+                    : "<span class='status-pill warn'>accepted, unconfirmed</span>";
 
             var coverage = _coverage.Evaluate(doc, mode: "enforce");
             var coverageHtml = string.Join(" ", coverage.Categories.Select(c =>
-                $"<span class='{(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : "muted")}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span>"));
+                $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
 
             html.Append("<tr>")
-                .Append("<td>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
-                .Append("<td>").Append(WebUtility.HtmlEncode(doc.RevisionId ?? "-")).Append("</td>")
+                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
+                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.RevisionId ?? "-")).Append("</td>")
                 .Append("<td>").Append(WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})")).Append("</td>")
                 .Append("<td>").Append(WebUtility.HtmlEncode(doc.Edition?.Name ?? "-")).Append("</td>")
                 .Append("<td>").Append(status).Append("</td>")
@@ -182,16 +224,20 @@ public sealed class AngelFinDashboardController : ControllerBase
                 .Append("</tr>");
         }
 
-        html.Append("</table>");
+        html.Append("</table></div></div>");
     }
 
     private void AppendBindingsSection(StringBuilder html)
     {
-        html.Append("<h2>Bindings — pending unconfirmed matches</h2>");
         var pending = PendingBindingRegistry.Shared.Snapshot();
+        html.Append("<div class='card'><div class='card-hd'>")
+            .Append(LinkIconSvg())
+            .Append("<h2>Bindings — pending unconfirmed matches</h2>")
+            .Append("<span class='count'>").Append(pending.Count).Append("</span></div><div class='card-bd'>");
+
         if (pending.Count == 0)
         {
-            html.Append("<p class='muted'>No pending unconfirmed matches.</p>");
+            html.Append("<p class='muted'>No pending unconfirmed matches.</p></div></div>");
             return;
         }
 
@@ -202,30 +248,34 @@ public sealed class AngelFinDashboardController : ControllerBase
                 $"tmdb={candidate.DetectedTmdbId ?? "-"} imdb={candidate.DetectedImdbId ?? "-"} runtime={candidate.DetectedRuntimeMs?.ToString() ?? "-"} ms");
             var revisions = WebUtility.HtmlEncode(string.Join(
                 "; ", candidate.Revisions.Select(r => $"{r.FilterId}@{r.RevisionId ?? "-"} ({r.EditionLabel ?? "-"}, {r.EditionRuntimeMs?.ToString() ?? "-"} ms)")));
-            html.Append("<tr><td>").Append(WebUtility.HtmlEncode(candidate.ItemId.ToString("D")))
-                .Append("</td><td>").Append(detected)
+            html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(candidate.ItemId.ToString("D")))
+                .Append("</td><td class='mono'>").Append(detected)
                 .Append("</td><td>").Append(revisions)
                 .Append("</td><td>")
-                .Append("<form method='post' action='/AngelFin/bindings/accept'>")
+                .Append("<form class='inline' method='post' action='/AngelFin/bindings/accept'>")
                 .Append("<input type='hidden' name='itemId' value='").Append(candidate.ItemId.ToString("D")).Append("'/>")
                 .Append("<input type='hidden' name='filterId' value='").Append(WebUtility.HtmlEncode(candidate.Revisions.FirstOrDefault()?.FilterId ?? "")).Append("'/>")
-                .Append("<input type='submit' value='Accept'/></form> ")
-                .Append("<form method='post' action='/AngelFin/bindings/reject'>")
+                .Append("<button class='btn btn-p' type='submit'>Accept</button></form> ")
+                .Append("<form class='inline' method='post' action='/AngelFin/bindings/reject'>")
                 .Append("<input type='hidden' name='itemId' value='").Append(candidate.ItemId.ToString("D")).Append("'/>")
-                .Append("<button class='rej' type='submit'>Reject</button></form>")
+                .Append("<button class='btn btn-danger' type='submit'>Reject</button></form>")
                 .Append("</td></tr>");
         }
 
-        html.Append("</table>");
-        html.Append("<p class='muted'>The forms post JSON-equivalent fields to the PLG-024 REST endpoints (bindings/accept, bindings/reject).</p>");
+        html.Append("</table>")
+            .Append("<p class='muted'>The forms post JSON-equivalent fields to the PLG-024 REST endpoints (bindings/accept, bindings/reject).</p>")
+            .Append("</div></div>");
     }
 
     private void AppendPreferencesSection(StringBuilder html, IReadOnlyList<string> serverUserIds)
     {
-        html.Append("<h2>Preferences</h2>");
+        html.Append("<div class='card'><div class='card-hd'>")
+            .Append(PrefsIconSvg())
+            .Append("<h2>Preferences</h2></div><div class='card-bd'>");
+
         if (AngelFinRuntime.PreferencesStore is null)
         {
-            html.Append("<p class='muted'>Preferences store unavailable (enforcement disabled).</p>");
+            html.Append("<p class='muted'>Preferences store unavailable (enforcement disabled).</p></div></div>");
             return;
         }
 
@@ -236,6 +286,7 @@ public sealed class AngelFinDashboardController : ControllerBase
 
         // Manual entry for a user id not returned by the server listing.
         AppendPreferencesEditor(html, string.Empty, "manual");
+        html.Append("</div></div>");
     }
 
     private void AppendPreferencesEditor(StringBuilder html, string userId, string kind)
@@ -244,10 +295,10 @@ public sealed class AngelFinDashboardController : ControllerBase
         var prefs = string.IsNullOrEmpty(userId) ? store.ServerDefault : store.Get(userId);
         var label = kind == "user" ? userId : "<new user id>";
         html.Append("<fieldset><legend>").Append(WebUtility.HtmlEncode(label)).Append("</legend>")
-            .Append("<form method='post' action='/AngelFin/prefs/save'>")
+            .Append("<form class='inline-wrap' method='post' action='/AngelFin/prefs/save'>")
             .Append("<input type='hidden' name='userId' value='").Append(WebUtility.HtmlEncode(userId)).Append("'/>")
-            .Append(kind == "manual" ? "userId: <input name='userIdManual'/> " : "")
-            .Append("mode: <select name='mode'>");
+            .Append(kind == "manual" ? "<span class='flabel'>userId:</span><input type='text' name='userIdManual'/> " : "")
+            .Append("<span class='flabel'>mode:</span><select name='mode'>");
         foreach (var (value, text, selected) in new[]
                  {
                      ("inherit", "inherit (server default)", prefs.Mode is null),
@@ -264,40 +315,59 @@ public sealed class AngelFinDashboardController : ControllerBase
         foreach (var category in Categories)
         {
             var enabled = prefs.Categories.TryGetValue(category, out var on) ? on : true;
-            html.Append("<label><input type='checkbox' name='").Append(category).Append('\'')
+            html.Append("<label class='check'><input type='checkbox' name='").Append(category).Append('\'')
                 .Append(enabled ? " checked" : "").Append("/> ").Append(category).Append("</label> ");
         }
 
-        html.Append(" severity floor: <input type='number' name='minSeverity' min='0' max='5' value='")
-            .Append(prefs.MinSeverity).Append("'/> seek grace ms: <input type='number' name='userSeekGraceMs' min='0' max='60000' value='")
+        html.Append(" <span class='flabel'>severity floor:</span><input type='number' name='minSeverity' min='0' max='5' value='")
+            .Append(prefs.MinSeverity).Append("'/> <span class='flabel'>seek grace ms:</span><input type='number' name='userSeekGraceMs' min='0' max='60000' value='")
             .Append(prefs.UserSeekGraceMs).Append("'/> ")
-            .Append("<input type='submit' value='Save'/></form></fieldset>");
+            .Append("<button class='btn btn-p' type='submit'>Save</button></form></fieldset>");
     }
 
     private void AppendActivitySection(StringBuilder html)
     {
-        html.Append("<h2>Activity</h2>");
         var events = ActivityLog.Shared.Recent(50);
+        html.Append("<div class='card'><div class='card-hd'>")
+            .Append(ActivityIconSvg())
+            .Append("<h2>Activity</h2>")
+            .Append("<span class='count'>").Append(events.Count).Append("</span></div><div class='card-bd'>");
+
         if (events.Count == 0)
         {
-            html.Append("<p class='muted'>No enforcement events recorded yet.</p>");
+            html.Append("<p class='muted'>No enforcement events recorded yet.</p></div></div>");
             return;
         }
 
         html.Append("<table><tr><th>Time (UTC)</th><th>Event</th><th>Session</th><th>Title</th><th>Position ms</th><th></th></tr>");
         foreach (var @event in events.Reverse())
         {
-            html.Append("<tr><td>").Append(@event.TimestampUtc.ToString("yyyy-MM-dd HH:mm:ss"))
-                .Append("</td><td>").Append(@event.EventType)
-                .Append("</td><td>").Append(WebUtility.HtmlEncode(@event.SessionId))
+            html.Append("<tr><td class='mono'>").Append(@event.TimestampUtc.ToString("yyyy-MM-dd HH:mm:ss"))
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(@event.EventType))
+                .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(@event.SessionId))
                 .Append("</td><td>").Append(WebUtility.HtmlEncode(@event.ItemTitle ?? "-"))
-                .Append("</td><td>").Append(@event.PositionMs?.ToString() ?? "-")
-                .Append("</td><td>").Append(@event.ReportOnly ? "<span class='warn'>report-only</span>" : "executed")
+                .Append("</td><td class='mono'>").Append(@event.PositionMs?.ToString() ?? "-")
+                .Append("</td><td>").Append(@event.ReportOnly
+                    ? "<span class='status-pill warn'>report-only</span>"
+                    : "<span class='status-pill ok'>executed</span>")
                 .Append("</td></tr>");
         }
 
-        html.Append("</table>");
+        html.Append("</table></div></div>");
     }
+
+    /// <summary>Inline SVG icon (scanning aid); avoids external icon-font deps.</summary>
+    private static string FilterIconSvg() =>
+        "<svg class='icon' viewBox='0 0 24 24'><polygon points='22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3'/></svg>";
+
+    private static string LinkIconSvg() =>
+        "<svg class='icon' viewBox='0 0 24 24'><path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71'/><path d='M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'/></svg>";
+
+    private static string PrefsIconSvg() =>
+        "<svg class='icon' viewBox='0 0 24 24'><line x1='4' y1='21' x2='4' y2='14'/><line x1='4' y1='10' x2='4' y2='3'/><line x1='12' y1='21' x2='12' y2='12'/><line x1='12' y1='8' x2='12' y2='3'/><line x1='20' y1='21' x2='20' y2='16'/><line x1='20' y1='12' x2='20' y2='3'/><line x1='1' y1='14' x2='7' y2='14'/><line x1='9' y1='8' x2='15' y2='8'/><line x1='17' y1='16' x2='23' y2='16'/></svg>";
+
+    private static string ActivityIconSvg() =>
+        "<svg class='icon' viewBox='0 0 24 24'><polyline points='22 12 18 12 15 21 9 3 6 12 2 12'/></svg>";
 
     private static List<FilterDocument> LoadDocuments()
     {

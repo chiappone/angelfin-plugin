@@ -5,6 +5,7 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Plugins;
 using Microsoft.Extensions.Logging;
@@ -18,7 +19,7 @@ namespace AngelFin.Plugin;
 /// pipeline: session events → playback clock → plan compiler → mute/skip
 /// engines → Jellyfin session commands (Mute/Unmute/Seek).
 /// </summary>
-public class AngelFinPlugin : BasePlugin<PluginConfiguration>
+public class AngelFinPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
     public const string PluginGuid = "b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10";
 
@@ -199,6 +200,33 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>
 
     /// <summary>The live enforcement pipeline, when enabled (null when disabled).</summary>
     public PlaybackEnforcementCoordinator? Coordinator => _coordinator;
+
+    /// <summary>
+    /// Jellyfin Dashboard integration: the "AngelFin Settings" page is the
+    /// standard plugin configuration form (Dashboard → Plugins → AngelFin),
+    /// and the "AngelFin Dashboard" page is the Dashboard-sidebar nav item
+    /// (EnableInMainMenu) that redirects into the plugin's management UI at
+    /// <c>/AngelFin</c>.
+    /// </summary>
+    public IEnumerable<PluginPageInfo> GetPages() =>
+    [
+        new PluginPageInfo
+        {
+            Name = "AngelFinSettings",
+            DisplayName = "AngelFin Settings",
+            EnableInMainMenu = true,
+            MenuIcon = "settings",
+            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinSettingsPage.html"
+        },
+        new PluginPageInfo
+        {
+            Name = "AngelFin",
+            DisplayName = "AngelFin Dashboard",
+            EnableInMainMenu = true,
+            MenuIcon = "filter_alt",
+            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinDashboardPage.html"
+        }
+    ];
 }
 
 /// <summary>

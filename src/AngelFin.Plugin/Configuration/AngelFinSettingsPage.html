@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>AngelFin Settings</title></head>
+<body>
+<div data-role="page" class="page type-interior pluginConfigurationPage" data-require="javascript">
+  <div data-role="content">
+    <div class="content-primary">
+      <h2>AngelFin</h2>
+      <p class="muted" style="color:#8a8d9a;font-size:13px">
+        Community-powered content filtering. Live management dashboard:
+        <a href="/AngelFin" target="_blank">/AngelFin</a>
+      </p>
+      <form id="AfCfgForm">
+        <fieldset>
+          <legend>Connection</legend>
+          <p><label>AngelFin Studio base URL<br><input type="text" id="StudioBaseUrl" style="width:340px"></label></p>
+          <p><label>Community registry base URL<br><input type="text" id="RegistryBaseUrl" style="width:340px"></label></p>
+          <p><label>Device token (registry auth)<br><input type="text" id="DeviceToken" style="width:340px"></label></p>
+        </fieldset>
+        <fieldset>
+          <legend>Enforcement</legend>
+          <p><label><input type="checkbox" id="EnablePlaybackEnforcement"> Enable playback enforcement (master toggle)</label></p>
+          <p><label>Enforcement mode
+            <select id="EnforcementMode">
+              <option value="enforce">enforce</option>
+              <option value="report-only">report-only</option>
+              <option value="notify">notify</option>
+            </select></label></p>
+          <p><label><input type="checkbox" id="ClaimSessions"> Claim sessions (watcher mutual exclusion)</label></p>
+          <p><label>Seek strategy
+            <select id="SeekStrategy">
+              <option value="auto">auto</option>
+              <option value="command">command</option>
+              <option value="queryparam">queryparam</option>
+            </select></label></p>
+        </fieldset>
+        <fieldset>
+          <legend>Timing (ms)</legend>
+          <p><label>Mute lead <input type="number" id="MuteLeadMs"></label>
+             <label>Mute tail <input type="number" id="MuteTailMs"></label></p>
+          <p><label>Skip lead <input type="number" id="SkipLeadMs"></label>
+             <label>Skip landing <input type="number" id="SkipLandingMs"></label></p>
+          <p><label>Cluster skip gap <input type="number" id="ClusterSkipGapMs"></label>
+             <label>User seek grace <input type="number" id="UserSeekGraceMs"></label></p>
+        </fieldset>
+        <fieldset>
+          <legend>Categories</legend>
+          <p>
+            <label><input type="checkbox" id="EnableLanguage"> language</label>
+            <label><input type="checkbox" id="EnableSexNudity"> sex/nudity</label>
+            <label><input type="checkbox" id="EnableViolence"> violence</label>
+            <label><input type="checkbox" id="EnableSubstances"> substances</label>
+            <label><input type="checkbox" id="EnableMisc"> misc</label>
+          </p>
+        </fieldset>
+        <fieldset>
+          <legend>Query-param seek transport (advanced)</legend>
+          <p><label>Jellyfin API base URL<br><input type="text" id="SeekHttpBaseUrl" style="width:340px"></label></p>
+          <p><label>Jellyfin API key<br><input type="text" id="JellyfinApiKey" style="width:340px"></label></p>
+        </fieldset>
+        <p><button type="submit" class="btn btn-p">Save</button> <span id="AfCfgStatus"></span></p>
+      </form>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var PLUGIN_ID = 'b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10';
+      var fields = ['StudioBaseUrl','RegistryBaseUrl','DeviceToken','EnablePlaybackEnforcement',
+        'EnforcementMode','ClaimSessions','MuteLeadMs','MuteTailMs','SkipLeadMs','SkipLandingMs',
+        'ClusterSkipGapMs','UserSeekGraceMs','SeekStrategy','SeekHttpBaseUrl','JellyfinApiKey',
+        'EnableLanguage','EnableSexNudity','EnableViolence','EnableSubstances','EnableMisc'];
+      function el(id) { return document.getElementById(id); }
+      window.ApiClient.getPluginConfiguration(PLUGIN_ID).then(function (config) {
+        fields.forEach(function (f) {
+          if (!el(f)) return;
+          if (el(f).type === 'checkbox') { el(f).checked = !!config[f]; }
+          else { el(f).value = config[f] !== undefined && config[f] !== null ? config[f] : ''; }
+        });
+      });
+      el('AfCfgForm').addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        window.ApiClient.getPluginConfiguration(PLUGIN_ID).then(function (config) {
+          fields.forEach(function (f) {
+            if (!el(f)) return;
+            if (el(f).type === 'checkbox') { config[f] = el(f).checked; }
+            else if (el(f).type === 'number') { config[f] = parseInt(el(f).value, 10) || 0; }
+            else { config[f] = el(f).value; }
+          });
+          return window.ApiClient.updatePluginConfiguration(PLUGIN_ID, config);
+        }).then(function () {
+          el('AfCfgStatus').textContent = 'Saved.';
+          setTimeout(function () { el('AfCfgStatus').textContent = ''; }, 3000);
+        }, function (err) {
+          el('AfCfgStatus').textContent = 'Save failed: ' + (err && err.message ? err.message : err);
+        });
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>
