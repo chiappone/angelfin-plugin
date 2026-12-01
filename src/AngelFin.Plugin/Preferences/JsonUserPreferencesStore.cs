@@ -19,6 +19,12 @@ public interface IUserPreferencesStore
 
     /// <summary>Persists a user's complete preferences (atomic write, clamped).</summary>
     void Save(string userId, FilterPreferences preferences);
+
+    /// <summary>
+    /// True when the user has an explicitly-saved preferences file (i.e. has been
+    /// customized away from the inherit-server-default state).
+    /// </summary>
+    bool IsCustomized(string userId);
 }
 
 /// <summary>
@@ -97,6 +103,10 @@ public sealed class JsonUserPreferencesStore : IUserPreferencesStore
 
     private string UserFilePath(string userId) =>
         Path.Combine(_directory, "users", $"{Sanitize(userId)}.json");
+
+    /// <inheritdoc />
+    public bool IsCustomized(string userId) =>
+        !string.IsNullOrWhiteSpace(userId) && File.Exists(UserFilePath(userId));
 
     private static string Sanitize(string userId)
     {

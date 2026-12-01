@@ -45,6 +45,52 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
+    /// Settings-page Users section: Jellyfin user list as <c>[{id, name}]</c>.
+    /// Empty when the user manager is unavailable (e.g. tests).
+    /// </summary>
+    [HttpGet("users")]
+    public IActionResult GetUsers() => Ok(ListUsers());
+
+    /// <summary>Settings-page Users section: effective preferences for one user.</summary>
+    [HttpGet("prefs/{userId}")]
+    public IActionResult GetUserPreferences(string userId)
+    {
+        var store = AngelFinRuntime.PreferencesStore;
+        if (store is null || string.IsNullOrWhiteSpace(userId))
+        {
+            return BadRequest("preferences store unavailable or userId missing");
+        }
+
+        return Ok(new UserPreferencesDto(store.IsCustomized(userId), store.Get(userId)));
+    }
+
+    /// <summary>Settings-page Users section payload: effective prefs + customization flag.</summary>
+    public sealed record UserPreferencesDto(bool Customized, FilterPreferences Preferences);
+
+    /// <summary>Settings-page Users section user entry.</summary>
+    public sealed record AngelFinUserDto(string Id, string Name);
+
+    private IReadOnlyList<AngelFinUserDto> ListUsers()
+    {
+        try
+        {
+            var userManager = HttpContext?.RequestServices.GetService(typeof(IUserManager)) as IUserManager;
+            if (userManager is null)
+            {
+                return Array.Empty<AngelFinUserDto>();
+            }
+
+            return userManager.GetUsers()
+                .Select(u => new AngelFinUserDto(u.Id.ToString("D"), u.Username))
+                .ToList();
+        }
+        catch
+        {
+            return Array.Empty<AngelFinUserDto>();
+        }
+    }
+
+    /// <summary>
     /// PLG-025: the dashboard stylesheet (Moonbase design tokens), served as a
     /// static file from the plugin's embedded resources.
     /// </summary>
@@ -90,8 +136,29 @@ public sealed class AngelFinDashboardController : ControllerBase
             prefs.UserSeekGraceMs = grace;
         }
 
+        // Settings-page Users section: per-category action overrides
+        // (default → clear the override so the plan default applies).
+        ApplyOverride(prefs.ActionOverrides, "language", form.OvrLanguage);
+        ApplyOverride(prefs.ActionOverrides, "sexNudity", form.OvrSexNudity);
+        ApplyOverride(prefs.ActionOverrides, "violence", form.OvrViolence);
+        ApplyOverride(prefs.ActionOverrides, "substances", form.OvrSubstances);
+        ApplyOverride(prefs.ActionOverrides, "misc", form.OvrMisc);
+
         store.Save(form.UserId, prefs);
         return Redirect("/AngelFin");
+    }
+
+    private static void ApplyOverride(Dictionary<string, string> overrides, string category, string? raw)
+    {
+        var value = raw?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(value) || value == "default")
+        {
+            overrides.Remove(category);
+        }
+        else if (value is "mute" or "skip" or "none")
+        {
+            overrides[category] = value;
+        }
     }
 
     public sealed class PreferencesForm
@@ -122,6 +189,21 @@ public sealed class AngelFinDashboardController : ControllerBase
 
         [FromForm(Name = "userSeekGraceMs")]
         public string? UserSeekGraceMs { get; set; }
+
+        [FromForm(Name = "ovr_language")]
+        public string? OvrLanguage { get; set; }
+
+        [FromForm(Name = "ovr_sexNudity")]
+        public string? OvrSexNudity { get; set; }
+
+        [FromForm(Name = "ovr_violence")]
+        public string? OvrViolence { get; set; }
+
+        [FromForm(Name = "ovr_substances")]
+        public string? OvrSubstances { get; set; }
+
+        [FromForm(Name = "ovr_misc")]
+        public string? OvrMisc { get; set; }
     }
 
     private static FilterMode? ParseMode(string? raw) => raw?.Trim().ToLowerInvariant() switch

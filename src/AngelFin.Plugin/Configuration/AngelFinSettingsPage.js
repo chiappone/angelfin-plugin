@@ -136,12 +136,182 @@ export default function (view, params) {
         });
     }
 
+    // ---- Users section: per-user enforcement preferences ----
+    const AF_USER_CATEGORIES = ['language', 'sexNudity', 'violence', 'substances', 'misc'];
+    // FilterMode enum values (numeric in JSON; string variants tolerated).
+    function afUserModeToSelect(mode) {
+        if (mode === null || mode === undefined || mode === '' ) return 'inherit';
+        if (mode === 0 || mode === 'enforce' || mode === 'Enforce') return 'enforce';
+        if (mode === 1 || mode === 'notify' || mode === 'Notify') return 'notify';
+        if (mode === 2 || mode === 'report-only' || mode === 'reportonly' || mode === 'ReportOnly') return 'report-only';
+        return 'inherit';
+    }
+
+    function afUserEscape(text) {
+        return String(text).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function setUserStatus(msg, cls) {
+        const s = el('AfUsersStatus');
+        if (!s) return;
+        s.textContent = msg;
+        s.className = cls || '';
+        if (cls === 'ok') setTimeout(function () { if (s.textContent === msg) { s.textContent = ''; s.className = ''; } }, 3000);
+    }
+
+    function usersDirty() {
+        const btn = el('afUsersSaveBtn');
+        if (btn) btn.disabled = false;
+    }
+
+    function renderUserCard(user, prefs, customized) {
+        const p = prefs || {};
+        const cats = p.categories || {};
+        const overrides = p.actionOverrides || {};
+        const mode = afUserModeToSelect(p.mode);
+        const grace = p.userSeekGraceMs !== undefined && p.userSeekGraceMs !== null ? p.userSeekGraceMs : '';
+
+        const catRows = AF_USER_CATEGORIES.map(function (cat) {
+            const checked = cats[cat] !== undefined ? !!cats[cat] : true;
+            const ovr = overrides[cat] || 'default';
+            return '<div class="af-user-cat">' +
+                '<label><input type="checkbox" data-u-cat="' + cat + '"' + (checked ? ' checked' : '') + '> ' + afUserEscape(cat) + '</label>' +
+                '<select class="ovr" data-u-ovr="' + cat + '">' +
+                '<option value="default"' + (ovr === 'default' ? ' selected' : '') + '>action: default</option>' +
+                '<option value="mute"' + (ovr === 'mute' ? ' selected' : '') + '>action: mute</option>' +
+                '<option value="skip"' + (ovr === 'skip' ? ' selected' : '') + '>action: skip</option>' +
+                '<option value="none"' + (ovr === 'none' ? ' selected' : '') + '>action: none</option>' +
+                '</select></div>';
+        }).join('');
+
+        const card = document.createElement('details');
+        card.className = 'af-user';
+        card.setAttribute('data-u-id', user.id);
+        card.innerHTML =
+            '<summary><span>' + afUserEscape(user.name || user.id) + '</span>' +
+            '<span class="af-user-tag' + (customized ? ' customized' : '') + '">' + (customized ? 'customized' : 'inherits defaults') + '</span></summary>' +
+            '<div class="af-user-body">' +
+            '<select class="af-user-mode" data-u-mode>' +
+            '<option value="inherit"' + (mode === 'inherit' ? ' selected' : '') + '>mode: inherit (server default)</option>' +
+            '<option value="enforce"' + (mode === 'enforce' ? ' selected' : '') + '>mode: enforce</option>' +
+            '<option value="notify"' + (mode === 'notify' ? ' selected' : '') + '>mode: notify</option>' +
+            '<option value="report-only"' + (mode === 'report-only' ? ' selected' : '') + '>mode: report-only</option>' +
+            '</select>' +
+            '<div class="af-user-cats">' + catRows + '</div>' +
+            '<label>Severity floor (0–5) ' +
+            '<input class="af-user-grace" type="number" min="0" max="5" data-u-sev value="' + afUserEscape(p.minSeverity !== undefined && p.minSeverity !== null ? p.minSeverity : 1) + '"></label>' +
+            '<label>Seek grace ms (empty = inherit) ' +
+            '<input class="af-user-grace" type="number" min="0" data-u-grace value="' + afUserEscape(grace) + '"></label>' +
+            '</div>';
+        card.querySelectorAll('input, select').forEach(function (input) {
+            input.addEventListener('input', usersDirty);
+            input.addEventListener('change', usersDirty);
+        });
+        return card;
+    }
+
+    function collectUserCard(card) {
+        const body = new URLSearchParams();
+        body.set('userId', card.getAttribute('data-u-id'));
+        body.set('mode', card.querySelector('[data-u-mode]').value);
+        AF_USER_CATEGORIES.forEach(function (cat) {
+            const check = card.querySelector('[data-u-cat="' + cat + '"]');
+            if (check && check.checked) body.set(cat, 'on');
+            const ovr = card.querySelector('[data-u-ovr="' + cat + '"]');
+            if (ovr) body.set('ovr_' + cat, ovr.value);
+        });
+        const sev = card.querySelector('[data-u-sev]');
+        if (sev && sev.value !== '') body.set('minSeverity', String(parseInt(sev.value, 10)));
+        const grace = card.querySelector('[data-u-grace]');
+        if (grace && grace.value !== '') body.set('userSeekGraceMs', String(parseInt(grace.value, 10)));
+        return body;
+    }
+
+    // Plugin MVC JSON may be PascalCase (Id/Name/Customized/Preferences) — normalize.
+    function afUserKey(obj, camel, pascal) {
+        if (!obj) return undefined;
+        return obj[camel] !== undefined ? obj[camel] : obj[pascal];
+    }
+
+    function loadUsers() {
+        const container = el('afUsersContainer');
+        if (!container || !window.fetch) return;
+        window.fetch('/AngelFin/users', { headers: { 'Accept': 'application/json' } })
+            .then(function (res) { if (!res.ok) throw new Error('users list failed'); return res.json(); })
+            .then(function (users) {
+                container.textContent = '';
+                users = (users || []).map(function (u) {
+                    return { id: afUserKey(u, 'id', 'Id'), name: afUserKey(u, 'name', 'Name') };
+                });
+                if (!users || !users.length) {
+                    container.innerHTML = '<div class="field-hint">No Jellyfin users found.</div>';
+                    return;
+                }
+                return Promise.all(users.map(function (user) {
+                    return window.fetch('/AngelFin/prefs/' + encodeURIComponent(user.id), { headers: { 'Accept': 'application/json' } })
+                        .then(function (res) { return res.ok ? res.json() : null; })
+                        .then(function (doc) {
+                            return doc ? { customized: !!afUserKey(doc, 'customized', 'Customized'), preferences: afUserKey(doc, 'preferences', 'Preferences') } : {};
+                        })
+                        .catch(function () { return null; });
+                })).then(function (prefDocs) {
+                    users.forEach(function (user, i) {
+                        const doc = prefDocs[i] || {};
+                        container.appendChild(renderUserCard(user, doc.preferences, !!doc.customized));
+                    });
+                });
+            })
+            .catch(function (err) {
+                container.innerHTML = '<div class="field-hint">Failed to load users: ' + afUserEscape(err && err.message ? err.message : err) + '</div>';
+            });
+    }
+
+    function saveUsers() {
+        const container = el('afUsersContainer');
+        const btn = el('afUsersSaveBtn');
+        if (!container || !btn || btn.disabled) return;
+        btn.disabled = true;
+        setUserStatus('Saving user preferences…', '');
+        const cards = Array.prototype.slice.call(container.querySelectorAll('details.af-user'));
+        Promise.all(cards.map(function (card) {
+            return window.fetch('/AngelFin/prefs/save', { method: 'POST', body: collectUserCard(card) })
+                .then(function (res) { if (!res.ok) throw new Error('save failed for ' + card.getAttribute('data-u-id')); });
+        })).then(function () {
+            // Refresh customization tags / effective values from the server.
+            container.querySelectorAll('details.af-user').forEach(function (card) { card.remove(); });
+            const loading = document.createElement('div');
+            loading.className = 'field-hint';
+            loading.textContent = 'Loading users…';
+            container.appendChild(loading);
+            loadUsers();
+            setUserStatus('User preferences saved.', 'ok');
+        }, function (err) {
+            btn.disabled = false;
+            setUserStatus('Save failed: ' + (err && err.message ? err.message : err), 'err');
+        });
+    }
+
+    function bindUsers() {
+        const container = el('afUsersContainer');
+        if (!container) return;
+        // Users inputs sit inside AfCfgForm — keep Enter from triggering the main save.
+        container.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' && ev.target && ev.target.tagName === 'INPUT') ev.preventDefault();
+        });
+        const btn = el('afUsersSaveBtn');
+        if (btn) btn.addEventListener('click', saveUsers);
+    }
+
     view.addEventListener('viewshow', function () {
         bindNav();
         bindSearch();
         bindDirtyTracking();
         bindSave();
+        bindUsers();
         selectSection('connection');
         loadConfig();
+        loadUsers();
     });
 }

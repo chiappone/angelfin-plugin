@@ -243,12 +243,27 @@ public class AngelFinEndpointsTests : IDisposable
         // Save starts disabled until dirty tracking detects a change.
         Assert.Contains("id=\"afSaveBtn\" disabled", settings);
 
+        // Users section: nav item, per-user card container, dedicated save bar.
+        Assert.Contains("data-section=\"users\"", settings);
+        Assert.Contains("id=\"afSec-users\"", settings);
+        Assert.Contains("id=\"afUsersContainer\"", settings);
+        Assert.Contains("id=\"afUsersSaveBtn\" disabled", settings);
+        Assert.Contains("af-user-tag", settings); // per-user collapsible card styling
+
         // The JS module carries the config round-trip logic and lifecycle hook.
         Assert.Contains("getPluginConfiguration", settingsJs);
         Assert.Contains("updatePluginConfiguration", settingsJs);
         Assert.Contains(AngelFinPlugin.PluginGuid, settingsJs);
         Assert.Contains("viewshow", settingsJs);
         Assert.Contains("export default function", settingsJs);
+
+        // Users section behavior: user list, per-user prefs read, per-user save via
+        // the shared prefs/save form endpoint, collapse-first cards.
+        Assert.Contains("/AngelFin/users", settingsJs);
+        Assert.Contains("/AngelFin/prefs/", settingsJs);
+        Assert.Contains("/AngelFin/prefs/save", settingsJs);
+        Assert.Contains("data-u-mode", settingsJs);
+        Assert.Contains("details", settingsJs);
 
         // Dashboard nav page redirects into the plugin's management UI.
         Assert.Contains("location.replace('/AngelFin')", dashboard);
@@ -302,5 +317,88 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Equal(3, saved.MinSeverity);
         Assert.Equal(20_000, saved.UserSeekGraceMs);
         Assert.True(File.Exists(Path.Combine(_prefsDir, "users", "user-x.json")));
+    }
+
+    [Fact]
+    public void UsersEndpoint_ReturnsEmptyList_WithoutUserManager()
+    {
+        var controller = new AngelFinDashboardController
+        {
+            ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        var result = controller.GetUsers() as OkObjectResult;
+
+        Assert.NotNull(result);
+        var json = System.Text.Json.JsonSerializer.Serialize(result!.Value);
+        Assert.Equal("[]", json);
+    }
+
+    [Fact]
+    public void PrefsRead_ReturnsInheritDefaults_ForUntouchedUser()
+    {
+        var controller = new AngelFinDashboardController
+        {
+            ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        var result = controller.GetUserPreferences("untouched-user") as OkObjectResult;
+
+        Assert.NotNull(result);
+        var dto = Assert.IsType<AngelFinDashboardController.UserPreferencesDto>(result!.Value);
+        Assert.False(dto.Customized); // no file written for an untouched user
+        Assert.Null(dto.Preferences.Mode); // inherit the server default
+    }
+
+    [Fact]
+    public void PrefsReadRoundTrip_ReflectsSavedOverrides()
+    {
+        var save = new AngelFinDashboardController
+        {
+            ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        save.SavePreferences(new AngelFinDashboardController.PreferencesForm
+        {
+            UserId = "user-rt",
+            Mode = "report-only",
+            Language = "on",
+            SexNudity = "on",
+            Violence = "on",
+            Substances = "on",
+            Misc = "on",
+            MinSeverity = "2",
+            OvrViolence = "mute"
+        });
+
+        var read = new AngelFinDashboardController
+        {
+            ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        var result = read.GetUserPreferences("user-rt") as OkObjectResult;
+
+        Assert.NotNull(result);
+        var dto = Assert.IsType<AngelFinDashboardController.UserPreferencesDto>(result!.Value);
+        Assert.True(dto.Customized);
+        Assert.Equal(AngelFin.Plugin.Preferences.FilterMode.ReportOnly, dto.Preferences.Mode);
+        Assert.Equal(2, dto.Preferences.MinSeverity);
+        Assert.Equal("mute", dto.Preferences.ActionOverrides["violence"]);
+        Assert.False(dto.Preferences.ActionOverrides.ContainsKey("language")); // default clears overrides
+
+        // And a subsequent default override clears the key again.
+        save.SavePreferences(new AngelFinDashboardController.PreferencesForm
+        {
+            UserId = "user-rt",
+            Mode = "report-only",
+            OvrViolence = "default"
+        });
+        Assert.False(_prefs.Get("user-rt").ActionOverrides.ContainsKey("violence"));
+    }
+
+    [Fact]
+    public void PrefsRead_MissingUserId_ReturnsBadRequest()
+    {
+        var controller = new AngelFinDashboardController
+        {
+            ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        Assert.IsType<BadRequestObjectResult>(controller.GetUserPreferences(" "));
     }
 }

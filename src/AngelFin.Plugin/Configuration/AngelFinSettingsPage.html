@@ -29,6 +29,10 @@
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/></svg></span>
         <span><span class="nav-label">Categories</span><span class="nav-sub">What gets filtered</span></span>
       </button>
+      <button type="button" data-section="users">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+        <span><span class="nav-label">Users</span><span class="nav-sub">Per-user enforcement</span></span>
+      </button>
       <button type="button" data-section="advanced">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
         <span><span class="nav-label">Advanced</span><span class="nav-sub">Seek transport</span></span>
@@ -104,6 +108,17 @@
             <div class="check-row"><input type="checkbox" id="EnableViolence"><label for="EnableViolence">Violence</label></div>
             <div class="check-row"><input type="checkbox" id="EnableSubstances"><label for="EnableSubstances">Substances</label></div>
             <div class="check-row"><input type="checkbox" id="EnableMisc"><label for="EnableMisc">Misc</label></div>
+          </div>
+        </section>
+        <section id="afSec-users" data-section="users">
+          <h3>Users</h3>
+          <p class="section-desc">Per-user enforcement preferences — users inherit the server defaults until customized</p>
+          <div id="afUsersContainer">
+            <div id="afUsersLoading" class="field-hint">Loading users…</div>
+          </div>
+          <div id="afUsersSaveBar">
+            <span id="AfUsersStatus"></span>
+            <button type="button" id="afUsersSaveBtn" disabled>Save user preferences</button>
           </div>
         </section>
         <section id="afSec-advanced" data-section="advanced">
@@ -222,6 +237,29 @@
 #AngelFinSettingsPage .af-callout .callout-lead { font-weight: 700; color: var(--af-text); }
 #AngelFinSettingsPage .callout-wide { flex-basis: 100%; }
 #AngelFinSettingsPage #afSearchEmpty { display: none; text-align: center; color: var(--af-muted); padding: 32px 0; font-size: 13px; }
+/* Users section: collapsible per-user cards */
+#AngelFinSettingsPage .af-user { border: 1px solid var(--af-border); border-radius: 8px; margin-bottom: 8px; background: var(--af-panel-2); }
+#AngelFinSettingsPage .af-user > summary { list-style: none; cursor: pointer; padding: 10px 12px; display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 13px; border-radius: 8px; }
+#AngelFinSettingsPage .af-user > summary::-webkit-details-marker { display: none; }
+#AngelFinSettingsPage .af-user > summary::before { content: '▸'; color: var(--af-muted); font-size: 11px; transition: transform .15s; }
+#AngelFinSettingsPage .af-user[open] > summary::before { transform: rotate(90deg); }
+#AngelFinSettingsPage .af-user > summary:hover { background: rgba(255,255,255,.04); }
+#AngelFinSettingsPage .af-user-tag { font-size: 10.5px; font-weight: 600; color: var(--af-muted); border: 1px solid var(--af-border); border-radius: 999px; padding: 1px 8px; }
+#AngelFinSettingsPage .af-user-tag.customized { color: var(--af-accent-bright); border-color: rgba(0,164,220,.4); }
+#AngelFinSettingsPage .af-user-body { padding: 4px 14px 14px; border-top: 1px solid var(--af-border); }
+#AngelFinSettingsPage .af-user-mode { margin: 12px 0; max-width: 240px; }
+#AngelFinSettingsPage .af-user-cats { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; max-width: var(--af-col); }
+#AngelFinSettingsPage .af-user-cat { display: grid; grid-template-columns: 130px auto 1fr; align-items: center; gap: 10px; }
+#AngelFinSettingsPage .af-user-cat > label { margin: 0 !important; font-weight: 500 !important; cursor: pointer; }
+#AngelFinSettingsPage .af-user-cat .sev { max-width: 80px !important; }
+#AngelFinSettingsPage .af-user-cat .ovr { max-width: 130px !important; }
+#AngelFinSettingsPage .af-user-grace { max-width: 180px !important; margin-bottom: 10px; }
+#AngelFinSettingsPage #afUsersSaveBar { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 12px; }
+#AngelFinSettingsPage #AfUsersStatus { font-size: 12.5px; color: var(--af-muted); }
+#AngelFinSettingsPage #AfUsersStatus.ok { color: #4fd88f; }
+#AngelFinSettingsPage #AfUsersStatus.err { color: #ff7a7a; }
+#AngelFinSettingsPage #afUsersSaveBtn { background: var(--af-accent-bright); color: #04121a; font-weight: 700; border: none; border-radius: 8px; padding: 8px 22px; font-size: 13.5px; cursor: pointer; }
+#AngelFinSettingsPage #afUsersSaveBtn:disabled { opacity: .45; cursor: default; }
 #AngelFinSettingsPage #afSaveBar { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--af-panel-2); border: 1px solid var(--af-border); border-radius: 10px; padding: 10px 14px; margin-top: 8px; }
 #AngelFinSettingsPage #AfCfgStatus { font-size: 12.5px; color: var(--af-muted); }
 #AngelFinSettingsPage #AfCfgStatus.ok { color: #4fd88f; }
