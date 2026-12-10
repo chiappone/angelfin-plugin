@@ -1,8 +1,8 @@
 # AngelFin Platform Architecture & Specification
 
 > **Status:** DRAFT — for review  
-> **Version:** 0.2 (2026-11-28)  
-> **Supersedes:** v0.1 (2026-11-27)  
+> **Version:** 0.2.2 (2026-12-10)  
+> **Supersedes:** v0.2.1 (2026-11-28)  
 > **Architecture decision:** three deployable products — Plugin, Studio, Community.  
 > **Review checklist:** §12
 
@@ -42,13 +42,15 @@ The portable AngelFin Filter document (§3) connects all three. Most users need 
 | Role | What they do | Requirements |
 |---|---|---|
 | Consumer | Discover, download and execute community filters | Jellyfin + Plugin; no Studio or AI required |
+| Reviewer | Review pending revisions in the Community timeline editor; approve, correct or reject before publication | Community web UI; no Studio or local media required |
+| Fork editor | Copy a published filter and modify timestamps privately, or publish the result as a derived revision | Community web UI (or Studio); no local media required |
 | Automated author | Generate filters from local subtitles and Trickplay | Plugin + Studio; optional AI endpoint |
 | Subtitle-only author | Generate language/dialogue filters from a local SRT | Studio; Jellyfin optional for standalone import |
 | Manual author | Create or correct timestamps in a timeline editor | Studio; no AI required |
 | Contributor | Review and explicitly publish filter metadata | Studio/Plugin + Community account |
 | Curator/moderator | Review revisions, resolve reports, verify or revoke filters | Community moderation UI |
 
-Browsing and playback should be free and near-zero-config. Private filters remain local unless deliberately published. Community accounts may save favorites and pin revisions without exposing a user's entire media library.
+Browsing and playback should be free and near-zero-config. Private filters remain local unless deliberately published. Community accounts may save favorites and pin revisions without exposing a user's entire media library. Community-side review and fork editing (§8.1) make the web UI the primary review surface for published content; Studio's local editor remains for authors working from their own media.
 
 ---
 
@@ -213,10 +215,10 @@ flowchart TD
 | Product | Technology / location | Responsibilities |
 |---|---|---|
 | AngelFin Plugin | C#/.NET, inside Jellyfin | Library events, edition matching, Community client, local cache, user preferences, generation orchestration, publishing and playback enforcement |
-| AngelFin Studio | Existing Next.js UI + analysis worker, optional Docker deployment | Subtitle/vision analysis, job queue, manual authoring, timeline review, draft validation and export |
-| AngelFin Community | Hosted Next.js + PostgreSQL | Public catalog, search/download, account favorites, immutable revisions, publication, moderation and reports |
+| AngelFin Studio | Headless analysis worker (Core) + optional Next.js editor UI, optional Docker deployment | Subtitle/vision analysis, job queue, draft validation and export; manual authoring and timeline review via the optional editor. Core runs UI-less (e.g. on a GPU box); the editor is an optional attachment consuming the same private API |
+| AngelFin Community | Hosted Next.js + PostgreSQL | Public catalog, search/download, account favorites, immutable revisions, publication, moderation and reports. Hosts the review timeline editor for pending revisions and fork editing of published filters (§8.1) — metadata/timestamp editing only; no generation, media or inference hosting |
 
-Suggested logical code boundaries: `angelfin-plugin`, `angelfin-studio`, `angelfin-community` and a shared schema directory/package. A monorepo or separate repositories are both acceptable; avoid premature code duplication. Studio editor and worker ship as one deployable product initially, even if internally separate processes are needed.
+Suggested logical code boundaries: `angelfin-plugin`, `angelfin-studio`, `angelfin-community` and a shared schema directory/package. A monorepo or separate repositories are both acceptable; avoid premature code duplication. Studio ships as one deployable product with two runtime surfaces: **Studio Core** (headless worker: job queue, generation pipeline, private REST API, publish-to-Community submission) and the **Studio Editor** (optional web UI over the same API). Core is fully functional without the editor — generation, review-pending submission and private filter deployment need no browser. The editor is opened when a human wants to review or correct a draft locally before submission.
 
 ### 5.2 Plugin as control plane
 
@@ -303,7 +305,7 @@ Filters are playback-control data; treat them as untrusted input.
 - Enforce schema and sanity limits independently at Studio, Community and Plugin. Max single entry 10 minutes; proposed 15% cumulative skip warning and 30% hard default cap; enforce a configurable cumulative mute cap (initial proposal 30%). Count union durations after padding/clustering, not double-counted annotations.
 - Clamp to local runtime; only forward automatic seeks. Invalid or incompatible filters are quarantined, not executed.
 - Publish only after explicit consent. No automatic uploads of library inventories, media, raw subtitles, audio, frames, credentials or local paths. Labels should describe content, not reproduce dialogue.
-- Moderators verify individual immutable revisions. Support reports for false positives, missed content, edition mismatch and timing errors; maintain revocation and rollback. Revoked revisions must not be selected when revocation is known; cached offline status may be stale and must be surfaced.
+- Moderators verify individual immutable revisions. Machine-generated submissions land in a review-pending queue reviewed in the Community web UI before publication (§8.1); forks never inherit verification status. Support reports for false positives, missed content, edition mismatch and timing errors; maintain revocation and rollback. Revoked revisions must not be selected when revocation is known; cached offline status may be stale and must be surfaced.
 - Separate provenance, entry review, whole-timeline review, match confidence and coverage. Model confidence alone is not a trust guarantee.
 - Use scoped revocable tokens, TLS for Community, authenticated private Studio access, payload limits, rate limits, audit logs and safe rendering of user-supplied metadata. No executable code or arbitrary URLs in filter documents.
 - Provide local report-only mode and visible enforcement capability/coverage status. No guarantee of objectionable-content-free playback, particularly on unsupported clients or incompletely analyzed editions.
@@ -324,13 +326,35 @@ Base `/api/registry/v1`. Hosted Community is the default registry; a compatible 
 | GET | `/filters/{filterId}/revisions/{revisionId}` | Immutable filter document (ETag) |
 | POST | `/filters` | Publish a reviewed initial revision |
 | POST | `/filters/{filterId}/revisions` | Publish a new immutable revision (authorized author/editor) |
+| POST | `/filters/{filterId}/fork` | Copy a published revision into the caller's private drafts for editing (§8.1) |
 | POST | `/filters/{filterId}/report` | Report issue tied to a specific revision |
 | GET | `/movies/{tmdbId}` | Work record and available filter/edition summaries |
 | GET | `/me/saved-filters` | Account favorites / pinned revisions |
 | PUT | `/me/saved-filters/{filterId}` | Save or pin a filter |
 | DELETE | `/me/saved-filters/{filterId}` | Remove saved filter |
 
-Moderator endpoints for verification/revocation are internal or privileged. No `/frames` or subtitle upload endpoints. Registry never calls users' Jellyfin servers. Drafts are local by default; no hosted draft generation in v1. Define pagination, request size limits, error format, idempotency, token lifecycle and revocation freshness before publishing the API contract.
+Moderator endpoints for verification/revocation are internal or privileged. No `/frames` or subtitle upload endpoints. Registry never calls users' Jellyfin servers. Drafts are local by default; no hosted draft *generation* in v1 (Community-side timestamp editing and review of existing documents is defined in §8.1 and does not violate this — no subtitles, frames or inference are hosted). Define pagination, request size limits, error format, idempotency, token lifecycle and revocation freshness before publishing the API contract.
+
+### 8.1 Community review queue and fork/derive model (v0.2.2)
+
+The Community web UI is the primary human-review surface for published content. Machine-generated drafts arrive as **review-pending**; humans review, correct and fork in the browser. Generation stays in Studio; Community hosts only document editing and review.
+
+**Review-pending revisions.** Every machine-generated submission lands in a `pending_review` state, invisible to search/downloads until a reviewer approves it. Reviewers (experienced contributors; moderators for escalations) open the revision in a Community-hosted timeline editor — the same component as Studio's editor, reused — and may:
+
+- **Approve** — revision becomes publicly visible with the reviewer's approval recorded in metadata.
+- **Correct** — edit timestamps, labels, categories or actions inline, then approve the corrected form; both original and correction are recorded.
+- **Reject** — revision is rejected with a reason; the submitter is notified.
+
+Studio-side local review (§6) remains for an author's own drafts; submission of a locally reviewed draft may carry a `authorReviewed: true` flag that gives reviewers extra trust but does not bypass the review queue for machine-generated content. Fully manual, human-authored submissions (all entries `source: manual`) may skip the queue per moderator policy.
+
+**Fork/derive.** Any authenticated user can fork a published revision via `POST /filters/{filterId}/fork`: the immutable document is copied into the user's private drafts, editable in the Community timeline editor. A fork can:
+
+- Stay **private** to the account — served to the user's plugin like any pinned filter, never publicly visible.
+- Be **published** as a new revision chain (`filterId` differs, `provenance.derivedFrom = {filterId, revisionId}` set; attribution to the source author is mandatory metadata and preserved automatically).
+
+Fork rules: the fork editor must keep the document schema-valid and must not alter edition identity (`tmdbId`, `edition.runtimeMs`, edition label) — the editor warns or blocks edits that would break the §3.3 matching predicate. Forks never inherit verification status; each published revision is verified on its own merits (§3.4). Abuse controls (§7) apply: fork spam, mass-derivative flooding and attribution stripping are reportable/moderatable offenses.
+
+**Scope guard.** §8.1 adds timestamp/metadata *editing and review* to Community. It does not add generation (no subtitle ingest, no trickplay, no inference, no media hosting); producing a filter from media inputs still requires Studio.
 
 ---
 
@@ -381,14 +405,16 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 - [ ] Library discovery, cache, local preferences, report-only mode and registry client abstraction.
 
 **Phase 3 — AngelFin Studio**
-- [ ] Package existing Next.js editor and analysis logic as optional local Docker deployment.
+- [ ] Package analysis logic as **Studio Core** (headless worker: job queue, generation, private API, publish submission) with the Next.js editor as an optional UI surface over the same API (§5.1).
 - [ ] Private authenticated generation API, persistent job queue and review/import workflow.
 - [ ] Reuse local Trickplay, configurable ratings/sampling, optional inference endpoints.
-- [ ] Verify consumer playback works with Studio stopped and no GPU.
+- [ ] Verify consumer playback works with Studio stopped and no GPU; verify generate-and-submit works with the editor UI never opened.
 
 **Phase 4 — AngelFin Community**
 - [ ] Registry API, PostgreSQL persistence, search/catalog, revisions and compatibility summaries.
 - [ ] Accounts, favorites/pins, scoped tokens, publish workflow, moderation, reports and revocation.
+- [ ] Review queue: pending_review state, reviewer timeline editor (shared component with Studio), approve/correct/reject transitions (§8.1).
+- [ ] Fork/derive: fork endpoint, private fork drafts, derived-revision publication with `provenance.derivedFrom` attribution and edition-identity edit guards (§8.1).
 - [ ] Test end-to-end contributor publication and separate consumer download without sharing media.
 - [ ] Public plugin distribution via custom Jellyfin repository/GitHub releases initially; consider official catalog later.
 
@@ -415,6 +441,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 | Distribution | Custom Jellyfin repository/GitHub first; official catalog later. |
 | Timing and safety limits | Proposed defaults only; benchmark before finalizing. |
 | Repository layout | Logical component separation agreed; monorepo versus separate repos not yet decided. |
+| Community editing scope | v0.2.2: Community hosts review + fork timestamp editing (§8.1); generation stays in Studio. Confirm moderation capacity before launch. |
 
 ---
 
@@ -431,6 +458,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 
 ### Revision history
 
+- **v0.2.2:** Studio split into headless Studio Core + optional editor UI over one private API — generation and submission need no browser. Community becomes the primary human-review surface: review-pending queue for machine-generated submissions with a Community-hosted timeline editor (approve/correct/reject), and a fork/derive model (`POST /filters/{filterId}/fork`) letting any user copy a published filter, edit timestamps privately or publish an attributed derived revision. Scope guard added: editing/review only — generation, media hosting and inference remain Studio-side. Phase 3/4 roadmap items added accordingly.
 - **v0.2.1:** Review amendments — clustering default restored to 60s (validated live; user-adjustable in plugin preferences); Phase 1 test plan now cites known Moonfin constraints (query-param-only seek, ~1s position lag, unreliable IsMuted reporting); v1 edition-matching predicate defined (TMDB id + runtime ±60s = confirmed, else user-confirmed or report-only); audio-track language binding specified for dialogue mutes.
 - **v0.2:** Three deployable products; local Studio authoring; metadata-only Community; Plugin control plane; edition-aware schema; revised trust, API and roadmap. Incorporates architecture discussion and review recommendations as draft design choices, not implemented or benchmarked capabilities.
 - **v0.1:** Initial two-component web platform/plugin split, including proposed hosted generation and frame contribution.
