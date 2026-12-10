@@ -164,7 +164,9 @@ public sealed class AngelFinConnectionTestController : ControllerBase
         return Ok(result);
     }
 
-    /// <summary>Core handler; shared by the action and tests.</summary>
+    /// <summary>Core handler; shared by the action and tests. [NonAction] keeps
+    /// the optional probe parameter out of ASP.NET's body-binding inference.</summary>
+    [NonAction]
     public Task<ConnectionTestResult> TestCore(ConnectionTestRequest request, IConnectionProbe? probe = null)
     {
         var target = ParseTarget(request?.Target);
