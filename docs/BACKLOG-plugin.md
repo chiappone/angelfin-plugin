@@ -94,6 +94,17 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
 - [ ] **PLG-062** *(Phase 2 stretch)* Cutover doc: runbook for switching Angelfin's live setup from watcher to plugin; rollback path (watcher re-enable).
   - Acceptance: runbook covers disable-watcher → verify plugin enforcing → rollback; rollback tested once on the live server. (§9)
 
+## Epic PLG-8 — Studio Core & Community Platform (P1/P2 — Phase 3/4, spec v0.2.3)
+
+Spec v0.2.3: Studio is headless (API-only); Community web UI is the platform's single user-facing interface (review, drafts, forks). GitHub issues #34-#39.
+
+- [ ] **PLG-100** Extract Studio Core from AngelFinApp — headless API-only worker, /api/studio/v1, persistent job queue (#34, Phase 3).
+- [ ] **PLG-101** Community platform bootstrap — registry API v1, PostgreSQL, accounts, scoped tokens (#35, Phase 4).
+- [ ] **PLG-102** Community timeline editor — donate Next.js timeline component; single editor for reviews/drafts/forks with edition-identity guards (#36, Phase 4).
+- [ ] **PLG-103** Community review queue — pending_review state, approve/correct/reject (#37, Phase 4).
+- [ ] **PLG-104** Community fork/derive — fork endpoint, private forks, attributed derived publication (#38, Phase 4).
+- [ ] **PLG-105** Studio draft submission — drafts post to author's Community account; plugin deploy re-targets Community drafts; AngelFinApp UI retires after cutover (#39, Phase 3/4).
+
 ## Epic PLG-7 — Distribution & Docs (P3 — Phase 4)
 
 - [ ] **PLG-070** Plugin packaging + custom Jellyfin plugin repository manifest; GitHub releases CI (§11: repo first, official catalog later).
