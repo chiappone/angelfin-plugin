@@ -90,6 +90,7 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
   - Acceptance: live Angelfin DB WH filter exports to a schema-v1 doc loading in the plugin (FilterLoader valid, 0 quarantined); resolveAction mapping preserved (language→mute defaults).
 - [ ] **PLG-061** *(Phase 2 stretch)* Watcher/plugin mutual exclusion: plugin enabled for a session → app watcher stands down (feature flag or detection); never double-execute.
   - Acceptance: with both running, exactly one executor issues Mute/Seek per interval (log cross-check between app watcher and plugin); flag to force either side for rollback testing. (§9)
+  - Status: code complete both sides (plugin claims endpoint `GET /AngelFin/claims` + `SessionClaimRegistry`; app watcher stand-down in AngelFinApp 38c0c87), contract tests added (`AngelFinClaimsEndpointTests`, `CoordinatorEditionMatchTests`, `SessionClaimRegistryTests`). Remaining: live single-execution log cross-check + rollback probe — steps in docs/MUTUAL-EXCLUSION.md "Live verification".
 - [ ] **PLG-062** *(Phase 2 stretch)* Cutover doc: runbook for switching Angelfin's live setup from watcher to plugin; rollback path (watcher re-enable).
   - Acceptance: runbook covers disable-watcher → verify plugin enforcing → rollback; rollback tested once on the live server. (§9)
 
