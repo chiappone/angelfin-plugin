@@ -32,7 +32,7 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 .btn-danger:hover{background:rgba(252,165,165,.12)}
 
 /* Layout */
-.content{max-width:1180px;width:100%;margin:0 auto;padding:14px;display:flex;flex-direction:column;gap:14px}
+.content{width:100%;padding:14px;display:flex;flex-direction:column;gap:14px}
 
 /* Cards / sections */
 .card{border:1px solid var(--e-bdr);border-radius:var(--e-r);background:var(--e-surf);overflow:hidden}
