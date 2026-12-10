@@ -335,9 +335,28 @@ public sealed class AngelFinDashboardController : ControllerBase
                 .Append("</td><td>").Append(revisions)
                 .Append("</td><td>")
                 .Append("<form class='inline' method='post' action='/AngelFin/bindings/accept'>")
-                .Append("<input type='hidden' name='itemId' value='").Append(candidate.ItemId.ToString("D")).Append("'/>")
-                .Append("<input type='hidden' name='filterId' value='").Append(WebUtility.HtmlEncode(candidate.Revisions.FirstOrDefault()?.FilterId ?? "")).Append("'/>")
-                .Append("<button class='btn btn-p' type='submit'>Accept</button></form> ")
+                .Append("<input type='hidden' name='itemId' value='").Append(candidate.ItemId.ToString("D")).Append("'/>");
+            if (candidate.Revisions.Count > 1)
+            {
+                // Multiple candidate revisions: let the admin pick which filter
+                // revision to bind instead of silently binding the first one.
+                html.Append("<select name='filterId'>");
+                foreach (var revision in candidate.Revisions)
+                {
+                    html.Append("<option value='").Append(WebUtility.HtmlEncode(revision.FilterId)).Append("'>")
+                        .Append(WebUtility.HtmlEncode(
+                            $"{revision.FilterId}{(string.IsNullOrEmpty(revision.EditionLabel) ? string.Empty : $" — {revision.EditionLabel}")}"))
+                        .Append("</option>");
+                }
+
+                html.Append("</select> ");
+            }
+            else
+            {
+                html.Append("<input type='hidden' name='filterId' value='").Append(WebUtility.HtmlEncode(candidate.Revisions.FirstOrDefault()?.FilterId ?? "")).Append("'/>");
+            }
+
+            html.Append("<button class='btn btn-p' type='submit'>Accept</button></form> ")
                 .Append("<form class='inline' method='post' action='/AngelFin/bindings/reject'>")
                 .Append("<input type='hidden' name='itemId' value='").Append(candidate.ItemId.ToString("D")).Append("'/>")
                 .Append("<button class='btn btn-danger' type='submit'>Reject</button></form>")

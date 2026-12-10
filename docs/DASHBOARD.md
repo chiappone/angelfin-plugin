@@ -40,12 +40,38 @@ Layout:
 - **Bindings — pending unconfirmed matches** (card) — pending candidates with
   detected ids/runtime and candidate revisions; Accept (`btn-p`, accent) and
   Reject (`btn-danger`) buttons post the PLG-024 form endpoints
-  `POST /AngelFin/bindings/accept` / `POST /AngelFin/bindings/reject`.
+  `POST /AngelFin/bindings/accept` / `POST /AngelFin/bindings/reject`. When a
+  candidate carries multiple candidate revisions, the Accept form renders a
+  revision `<select>` so the admin picks which revision to bind; with a single
+  revision it posts a hidden `filterId`.
 - **Preferences** (card) — one fieldset per server user plus a manual-entry
   fieldset; mode select, per-category checkboxes, severity floor, user seek
   grace ms; Save posts `POST /AngelFin/prefs/save` (PLG-030 store).
 - **Activity** (card) — last 50 enforcement events from the in-memory ring
-  buffer, with `executed` (ok) / `report-only` (warn) pills.
+  buffer, with `executed` (ok) / `report-only` (warn) pills. The underlying
+  `ActivityLog.Recent(count, sessionId)` applies the count window **after**
+  session filtering, so "last N events per session" (PLG-025 acceptance) is
+  correct.
 
 All previous functionality (four sections, binding accept/reject form POSTs,
 prefs save, activity ring buffer) is unchanged — markup and classes only.
+
+## Verification status (December 2026)
+
+Verified against issue acceptance criteria without a live session:
+
+- PLG-024: pending candidates are listed with detected ids/runtime and all
+  candidate revisions (`GET /AngelFin/bindings/pending` + Bindings card);
+  accepting persists a binding via the PLG-022 store with
+  `MatchOutcome.Unconfirmed` and clears the candidate; rejecting remembers the
+  detection signature so the item stays report-only and is not re-surfaced
+  until the signature changes. All covered by `AngelFinEndpointsTests` and
+  `PendingBindingRegistryTests` (346 tests green, zero warnings).
+- PLG-025: dashboard renders all four sections from live plugin state (no
+  restart); all actions persist (bindings via the PLG-022 JSON store, prefs
+  via the PLG-030 per-user store); no keys/tokens rendered (asserted).
+- NOT verifiable without a live user session: dashboard authorization inside
+  Jellyfin's authenticated API scope, coordinator surfacing candidates on real
+  unconfirmed matches during playback, per-user prefs taking effect at next
+  playback start, and `IUserManager` user listing (tests assert graceful
+  degradation only). See `docs/PHASE2-BATCH2.md` for the full list.

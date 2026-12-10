@@ -63,7 +63,9 @@ public sealed class ActivityLog
                 source = source.Where(e => string.Equals(e.SessionId, sessionId, StringComparison.Ordinal));
             }
 
-            return source.Skip(Math.Max(0, _events.Count - count)).ToList();
+            // TakeLast applies AFTER the session filter, so "last N events per
+            // session" counts that session's events only.
+            return source.TakeLast(Math.Max(0, count)).ToList();
         }
     }
 

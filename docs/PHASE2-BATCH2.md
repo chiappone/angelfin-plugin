@@ -85,9 +85,48 @@ Authorization follows the same convention as the plugin's existing AngelFin
 MVC surface (the claims endpoint): served within Jellyfin's plugin API scope,
 no keys/tokens in payloads or rendering.
 
+## Results (PLG-024 / PLG-025 verification — December 2026)
+
+- Suite: **346 passing, zero warnings** (was 325 at batch completion). Added:
+  - `ActivityLogTests` — ring-buffer retention at capacity (200), last-N
+    windowing, **per-session filtering with count applied after the filter**,
+    clear, and the shared-instance path the coordinator + dashboard use.
+  - `AngelFinEndpointsTests.Accept_MultipleRevisions_PersistsTheSelectedRevision`
+    — accepting with a specific `filterId` binds THAT revision (id, label,
+    runtime), not the first candidate.
+  - `AngelFinEndpointsTests.Reject_UnknownItem_Returns404` — reject 404 path.
+  - `AngelFinEndpointsTests.Dashboard_MultiRevisionCandidate_RendersRevisionSelector`
+    — multi-revision candidates render a revision `<select>`; single-revision
+    candidates keep the hidden-input form.
+- Bug fixed during verification: `ActivityLog.Recent(count, sessionId)` applied
+  the count window against the *unfiltered* buffer, so "last N events **per
+  session**" dropped valid events whenever a session filter was combined with a
+  count. It now applies `TakeLast(count)` after the session filter (PLG-025
+  acceptance criterion).
+- Dashboard gap fixed during verification: candidates carrying multiple
+  candidate revisions previously bound the first revision silently; the Accept
+  form now renders a revision selector (PLG-024 "list of available revisions").
+
+## Not verifiable without a live user session
+
+The following are covered by tests at the Core/handler level but need a real
+Jellyfin session (live playback) to verify end to end:
+
+- The dashboard rendering inside Jellyfin's authenticated plugin API scope
+  (authorization surface, navigation entry in the dashboard drawer).
+- The coordinator actually surfacing pending candidates on real unconfirmed
+  matches during playback (tests surface candidates directly through
+  `PendingBindingRegistry`).
+- Per-user preference changes taking effect at the next playback start
+  (resolution path is unit-tested; live behavior is not).
+- `IUserManager`-backed user listing in the Preferences section (tests run
+  without a user manager and assert graceful degradation only).
+- Activity events from real playback (MUTE/UNMUTE/SKIP written by the
+  coordinator) appearing in the dashboard ACTIVITY section.
+
 ## Tests
 
-Suite: 325 passing (was 307), zero warnings, `TreatWarningsAsErrors` on. New:
+Suite: 346 passing (was 307 at batch start), zero warnings, `TreatWarningsAsErrors` on. New:
 - `PendingBindingRegistryTests` — surface/accept/reject/re-surface rules,
   signature change, filter-id lookup, disabled-by-default.
 - `CoordinatorUserPreferencesTests` — server-default fallback (no store / no

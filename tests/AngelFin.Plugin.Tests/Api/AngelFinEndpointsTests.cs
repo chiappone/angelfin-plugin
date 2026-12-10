@@ -145,6 +145,41 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Null(PendingBindingRegistry.Shared.Find(ItemId));
     }
 
+    [Fact]
+    public void Accept_MultipleRevisions_PersistsTheSelectedRevision()
+    {
+        // PLG-024: a candidate can carry several candidate revisions; accepting
+        // with a specific filterId must bind THAT revision's edition metadata.
+        var second = Guid.NewGuid();
+        PendingBindingRegistry.Shared.Surface(
+            second, "ms-2", 8_000_500, "999", null,
+            new[]
+            {
+                new CandidateRevision { FilterId = "fa", RevisionId = "rev-a", EditionLabel = "theatrical", EditionRuntimeMs = 8_000_000 },
+                new CandidateRevision { FilterId = "fb", RevisionId = "rev-b", EditionLabel = "extended", EditionRuntimeMs = 8_500_000 }
+            },
+            DateTimeOffset.UtcNow);
+
+        var controller = new AngelFinBindingsController();
+        var result = controller.AcceptCore(new AngelFinBindingsController.BindingDecisionRequest(second, "fb"));
+
+        Assert.IsType<OkObjectResult>(result);
+        var binding = _bindings.Get(second, "ms-2");
+        Assert.NotNull(binding);
+        Assert.Equal("fb", binding!.FilterId);
+        Assert.Equal("rev-b", binding.RevisionId);
+        Assert.Equal("extended", binding.Edition?.Label);
+        Assert.Equal(8_500_000, binding.Edition?.RuntimeMs);
+    }
+
+    [Fact]
+    public void Reject_UnknownItem_Returns404()
+    {
+        var controller = new AngelFinBindingsController();
+        Assert.IsType<NotFoundObjectResult>(controller.RejectCore(
+            new AngelFinBindingsController.BindingDecisionRequest(Guid.NewGuid(), null)));
+    }
+
     // ---- PLG-025: dashboard ----
 
     [Fact]
@@ -182,6 +217,34 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("topbar-logo", html);
         Assert.Contains("status-pill", html);
         Assert.Contains("btn btn-p", html); // Moonbase-style primary buttons
+    }
+
+    [Fact]
+    public void Dashboard_MultiRevisionCandidate_RendersRevisionSelector()
+    {
+        // PLG-024 UI: when a candidate carries multiple candidate revisions the
+        // Accept form must offer them (select), not silently bind the first.
+        var multi = Guid.NewGuid();
+        PendingBindingRegistry.Shared.Surface(
+            multi, "ms-multi", 8_000_500, "999", null,
+            new[]
+            {
+                new CandidateRevision { FilterId = "fa", EditionLabel = "theatrical" },
+                new CandidateRevision { FilterId = "fb", EditionLabel = "extended" }
+            },
+            DateTimeOffset.UtcNow);
+
+        var controller = new AngelFinDashboardController();
+        var html = (controller.Index() as ContentResult)?.Content ?? string.Empty;
+
+        Assert.Contains("<select name='filterId'>", html);
+        Assert.Contains("value='fa'", html);
+        Assert.Contains("value='fb'", html);
+
+        // Single-revision candidates keep the simple hidden-input form.
+        SurfaceCandidate();
+        html = (new AngelFinDashboardController().Index() as ContentResult)?.Content ?? string.Empty;
+        Assert.Contains($"<input type='hidden' name='itemId' value='{ItemId:D}'/>", html);
     }
 
     [Fact]
