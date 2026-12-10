@@ -304,12 +304,60 @@ export default function (view, params) {
         if (btn) btn.addEventListener('click', saveUsers);
     }
 
+    // ---- Connection test buttons (POST /AngelFin/test-connection) ----
+    // Probes use the CURRENT form values so an admin can verify URLs/tokens
+    // before saving. Credential inputs are matched by target, never rendered.
+    const AF_TEST_CREDENTIAL_FIELD = { registry: 'DeviceToken', jellyfinApi: 'JellyfinApiKey' };
+
+    function setTestStatus(target, msg, cls) {
+        const s = el('afTestStatus-' + target);
+        if (!s) return;
+        s.textContent = msg;
+        s.className = 'af-test-status' + (cls ? ' ' + cls : '');
+    }
+
+    function bindConnectionTests() {
+        el('afSections').querySelectorAll('.af-test-btn').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                const target = btn.getAttribute('data-test-target');
+                const input = el(btn.getAttribute('data-test-input'));
+                const baseUrl = input ? input.value.trim() : '';
+                if (!baseUrl) {
+                    setTestStatus(target, 'Enter a base URL first.', 'err');
+                    return;
+                }
+                const credField = AF_TEST_CREDENTIAL_FIELD[target];
+                const credInput = credField ? el(credField) : null;
+                const credential = credInput ? credInput.value : '';
+                btn.disabled = true;
+                setTestStatus(target, 'Testing…', '');
+                window.fetch('/AngelFin/test-connection', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({ target: target, baseUrl: baseUrl, credential: credential })
+                }).then(function (res) {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json();
+                }).then(function (result) {
+                    const latency = result.latencyMs !== undefined ? ' · ' + result.latencyMs + 'ms' : '';
+                    const status = result.statusCode ? ' (HTTP ' + result.statusCode + ')' : '';
+                    setTestStatus(target, (result.ok ? '✓ ' : '✗ ') + result.detail + status + latency, result.ok ? 'ok' : 'err');
+                }).catch(function (err) {
+                    setTestStatus(target, 'Test request failed: ' + (err && err.message ? err.message : err), 'err');
+                }).finally(function () {
+                    btn.disabled = false;
+                });
+            });
+        });
+    }
+
     view.addEventListener('viewshow', function () {
         bindNav();
         bindSearch();
         bindDirtyTracking();
         bindSave();
         bindUsers();
+        bindConnectionTests();
         selectSection('connection');
         loadConfig();
         loadUsers();

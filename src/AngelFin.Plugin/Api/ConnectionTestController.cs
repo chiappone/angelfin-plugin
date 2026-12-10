@@ -1,0 +1,202 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Mvc;
+
+namespace AngelFin.Plugin.Api;
+
+/// <summary>Remote endpoints the settings page can test.</summary>
+public enum ConnectionTarget
+{
+    /// <summary>AngelFin Studio base URL (authoring instance).</summary>
+    Studio = 0,
+
+    /// <summary>AngelFin Community registry base URL + optional device token.</summary>
+    Registry = 1,
+
+    /// <summary>Jellyfin API base URL + API key (query-param seek transport).</summary>
+    JellyfinApi = 2
+}
+
+public sealed class ConnectionTestRequest
+{
+    /// <summary>Which endpoint family to probe.</summary>
+    public string Target { get; set; } = string.Empty;
+
+    /// <summary>Base URL taken from the CURRENT settings form (may be unsaved).</summary>
+    public string BaseUrl { get; set; } = string.Empty;
+
+    /// <summary>Credential for the target (device token / Jellyfin API key). Never echoed back.</summary>
+    public string Credential { get; set; } = string.Empty;
+}
+
+public sealed class ConnectionTestResult
+{
+    public string Target { get; init; } = string.Empty;
+    public bool Ok { get; init; }
+    /// <summary>HTTP status of the probe response, when one was received.</summary>
+    public int? StatusCode { get; init; }
+    public long LatencyMs { get; init; }
+    /// <summary>Human-readable outcome. Contains NO credential material.</summary>
+    public string Detail { get; init; } = string.Empty;
+}
+
+/// <summary>Abstraction so unit tests can fake remote responses.</summary>
+public interface IConnectionProbe
+{
+    Task<ConnectionTestResult> ProbeAsync(ConnectionTarget target, string baseUrl, string credential, CancellationToken ct = default);
+}
+
+/// <summary>
+/// Live probe backing POST /AngelFin/test-connection (settings-page
+/// "Test connection" buttons). Each probe is a single cheap GET with a short
+/// timeout; a 2xx means the endpoint AND its credential work, any other HTTP
+/// response is reported with its status so the admin can distinguish
+/// "unreachable" from "reachable but auth rejected".
+/// </summary>
+public sealed class HttpConnectionProbe : IConnectionProbe
+{
+    /// <summary>Per-request timeout — the settings UI should not hang on a dead host.</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly HttpClient _http;
+
+    public HttpConnectionProbe(HttpClient http) => _http = http;
+
+    public async Task<ConnectionTestResult> ProbeAsync(ConnectionTarget target, string baseUrl, string credential, CancellationToken ct = default)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        string path = target switch
+        {
+            ConnectionTarget.Registry => "api/registry/v1/filters",
+            ConnectionTarget.JellyfinApi => "System/Info",
+            _ => string.Empty // Studio: probe the root document
+        };
+
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return new ConnectionTestResult
+            {
+                Target = target.ToString(),
+                Ok = false,
+                Detail = "Base URL is not a valid absolute http(s) URL."
+            };
+        }
+
+        var full = string.IsNullOrEmpty(path) ? uri : new Uri(uri, path);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(DefaultTimeout);
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, full);
+            if (target == ConnectionTarget.Registry && !string.IsNullOrWhiteSpace(credential))
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+            }
+            if (target == ConnectionTarget.JellyfinApi && !string.IsNullOrWhiteSpace(credential))
+            {
+                request.Headers.TryAddWithoutValidation("Authorization", $"MediaBrowser Token=\"{credential}\"");
+            }
+
+            using var response = await _http.SendAsync(request, cts.Token).ConfigureAwait(false);
+            sw.Stop();
+            var ok = (int)response.StatusCode >= 200 && (int)response.StatusCode < 300;
+            return new ConnectionTestResult
+            {
+                Target = target.ToString(),
+                Ok = ok,
+                StatusCode = (int)response.StatusCode,
+                LatencyMs = sw.ElapsedMilliseconds,
+                Detail = DetailFor(target, response.StatusCode)
+            };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new ConnectionTestResult
+            {
+                Target = target.ToString(),
+                Ok = false,
+                LatencyMs = sw.ElapsedMilliseconds,
+                Detail = $"Timed out after {DefaultTimeout.TotalSeconds:0}s — host unreachable or not responding."
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or PlatformNotSupportedException)
+        {
+            sw.Stop();
+            return new ConnectionTestResult
+            {
+                Target = target.ToString(),
+                Ok = false,
+                LatencyMs = sw.ElapsedMilliseconds,
+                Detail = "Connection failed: " + ex.Message
+            };
+        }
+    }
+
+    private static string DetailFor(ConnectionTarget target, HttpStatusCode status) => target switch
+    {
+        ConnectionTarget.Registry when status == HttpStatusCode.Unauthorized
+            => "Registry reachable, but the device token was rejected (401).",
+        ConnectionTarget.Registry when status == HttpStatusCode.Forbidden
+            => "Registry reachable, but the device token lacks permission (403).",
+        ConnectionTarget.JellyfinApi when status == HttpStatusCode.Unauthorized
+            => "Jellyfin reachable, but the API key was rejected (401).",
+        _ => $"HTTP {(int)status} {status}."
+    };
+}
+
+/// <summary>
+/// Settings-page diagnostics endpoint (PLG-001 config surface): tests one of
+/// the configured remote connections with the CURRENT form values so an admin
+/// can verify URLs/tokens before saving. Credentials are accepted in the
+/// request but never echoed in the response.
+/// </summary>
+[ApiController]
+[Route("AngelFin")]
+public sealed class AngelFinConnectionTestController : ControllerBase
+{
+    [HttpPost("test-connection")]
+    public async Task<IActionResult> TestConnection([FromBody] ConnectionTestRequest request)
+    {
+        var result = await TestCore(request).ConfigureAwait(false);
+        return Ok(result);
+    }
+
+    /// <summary>Core handler; shared by the action and tests.</summary>
+    public Task<ConnectionTestResult> TestCore(ConnectionTestRequest request, IConnectionProbe? probe = null)
+    {
+        var target = ParseTarget(request?.Target);
+        if (target is null)
+        {
+            return Task.FromResult(new ConnectionTestResult
+            {
+                Target = request?.Target ?? string.Empty,
+                Ok = false,
+                Detail = "Unknown target — expected \"studio\", \"registry\" or \"jellyfinApi\"."
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(request!.BaseUrl))
+        {
+            return Task.FromResult(new ConnectionTestResult
+            {
+                Target = target.Value.ToString(),
+                Ok = false,
+                Detail = "Base URL is empty — fill it in before testing."
+            });
+        }
+
+        probe ??= new HttpConnectionProbe(new HttpClient());
+        return probe.ProbeAsync(target.Value, request.BaseUrl, request.Credential ?? string.Empty);
+    }
+
+    private static ConnectionTarget? ParseTarget(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "studio" => ConnectionTarget.Studio,
+        "registry" => ConnectionTarget.Registry,
+        "jellyfinapi" or "jellyfin" => ConnectionTarget.JellyfinApi,
+        _ => null
+    };
+}

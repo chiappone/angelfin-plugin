@@ -53,10 +53,12 @@
             <label for="StudioBaseUrl">AngelFin Studio base URL</label>
             <input type="text" id="StudioBaseUrl" placeholder="https://studio.example.com">
             <div class="field-hint">Authoring instance that publishes filter documents.</div>
+            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="studio" data-test-input="StudioBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-studio"></span></div>
           </div>
           <div class="field-row">
             <label for="RegistryBaseUrl">Community registry base URL</label>
             <input type="text" id="RegistryBaseUrl" placeholder="https://registry.example.com">
+            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="registry" data-test-input="RegistryBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-registry"></span></div>
           </div>
           <div class="field-row">
             <label for="DeviceToken">Device token</label>
@@ -136,6 +138,7 @@
           <div class="field-row">
             <label for="SeekHttpBaseUrl">Jellyfin API base URL</label>
             <input type="text" id="SeekHttpBaseUrl" placeholder="http://localhost:8096">
+            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="jellyfinApi" data-test-input="SeekHttpBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-jellyfinApi"></span></div>
           </div>
           <div class="field-row">
             <label for="JellyfinApiKey">Jellyfin API key</label>
@@ -267,6 +270,13 @@
 #AngelFinSettingsPage #afSaveBtn { background: var(--af-accent-bright); color: #04121a; font-weight: 700; border: none; border-radius: 8px; padding: 8px 22px; font-size: 13.5px; cursor: pointer; }
 #AngelFinSettingsPage #afSaveBtn:hover:not(:disabled) { filter: brightness(1.1); }
 #AngelFinSettingsPage #afSaveBtn:disabled { opacity: .45; cursor: default; }
+#AngelFinSettingsPage .af-test-row { display: flex; align-items: center; gap: 10px; margin: 8px 0 2px; }
+#AngelFinSettingsPage .af-test-btn { background: transparent; color: var(--af-accent-bright); border: 1px solid var(--af-border); border-radius: 8px; padding: 6px 14px; font-size: 12.5px; cursor: pointer; }
+#AngelFinSettingsPage .af-test-btn:hover:not(:disabled) { border-color: var(--af-accent); background: rgba(0,164,220,.08); }
+#AngelFinSettingsPage .af-test-btn:disabled { opacity: .45; cursor: default; }
+#AngelFinSettingsPage .af-test-status { font-size: 12px; color: var(--af-muted); }
+#AngelFinSettingsPage .af-test-status.ok { color: #4fd88f; }
+#AngelFinSettingsPage .af-test-status.err { color: #ff7a7a; }
 @media (max-width: 720px) { #AngelFinSettingsPage #afSettingsRoot { flex-direction: column; } #AngelFinSettingsPage #afSidebar { position: static; width: 100%; box-sizing: border-box; flex: none; } }
 </style>
 </div>
