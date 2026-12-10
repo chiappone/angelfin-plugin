@@ -1,8 +1,8 @@
 # AngelFin Platform Architecture & Specification
 
 > **Status:** DRAFT — for review  
-> **Version:** 0.2.2 (2026-12-10)  
-> **Supersedes:** v0.2.1 (2026-11-28)  
+> **Version:** 0.2.3 (2026-12-10)  
+> **Supersedes:** v0.2.2 (2026-12-10)  
 > **Architecture decision:** three deployable products — Plugin, Studio, Community.  
 > **Review checklist:** §12
 
@@ -215,10 +215,10 @@ flowchart TD
 | Product | Technology / location | Responsibilities |
 |---|---|---|
 | AngelFin Plugin | C#/.NET, inside Jellyfin | Library events, edition matching, Community client, local cache, user preferences, generation orchestration, publishing and playback enforcement |
-| AngelFin Studio | Headless analysis worker (Core) + optional Next.js editor UI, optional Docker deployment | Subtitle/vision analysis, job queue, draft validation and export; manual authoring and timeline review via the optional editor. Core runs UI-less (e.g. on a GPU box); the editor is an optional attachment consuming the same private API |
-| AngelFin Community | Hosted Next.js + PostgreSQL | Public catalog, search/download, account favorites, immutable revisions, publication, moderation and reports. Hosts the review timeline editor for pending revisions and fork editing of published filters (§8.1) — metadata/timestamp editing only; no generation, media or inference hosting |
+| AngelFin Studio | Headless analysis worker (Core), optional Docker deployment | Subtitle/vision analysis, job queue, draft validation and export. No local UI — Studio Core is API-only; all human review, editing and deployment decisions happen in the Community web UI (§8.1) |
+| AngelFin Community | Hosted Next.js + PostgreSQL | Public catalog, search/download, account favorites, immutable revisions, publication, moderation and reports. Hosts the single timeline editor for all human-facing work: reviewing pending revisions, editing private drafts, and fork editing of published filters (§8.1) — metadata/timestamp editing only; no generation, media or inference hosting |
 
-Suggested logical code boundaries: `angelfin-plugin`, `angelfin-studio`, `angelfin-community` and a shared schema directory/package. A monorepo or separate repositories are both acceptable; avoid premature code duplication. Studio ships as one deployable product with two runtime surfaces: **Studio Core** (headless worker: job queue, generation pipeline, private REST API, publish-to-Community submission) and the **Studio Editor** (optional web UI over the same API). Core is fully functional without the editor — generation, review-pending submission and private filter deployment need no browser. The editor is opened when a human wants to review or correct a draft locally before submission.
+Suggested logical code boundaries: `angelfin-plugin`, `angelfin-studio`, `angelfin-community` and a shared schema directory/package. A monorepo or separate repositories are both acceptable; avoid premature code duplication. Studio is **headless by design**: a worker exposing the private REST API, with no bundled web UI. The existing Next.js timeline component is not maintained as a Studio surface — it is donated to Community as the single review/edit editor (§8.1). One user-facing interface exists in the platform: the Community web app.
 
 ### 5.2 Plugin as control plane
 
@@ -259,14 +259,14 @@ Studio can call local inference (Ollama/vLLM or another compatible endpoint) or 
 | C. Manual | Human timestamps | Human review | Local draft |
 | D. Import | Existing JSON | Validation and edition checks | Local draft |
 
-All paths use the existing timeline editor for review, corrections, preview and publication approval. A draft can remain private indefinitely. Community verification is distinct from author review.
+All paths route review, corrections, preview and publication approval through the **Community web UI** (§8.1): Studio Core submits drafts to the author's account as private Community drafts, edited in the browser. A draft can remain private indefinitely. Community verification is distinct from author review. Local-only mode (no Community connectivity) has no editor surface — such deployments run report-only until the user opts in, or the plugin dashboard's binding-acceptance flow serves as the minimal approval gate.
 
 ### 6.1 Generation workflow
 
 1. Plugin discovers an item and searches for compatible community metadata.
 2. If absent/insufficient, Plugin submits a generation job to configured Studio with local item/media-source reference, edition information and requested categories.
 3. Studio acquires authorized local inputs, runs enabled analysis, and records stage progress and coverage.
-4. Studio produces a schema-valid draft; contributor reviews and edits it using the local timeline UI.
+4. Studio produces a schema-valid draft and submits it to the author's Community account as a private draft; the contributor reviews and edits it in the Community timeline editor.
 5. Plugin imports the draft into its local cache, binds it to the edition, and uses it for playback after local approval.
 6. Contributor optionally approves publication; Plugin submits only the filter document to Community with a scoped token. Returned revision identity is stored locally.
 
@@ -345,7 +345,7 @@ The Community web UI is the primary human-review surface for published content. 
 - **Correct** — edit timestamps, labels, categories or actions inline, then approve the corrected form; both original and correction are recorded.
 - **Reject** — revision is rejected with a reason; the submitter is notified.
 
-Studio-side local review (§6) remains for an author's own drafts; submission of a locally reviewed draft may carry a `authorReviewed: true` flag that gives reviewers extra trust but does not bypass the review queue for machine-generated content. Fully manual, human-authored submissions (all entries `source: manual`) may skip the queue per moderator policy.
+All review and editing happens in the Community web UI (§8.1) — there is no Studio-side editor. Drafts submitted from Studio arrive as the author's private Community drafts; the `authorReviewed: true` flag no longer applies (review is inherent — the author edits in the same UI reviewers use). Fully manual, human-authored submissions (all entries `source: manual`) may skip the queue per moderator policy.
 
 **Fork/derive.** Any authenticated user can fork a published revision via `POST /filters/{filterId}/fork`: the immutable document is copied into the user's private drafts, editable in the Community timeline editor. A fork can:
 
@@ -404,11 +404,11 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 - [ ] Export/import existing filters; confirm editions and preserve provenance.
 - [ ] Library discovery, cache, local preferences, report-only mode and registry client abstraction.
 
-**Phase 3 — AngelFin Studio**
-- [ ] Package analysis logic as **Studio Core** (headless worker: job queue, generation, private API, publish submission) with the Next.js editor as an optional UI surface over the same API (§5.1).
-- [ ] Private authenticated generation API, persistent job queue and review/import workflow.
+**Phase 3 — AngelFin Studio (headless Core)**
+- [ ] Extract analysis logic as **Studio Core**: API-only worker (job queue, generation, private API, draft submission to Community). No bundled UI.
+- [ ] Private authenticated generation API, persistent job queue and draft-submission workflow.
 - [ ] Reuse local Trickplay, configurable ratings/sampling, optional inference endpoints.
-- [ ] Verify consumer playback works with Studio stopped and no GPU; verify generate-and-submit works with the editor UI never opened.
+- [ ] Verify consumer playback works with Studio stopped and no GPU; verify generate-and-submit works entirely without a browser.
 
 **Phase 4 — AngelFin Community**
 - [ ] Registry API, PostgreSQL persistence, search/catalog, revisions and compatibility summaries.
@@ -458,6 +458,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 
 ### Revision history
 
+- **v0.2.3:** Removed the local Studio editor entirely — Studio is a headless API-only worker; the Next.js timeline component is donated to Community as the platform's single user-facing interface. Studio drafts submit to the author's Community account as private drafts, edited in the browser; the authorReviewed flag is dropped. Local-only mode (no Community) has no editor: report-only until opted in, or the plugin dashboard binding flow as minimal approval. Phase 3 roadmap updated.
 - **v0.2.2:** Studio split into headless Studio Core + optional editor UI over one private API — generation and submission need no browser. Community becomes the primary human-review surface: review-pending queue for machine-generated submissions with a Community-hosted timeline editor (approve/correct/reject), and a fork/derive model (`POST /filters/{filterId}/fork`) letting any user copy a published filter, edit timestamps privately or publish an attributed derived revision. Scope guard added: editing/review only — generation, media hosting and inference remain Studio-side. Phase 3/4 roadmap items added accordingly.
 - **v0.2.1:** Review amendments — clustering default restored to 60s (validated live; user-adjustable in plugin preferences); Phase 1 test plan now cites known Moonfin constraints (query-param-only seek, ~1s position lag, unreliable IsMuted reporting); v1 edition-matching predicate defined (TMDB id + runtime ±60s = confirmed, else user-confirmed or report-only); audio-track language binding specified for dialogue mutes.
 - **v0.2:** Three deployable products; local Studio authoring; metadata-only Community; Plugin control plane; edition-aware schema; revised trust, API and roadmap. Incorporates architecture discussion and review recommendations as draft design choices, not implemented or benchmarked capabilities.
