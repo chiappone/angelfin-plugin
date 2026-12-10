@@ -74,13 +74,12 @@
             <label for="EnablePlaybackEnforcement">Enable playback enforcement (master toggle)</label>
           </div>
           <div class="field-row">
-            <label for="EnforcementMode">Enforcement mode</label>
+            <label for="EnforcementMode">Default filtering</label>
             <select id="EnforcementMode">
-              <option value="enforce">enforce</option>
-              <option value="report-only">report-only</option>
-              <option value="notify">notify</option>
+              <option value="enforce">On — filter playback</option>
+              <option value="report-only">Off — log only, never execute</option>
             </select>
-            <div class="field-hint">report-only logs every would-be action without executing commands.</div>
+            <div class="field-hint">Server-wide default. Individual users can override it in the Users section.</div>
           </div>
           <div class="field-row check-row">
             <input type="checkbox" id="ClaimSessions">
@@ -165,11 +164,10 @@
   --af-accent-bright: #22b8e6;
   --af-text: #e8eaf0;
   --af-muted: #8a8d9a;
-  --af-col: 480px;
+  --af-col: 100%;
   display: flex;
   gap: 18px;
-  max-width: 960px;
-  margin: 0 auto;
+  width: 100%;
   padding: 16px 0 8px;
   box-sizing: border-box;
   align-items: flex-start;
@@ -250,8 +248,13 @@
 #AngelFinSettingsPage .af-user-tag { font-size: 10.5px; font-weight: 600; color: var(--af-muted); border: 1px solid var(--af-border); border-radius: 999px; padding: 1px 8px; }
 #AngelFinSettingsPage .af-user-tag.customized { color: var(--af-accent-bright); border-color: rgba(0,164,220,.4); }
 #AngelFinSettingsPage .af-user-body { padding: 4px 14px 14px; border-top: 1px solid var(--af-border); }
-#AngelFinSettingsPage .af-user-mode { margin: 12px 0; max-width: 240px; }
+#AngelFinSettingsPage .af-user-filter { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
+#AngelFinSettingsPage .af-user-filter > label { display: flex; align-items: center; gap: 8px; font-weight: 700 !important; font-size: 13.5px !important; cursor: pointer; }
+#AngelFinSettingsPage .af-user-filter > label input[type="checkbox"] { width: 16px; height: 16px; }
+#AngelFinSettingsPage .af-user-filter .field-hint { font-size: 11.5px; }
 #AngelFinSettingsPage .af-user-cats { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; max-width: var(--af-col); }
+#AngelFinSettingsPage .af-user-cats.af-cats-off { opacity: .4; }
+#AngelFinSettingsPage .af-user-cats.af-cats-off .af-user-cat > label { cursor: default; }
 #AngelFinSettingsPage .af-user-cat { display: grid; grid-template-columns: 130px auto 1fr; align-items: center; gap: 10px; }
 #AngelFinSettingsPage .af-user-cat > label { margin: 0 !important; font-weight: 500 !important; cursor: pointer; }
 #AngelFinSettingsPage .af-user-cat .sev { max-width: 80px !important; }
