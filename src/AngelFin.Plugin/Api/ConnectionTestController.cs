@@ -161,7 +161,15 @@ public sealed class AngelFinConnectionTestController : ControllerBase
     public async Task<IActionResult> TestConnection([FromBody] ConnectionTestRequest request)
     {
         var result = await TestCore(request).ConfigureAwait(false);
-        return Ok(result);
+        // camelCase to match the settings-page JS and the other AngelFin controllers.
+        return Ok(new
+        {
+            target = result.Target,
+            ok = result.Ok,
+            statusCode = result.StatusCode,
+            latencyMs = result.LatencyMs,
+            detail = result.Detail
+        });
     }
 
     /// <summary>Core handler; shared by the action and tests. [NonAction] keeps
