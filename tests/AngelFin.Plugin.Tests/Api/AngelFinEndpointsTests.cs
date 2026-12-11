@@ -5,6 +5,8 @@ using System.Linq;
 using AngelFin.Plugin.Api;
 using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Preferences;
 using Microsoft.AspNetCore.Mvc;
@@ -205,6 +207,7 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("<h2>Filters</h2>", html);
         Assert.Contains("<h2>Bindings", html);
         Assert.Contains("<h2>Preferences</h2>", html);
+        Assert.Contains("<h2>Generation</h2>", html);
         Assert.Contains("<h2>Activity</h2>", html);
         Assert.Contains(ItemId.ToString("D"), html); // pending candidate rendered with accept/reject forms
         Assert.Contains("bindings/accept", html);
@@ -245,6 +248,40 @@ public class AngelFinEndpointsTests : IDisposable
         SurfaceCandidate();
         html = (new AngelFinDashboardController().Index() as ContentResult)?.Content ?? string.Empty;
         Assert.Contains($"<input type='hidden' name='itemId' value='{ItemId:D}'/>", html);
+    }
+
+    [Fact]
+    public void Dashboard_GenerationSection_RendersPersistedJobs()
+    {
+        // PLG-100: Generation section reads the persisted job queue (jobs.json).
+        var genDir = Path.Combine(Path.GetTempPath(), "af-gen-dash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(genDir);
+        try
+        {
+            // Generation must be enabled or the queue refuses to enqueue
+            // (PLG-106 gate). Clamp() ties generationEnabled to consent, so
+            // both flags must be set.
+            File.WriteAllText(Path.Combine(genDir, "generation-config.json"),
+                "{ \"generationEnabled\": true, \"externalInferenceConsent\": true }");
+            var queue = new GenerationJobQueue(genDir, new GenerationConfigStore(genDir, _ => { }));
+            queue.Enqueue(
+                new GenerationJobRequest("abc123", null, new[] { "language" }),
+                GenerationJobQueue.ComputeDedupeKey(
+                    new GenerationJobRequest("abc123", null, new[] { "language" }), "fp"));
+            AngelFinRuntime.GenerationDirectory = genDir;
+
+            var html = (new AngelFinDashboardController().Index() as ContentResult)?.Content ?? string.Empty;
+
+            Assert.Contains("<h2>Generation</h2>", html);
+            Assert.Contains("abc123", html); // item id rendered
+            Assert.Contains("queued", html);    // status pill
+            Assert.Contains("not started", html); // stage progress (runner fills rows on start)
+        }
+        finally
+        {
+            AngelFinRuntime.GenerationDirectory = null;
+            Directory.Delete(genDir, recursive: true);
+        }
     }
 
     [Fact]

@@ -18,4 +18,10 @@ public static class AngelFinRuntime
     public static IUserPreferencesStore? PreferencesStore { get; set; }
 
     public static FilterLoader? Filters { get; set; }
+
+    /// <summary>
+    /// PLG-100: generation data directory (jobs.json lives under it) for the
+    /// dashboard's Generation section; null = generation not configured.
+    /// </summary>
+    public static string? GenerationDirectory { get; set; }
 }

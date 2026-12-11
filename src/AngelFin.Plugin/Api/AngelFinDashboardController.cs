@@ -5,6 +5,8 @@ using System.Net;
 using System.Text;
 using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Preferences;
 using MediaBrowser.Controller.Library;
@@ -258,6 +260,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         AppendFiltersSection(html, documents);
         AppendBindingsSection(html);
         AppendPreferencesSection(html, serverUserIds);
+        AppendGenerationSection(html);
         AppendActivitySection(html);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
@@ -426,6 +429,73 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("<button class='btn btn-p' type='submit'>Save</button></form></fieldset>");
     }
 
+    /// <summary>
+    /// PLG-100: Generation section — persisted generation job queue with
+    /// per-stage progress. Read-only view over jobs.json (the queue file the
+    /// PLG-106 runner checkpoints); stage detail comes from the job's stage
+    /// list and the running job's latest outcome detail.
+    /// </summary>
+    private void AppendGenerationSection(StringBuilder html)
+    {
+        html.Append("<div class='card'><div class='card-hd'>")
+            .Append(GenerationIconSvg())
+            .Append("<h2>Generation</h2>");
+
+        var generationDir = AngelFinRuntime.GenerationDirectory;
+        if (string.IsNullOrWhiteSpace(generationDir) || !Directory.Exists(generationDir))
+        {
+            html.Append("</div><div class='card-bd'><p class='muted'>Generation not configured.</p></div></div>");
+            return;
+        }
+
+        var queue = new GenerationJobQueue(
+            generationDir,
+            new GenerationConfigStore(generationDir, _ => { }),
+            warn: _ => { });
+        var jobs = queue.Jobs;
+
+        html.Append("<span class='count'>").Append(jobs.Count).Append("</span></div><div class='card-bd'>");
+
+        if (jobs.Count == 0)
+        {
+            html.Append("<p class='muted'>No generation jobs yet. Jobs are queued automatically when filtering needs a filter this library cannot supply.</p></div></div>");
+            return;
+        }
+
+        html.Append("<table><tr><th>Job</th><th>Item</th><th>Status</th><th>Stages</th><th>Updated (UTC)</th></tr>");
+        foreach (var job in jobs.OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc))
+        {
+            var completed = job.Stages.Count(s => s.Status == GenerationStageStatus.Completed);
+            var current = job.Stages.FirstOrDefault(s => s.Status == GenerationStageStatus.Pending);
+            // Stage rows are created by the runner when the job starts; a
+            // queued job that has never run carries none yet.
+            var stageCell = job.Stages.Count == 0
+                ? "not started"
+                : current is not null
+                    ? $"{completed}/{job.Stages.Count} — {WebUtility.HtmlEncode(current.Detail ?? current.StageId)}"
+                    : $"{completed}/{job.Stages.Count}";
+
+            var (pillClass, pillLabel) = job.Status switch
+            {
+                GenerationJobStatus.Completed => ("ok", "completed"),
+                GenerationJobStatus.Running => ("ok", "running"),
+                GenerationJobStatus.Queued => ("warn", "queued"),
+                GenerationJobStatus.Cancelled => ("err", "cancelled"),
+                GenerationJobStatus.Failed => ("err", "failed"),
+                _ => ("warn", job.Status.ToString())
+            };
+
+            html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(job.JobId.Length > 12 ? job.JobId[..12] + "…" : job.JobId))
+                .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.ItemId))
+                .Append("</td><td><span class='status-pill ").Append(pillClass).Append("'><span class='dot'></span>")
+                .Append(pillLabel).Append("</span></td><td class='mono'>").Append(stageCell)
+                .Append("</td><td class='mono'>").Append((job.UpdatedUtc ?? job.CreatedUtc).ToString("yyyy-MM-dd HH:mm:ss"))
+                .Append("</td></tr>");
+        }
+
+        html.Append("</table></div></div>");
+    }
+
     private void AppendActivitySection(StringBuilder html)
     {
         var events = ActivityLog.Shared.Recent(50);
@@ -460,6 +530,9 @@ public sealed class AngelFinDashboardController : ControllerBase
     /// <summary>Inline SVG icon (scanning aid); avoids external icon-font deps.</summary>
     private static string FilterIconSvg() =>
         "<svg class='icon' viewBox='0 0 24 24'><polygon points='22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3'/></svg>";
+
+    private static string GenerationIconSvg() =>
+        "<svg class='icon' viewBox='0 0 24 24'><path d='M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83'/></svg>";
 
     private static string LinkIconSvg() =>
         "<svg class='icon' viewBox='0 0 24 24'><path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71'/><path d='M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'/></svg>";

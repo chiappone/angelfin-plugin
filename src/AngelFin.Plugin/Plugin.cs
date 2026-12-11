@@ -136,6 +136,10 @@ public class AngelFinPlugin :
             Api.AngelFinRuntime.PreferencesStore = preferencesStore;
             Api.AngelFinRuntime.Filters = _filterLoader;
 
+            // PLG-100: dashboard Generation section reads the persisted job queue.
+            Api.AngelFinRuntime.GenerationDirectory = Path.Combine(
+                applicationPaths.DataPath, "angelfin", "generation");
+
             var coordinator = new PlaybackEnforcementCoordinator(
                 source,
                 _filterLoader,
