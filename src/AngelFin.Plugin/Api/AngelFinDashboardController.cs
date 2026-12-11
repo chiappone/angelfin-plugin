@@ -208,9 +208,9 @@ public sealed class AngelFinDashboardController : ControllerBase
 
     private static FilterMode? ParseMode(string? raw) => raw?.Trim().ToLowerInvariant() switch
     {
-        "enforce" => FilterMode.Enforce,
-        "notify" => FilterMode.Notify,
-        "report-only" or "reportonly" => FilterMode.ReportOnly,
+        "enforce" or "on" => FilterMode.Enforce,
+        "notify" => FilterMode.Notify, // legacy value; behaved as report-only
+        "report-only" or "reportonly" or "off" => FilterMode.ReportOnly,
         _ => null // "inherit" / unknown → server default
     };
 
@@ -240,12 +240,13 @@ public sealed class AngelFinDashboardController : ControllerBase
         var documents = LoadDocuments();
         var pendingCount = PendingBindingRegistry.Shared.Snapshot().Count;
         var serverMode = AngelFinRuntime.PreferencesStore?.ServerDefault.Mode;
-        var modeLabel = (serverMode ?? FilterMode.Enforce).ToString().ToLowerInvariant();
+        var filteringOn = (serverMode ?? FilterMode.Enforce) == FilterMode.Enforce;
+        var modeLabel = filteringOn ? "filtering: on" : "filtering: off";
         html.Append("<div class='topbar'>")
-            .Append("<span class='topbar-logo'><span class='logo-mark'>A</span>AngelFin</span>")
+            .Append("<span class='topbar-logo'><span class='logo-mark'></span>AngelFin</span>")
             .Append("<span class='topbar-sep'></span>")
-            .Append("<span class='status-pill").Append(modeLabel == "enforce" ? " ok" : " warn")
-            .Append("'><span class='dot'></span>mode: ").Append(WebUtility.HtmlEncode(modeLabel)).Append("</span>")
+            .Append("<span class='status-pill").Append(filteringOn ? " ok" : " warn")
+            .Append("'><span class='dot'></span>").Append(WebUtility.HtmlEncode(modeLabel)).Append("</span>")
             .Append("<span class='status-pill").Append(documents.Count > 0 ? " ok" : " warn")
             .Append("'>filters: ").Append(documents.Count).Append("</span>")
             .Append("<span class='status-pill").Append(pendingCount > 0 ? " warn" : " ok")
@@ -399,13 +400,12 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("<form class='inline-wrap' method='post' action='/AngelFin/prefs/save'>")
             .Append("<input type='hidden' name='userId' value='").Append(WebUtility.HtmlEncode(userId)).Append("'/>")
             .Append(kind == "manual" ? "<span class='flabel'>userId:</span><input type='text' name='userIdManual'/> " : "")
-            .Append("<span class='flabel'>mode:</span><select name='mode'>");
+            .Append("<span class='flabel'>filtering:</span><select name='mode'>");
         foreach (var (value, text, selected) in new[]
                  {
-                     ("inherit", "inherit (server default)", prefs.Mode is null),
-                     ("enforce", "enforce", prefs.Mode == FilterMode.Enforce),
-                     ("report-only", "report-only", prefs.Mode == FilterMode.ReportOnly),
-                     ("notify", "notify", prefs.Mode == FilterMode.Notify)
+                     ("inherit", "server default", prefs.Mode is null),
+                     ("enforce", "On — filter playback", prefs.Mode == FilterMode.Enforce),
+                     ("report-only", "Off — log only, never execute", prefs.Mode is FilterMode.ReportOnly or FilterMode.Notify)
                  })
         {
             html.Append("<option value='").Append(value).Append('\'')
