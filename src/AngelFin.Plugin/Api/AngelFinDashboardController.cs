@@ -261,6 +261,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         AppendBindingsSection(html);
         AppendPreferencesSection(html, serverUserIds);
         AppendGenerationSection(html);
+        AppendCommunitySection(html);
         AppendActivitySection(html);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
@@ -462,7 +463,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             return;
         }
 
-        html.Append("<table><tr><th>Job</th><th>Item</th><th>Status</th><th>Stages</th><th>Updated (UTC)</th></tr>");
+        html.Append("<table><tr><th>Job</th><th>Item</th><th>Status</th><th>Stages</th><th>Community</th><th>Updated (UTC)</th></tr>");
         foreach (var job in jobs.OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc))
         {
             var completed = job.Stages.Count(s => s.Status == GenerationStageStatus.Completed);
@@ -485,15 +486,117 @@ public sealed class AngelFinDashboardController : ControllerBase
                 _ => ("warn", job.Status.ToString())
             };
 
+            // PLG-105: Community ingest outcome recorded by the runner.
+            var communityCell = job.CommunityIngestError is not null
+                ? $"<span class='status-pill err' title='{WebUtility.HtmlEncode(job.CommunityIngestError)}'><span class='dot'></span>ingest failed</span>"
+                : job.CommunityDraftId is not null
+                    ? $"<span class='status-pill ok'><span class='dot'></span>ingested</span> <span class='mono'>{WebUtility.HtmlEncode(job.CommunityDraftId.Length > 14 ? job.CommunityDraftId[..14] + "…" : job.CommunityDraftId)}</span>"
+                    : "<span class='muted'>local-only</span>";
+
             html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(job.JobId.Length > 12 ? job.JobId[..12] + "…" : job.JobId))
                 .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.ItemId))
                 .Append("</td><td><span class='status-pill ").Append(pillClass).Append("'><span class='dot'></span>")
                 .Append(pillLabel).Append("</span></td><td class='mono'>").Append(stageCell)
+                .Append("</td><td>").Append(communityCell)
                 .Append("</td><td class='mono'>").Append((job.UpdatedUtc ?? job.CreatedUtc).ToString("yyyy-MM-dd HH:mm:ss"))
                 .Append("</td></tr>");
         }
 
-        html.Append("</table></div></div>");
+        html.Append("</table>");
+        AppendCommunityNotes(html);
+        html.Append("</div></div>");
+    }
+
+    /// <summary>
+    /// PLG-105: Community registry card — deploy approved Community revisions
+    /// into the local filter path and publish local drafts back to Community
+    /// (explicit approval step; machine-generated submissions land
+    /// PENDING_REVIEW server-side). Local-only mode (no registry URL/token)
+    /// shows the disclosed default and no outbound action is possible.
+    /// </summary>
+    private void AppendCommunitySection(StringBuilder html)
+    {
+        html.Append("<div class='card'><div class='card-hd'>")
+            .Append(LinkIconSvg())
+            .Append("<h2>Community</h2></div><div class='card-bd'>");
+
+        var clientFactory = AngelFinRuntime.CommunityDraftClientFactory;
+        var configured = clientFactory?.Invoke() is not null;
+        if (!configured)
+        {
+            html.Append("<p class='muted'>Community registry not configured — local-only mode. The plugin makes no Community requests.</p>");
+            AppendCommunityNotes(html);
+            html.Append("</div></div>");
+            return;
+        }
+
+        // Deploy: fetch the approved latest revision of a Community filter and
+        // feed it into the same filter-load path as any delivered document.
+        html.Append("<h3>Deploy an approved Community filter</h3>")
+            .Append("<form class='inline' method='post' action='/AngelFin/community/fetch'>")
+            .Append("<span class='flabel'>filter id:</span><input type='text' name='filterId' placeholder='flt_…' required/> ")
+            .Append("<button class='btn btn-p' type='submit'>Fetch &amp; deploy</button></form>");
+
+        // Publish: completed local drafts with an explicit approval step.
+        var publishable = ListPublishableDrafts();
+        html.Append("<h3 style='margin-top:14px'>Publish a local draft</h3>");
+        if (publishable.Count == 0)
+        {
+            html.Append("<p class='muted'>No completed generation drafts available to publish.</p>");
+        }
+        else
+        {
+            html.Append("<table><tr><th>Job</th><th>Item</th><th>Draft</th><th>Publish as</th><th></th></tr>");
+            foreach (var job in publishable)
+            {
+                html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(job.JobId.Length > 12 ? job.JobId[..12] + "…" : job.JobId))
+                    .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.ItemId))
+                    .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.DraftPath ?? "-"))
+                    .Append("</td><td><form class='inline' method='post' action='/AngelFin/community/publish'>")
+                    .Append("<input type='hidden' name='jobId' value='").Append(WebUtility.HtmlEncode(job.JobId)).Append("'/>")
+                    .Append("<select name='mode'><option value='new'>new filter chain</option><option value='revision'>new revision of…</option></select> ")
+                    .Append("<input type='text' name='filterId' placeholder='filter id (revisions)'/> ")
+                    .Append("<button class='btn btn-p' type='submit'>Publish…</button></form></td><td></td></tr>");
+            }
+
+            html.Append("</table>")
+                .Append("<p class='muted'>Publishing asks for explicit approval before anything is sent. Machine-generated submissions land PENDING_REVIEW on the Community registry.</p>");
+        }
+
+        AppendCommunityNotes(html);
+        html.Append("</div></div>");
+    }
+
+    /// <summary>PLG-105 disclosure notes (local-only default, consent-gated ingest).</summary>
+    private static void AppendCommunityNotes(StringBuilder html)
+    {
+        html.Append("<p class='muted'>Local-only by default: nothing is sent to the Community registry unless a Community URL and its credentials are configured (Settings → Connection). ")
+            .Append("Finished generation drafts are ingested to Community only when external-inference consent is granted — external ingest is OFF by default, and ingest failure never fails a generation job.</p>");
+    }
+
+    private static List<GenerationJob> ListPublishableDrafts()
+    {
+        var generationDirectory = AngelFinRuntime.GenerationDirectory;
+        if (string.IsNullOrWhiteSpace(generationDirectory) || !Directory.Exists(generationDirectory))
+        {
+            return [];
+        }
+
+        try
+        {
+            var queue = new GenerationJobQueue(
+                generationDirectory,
+                new GenerationConfigStore(generationDirectory, _ => { }),
+                warn: _ => { });
+            return queue.Jobs
+                .Where(j => j.Status == GenerationJobStatus.Completed && !string.IsNullOrWhiteSpace(j.DraftPath))
+                .OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc)
+                .ToList();
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     private void AppendActivitySection(StringBuilder html)

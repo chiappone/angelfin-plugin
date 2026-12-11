@@ -71,7 +71,27 @@ public sealed record GenerationJob(
     IReadOnlyList<GenerationStageState> Stages,
 
     /// <summary>Draft produced by the pipeline — set only when the final stage completed; never set for cancelled jobs.</summary>
-    string? DraftPath);
+    string? DraftPath,
+
+    /// <summary>
+    /// Community ingest (PLG-105): registry draft id returned by
+    /// POST api/registry/v1/ingest — set only when the completed draft was
+    /// successfully ingested to the Community registry (URL + token configured,
+    /// generation consent on). Null = local-only mode or ingest not yet attempted.
+    /// </summary>
+    string? CommunityDraftId = null,
+
+    /// <summary>Community ingest: filter chain id created for the ingested draft.</summary>
+    string? CommunityFilterId = null,
+
+    /// <summary>
+    /// Community ingest: non-null when ingest was attempted but failed — the
+    /// generation job itself still completes (ingest never fails a job).
+    /// </summary>
+    string? CommunityIngestError = null,
+
+    /// <summary>Community ingest: when the draft was successfully ingested (UTC).</summary>
+    DateTimeOffset? CommunityIngestedUtc = null);
 
 /// <summary>One stage of the generation pipeline, as described by the pipeline itself.</summary>
 public sealed record GenerationStageDescriptor(string StageId, string DisplayName);

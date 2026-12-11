@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Playback;
+using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Scheduling;
 using Microsoft.Extensions.Logging;
 
@@ -45,6 +48,13 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     private readonly string _dataDirectory;
     private readonly ILogger _logger;
 
+    /// <summary>
+    /// PLG-105: resolves a Community draft client when the registry URL + token
+    /// are configured, null in local-only mode (no outbound call is ever made).
+    /// May be null entirely (e.g. tests) — same as local-only.
+    /// </summary>
+    private readonly Func<ICommunityDraftClient?>? _communityClientFactory;
+
     public GenerationRunnerTask(
         GenerationJobQueue queue,
         IGenerationPipeline pipeline,
@@ -52,7 +62,8 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         ITimeProvider time,
         PluginTaskProgressRegistry progressRegistry,
         string dataDirectory,
-        ILogger<GenerationRunnerTask> logger)
+        ILogger<GenerationRunnerTask> logger,
+        Func<ICommunityDraftClient?>? communityClientFactory = null)
     {
         _queue = queue ?? throw new ArgumentNullException(nameof(queue));
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
@@ -61,6 +72,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         _progressRegistry = progressRegistry ?? throw new ArgumentNullException(nameof(progressRegistry));
         _dataDirectory = dataDirectory ?? throw new ArgumentNullException(nameof(dataDirectory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _communityClientFactory = communityClientFactory;
     }
 
     public string Name => "Run AngelFin generation jobs";
@@ -241,7 +253,82 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                     "AngelFin generation job {Job} completed; draft at {Draft}.",
                     job.JobId,
                     outcome.DraftPath);
+
+                // PLG-105: Community ingest of the finished draft. Never fails
+                // the job — failures are logged and recorded on the job record;
+                // local-only mode (registry not configured / no consent) makes
+                // zero outbound calls and the draft stays on disk as-is.
+                await IngestDraftToCommunityAsync(current, config, outcome.DraftPath, cancellationToken)
+                    .ConfigureAwait(false);
             }
+        }
+    }
+
+    /// <summary>
+    /// PLG-105: when the Community registry is configured (URL + token) and
+    /// generation consent is on, ingests the finished draft and records the
+    /// returned draftId/filterId on the job record. Ingest failure never fails
+    /// the completed job — it is logged and recorded in
+    /// <see cref="GenerationJob.CommunityIngestError"/>.
+    /// </summary>
+    private async Task IngestDraftToCommunityAsync(
+        GenerationJob job, GenerationConfig config, string draftPath, CancellationToken cancellationToken)
+    {
+        var client = _communityClientFactory?.Invoke();
+        if (client is null)
+        {
+            // Local-only mode: draft stays on disk exactly as before — no HTTP.
+            return;
+        }
+
+        if (!config.ExternalInferenceConsent)
+        {
+            _logger.LogInformation(
+                "AngelFin generation job {Job}: draft NOT ingested to Community — external-inference consent is off.",
+                job.JobId);
+            return;
+        }
+
+        string documentJson;
+        try
+        {
+            documentJson = await File.ReadAllTextAsync(draftPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            var detail = $"draft file unreadable: {ex.Message}";
+            _queue.Update(job with { CommunityIngestError = detail });
+            _logger.LogWarning(
+                "AngelFin generation job {Job}: Community ingest skipped ({Detail}); job stays completed.",
+                job.JobId, detail);
+            return;
+        }
+
+        try
+        {
+            var result = await client.IngestDraftAsync(documentJson, cancellationToken).ConfigureAwait(false);
+            _queue.Update(job with
+            {
+                CommunityDraftId = result.DraftId,
+                CommunityFilterId = result.FilterId,
+                CommunityIngestError = null,
+                CommunityIngestedUtc = _time.UtcNow
+            });
+            _logger.LogInformation(
+                "AngelFin generation job {Job}: draft ingested to Community (draftId={DraftId}, filterId={FilterId}).",
+                job.JobId,
+                result.DraftId,
+                result.FilterId);
+        }
+        catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or InvalidOperationException or JsonException)
+        {
+            var detail = $"{ex.GetType().Name}: {ex.Message}";
+            _queue.Update(job with { CommunityIngestError = detail });
+            _logger.LogWarning(
+                ex,
+                "AngelFin generation job {Job}: Community ingest failed ({Detail}); job stays completed and the draft remains on disk.",
+                job.JobId,
+                detail);
         }
     }
 

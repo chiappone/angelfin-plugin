@@ -1,0 +1,380 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Runner;
+using AngelFin.Plugin.Registry;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AngelFin.Plugin.Api;
+
+/// <summary>Outcome of the dashboard "fetch approved draft" deploy action (PLG-105).</summary>
+public sealed record CommunityFetchOutcome(
+    bool Ok,
+    string Detail,
+    string? FilterId = null,
+    string? RevisionId = null,
+    int? Revision = null,
+    string? Status = null,
+    string? ETag = null,
+    string? WrittenPath = null);
+
+/// <summary>
+/// Outcome of the dashboard publish action. <see cref="NeedsConfirmation"/> is
+/// the explicit user-approval step: the first call (confirm != yes) returns the
+/// draft summary for the confirmation page and performs NO network call.
+/// </summary>
+public sealed record CommunityPublishOutcome(
+    bool Ok,
+    string Detail,
+    bool NeedsConfirmation = false,
+    string? FilterId = null,
+    string? RevisionId = null,
+    int? Revision = null,
+    string? Status = null,
+    string? ETag = null);
+
+/// <summary>
+/// PLG-105 dashboard Community actions:
+/// - POST /AngelFin/community/fetch — fetch the APPROVED latest revision of a
+///   Community filter and feed it into the existing filter-load path (the
+///   document is written to the filter data directory, where the FilterLoader
+///   hot-picks it up exactly like any other delivered filter).
+/// - POST /AngelFin/community/publish — publish a local completed generation
+///   draft to Community as a NEW filter chain (via:"plugin") or a new revision
+///   of an existing chain, behind an explicit user approval step. Machine-
+///   generated submissions land PENDING_REVIEW server-side; that status is
+///   surfaced in the result.
+/// All results avoid echoing credential material; the device token only ever
+/// rides the Authorization header.
+/// </summary>
+[Route("AngelFin/community")]
+public sealed class AngelFinCommunityController : ControllerBase
+{
+    [HttpPost("fetch")]
+    public async Task<IActionResult> Fetch([FromForm] string? filterId, [FromForm] string? etag)
+    {
+        var outcome = await FetchCore(filterId, etag).ConfigureAwait(false);
+        return CommunityResultPage("Deploy from Community", outcome.Ok, outcome.Detail, outcome);
+    }
+
+    [HttpPost("publish")]
+    public async Task<IActionResult> Publish(
+        [FromForm] string? jobId, [FromForm] string? mode, [FromForm] string? filterId, [FromForm] string? confirm)
+    {
+        var (outcome, job, draftSummary) = await PublishCore(jobId, mode, filterId, confirm).ConfigureAwait(false);
+        if (outcome.NeedsConfirmation)
+        {
+            return CommunityConfirmPage(job!, draftSummary!, jobId!, mode ?? "new", filterId ?? string.Empty);
+        }
+
+        return CommunityResultPage("Publish to Community", outcome.Ok, outcome.Detail, outcome);
+    }
+
+    /// <summary>Core deploy logic shared by the endpoint and tests. [NonAction] keeps the optional parameters out of ASP.NET binding inference.</summary>
+    [NonAction]
+    public async Task<CommunityFetchOutcome> FetchCore(string? filterId, string? cachedEtag = null, ICommunityDraftClient? client = null)
+    {
+        if (string.IsNullOrWhiteSpace(filterId))
+        {
+            return new CommunityFetchOutcome(false, "filterId is required.");
+        }
+
+        client ??= AngelFinRuntime.CommunityDraftClientFactory?.Invoke();
+        if (client is null)
+        {
+            return new CommunityFetchOutcome(false,
+                "Community registry is not configured (local-only mode) — set the Community URL and credentials in Settings → Connection first.");
+        }
+
+        CommunityFetchLatestResult latest;
+        try
+        {
+            latest = await client.FetchLatestAsync(filterId, cachedEtag).ConfigureAwait(false);
+        }
+        catch (RegistryClientException ex)
+        {
+            return new CommunityFetchOutcome(false, $"Community fetch failed: {ex.Message}", FilterId: filterId);
+        }
+        catch (HttpRequestException ex)
+        {
+            return new CommunityFetchOutcome(false, $"Community fetch failed: {ex.Message}", FilterId: filterId);
+        }
+
+        if (latest.NotModified)
+        {
+            return new CommunityFetchOutcome(true,
+                $"Filter {filterId} is unchanged (ETag {latest.ETag ?? "-"}); the deployed copy is already current.",
+                FilterId: filterId, ETag: latest.ETag);
+        }
+
+        if (latest.DocumentJson is null)
+        {
+            return new CommunityFetchOutcome(false,
+                $"Community returned revision {latest.RevisionId ?? "-"} without a document.",
+                FilterId: filterId, RevisionId: latest.RevisionId, Status: latest.Status, ETag: latest.ETag);
+        }
+
+        // Same validation path as locally delivered documents (spec §3.2):
+        // quarantined documents are never deployed.
+        var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
+        var doc = loader.TryParseJson(latest.DocumentJson, $"community:{filterId}");
+        if (doc is null)
+        {
+            return new CommunityFetchOutcome(false,
+                "Fetched document failed schema-v1 parsing — not deployed.",
+                FilterId: filterId, RevisionId: latest.RevisionId, Status: latest.Status, ETag: latest.ETag);
+        }
+
+        var errors = loader.Validate(doc);
+        if (errors.Count > 0)
+        {
+            return new CommunityFetchOutcome(false,
+                "Fetched document failed validation and was NOT deployed: " + string.Join("; ", errors),
+                FilterId: filterId, RevisionId: latest.RevisionId, Status: latest.Status, ETag: latest.ETag);
+        }
+
+        if (!string.IsNullOrWhiteSpace(latest.Status) &&
+            !string.Equals(latest.Status, "APPROVED", StringComparison.OrdinalIgnoreCase))
+        {
+            return new CommunityFetchOutcome(false,
+                $"Revision {latest.RevisionId ?? "-"} is {latest.Status}, not APPROVED — only approved revisions are deployed.",
+                FilterId: filterId, RevisionId: latest.RevisionId, Revision: latest.Revision,
+                Status: latest.Status, ETag: latest.ETag);
+        }
+
+        var targetDirectory = AngelFinRuntime.FilterDataDirectory;
+        if (string.IsNullOrWhiteSpace(targetDirectory))
+        {
+            return new CommunityFetchOutcome(false,
+                "Filter data directory unavailable — cannot deploy.",
+                FilterId: filterId, RevisionId: latest.RevisionId, Status: latest.Status, ETag: latest.ETag);
+        }
+
+        try
+        {
+            Directory.CreateDirectory(targetDirectory);
+            var path = Path.Combine(targetDirectory, SafeFileName(filterId!) + ".json");
+            await System.IO.File.WriteAllTextAsync(path, latest.DocumentJson).ConfigureAwait(false);
+            return new CommunityFetchOutcome(true,
+                $"Deployed revision {latest.RevisionId ?? "-"} of {filterId} to the filter directory; the loader picks it up within seconds.",
+                FilterId: filterId, RevisionId: latest.RevisionId, Revision: latest.Revision,
+                Status: latest.Status, ETag: latest.ETag, WrittenPath: path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new CommunityFetchOutcome(false,
+                $"Could not write the fetched document: {ex.Message}",
+                FilterId: filterId, RevisionId: latest.RevisionId, Status: latest.Status, ETag: latest.ETag);
+        }
+    }
+
+    /// <summary>
+    /// Core publish logic shared by the endpoint and tests. When
+    /// <paramref name="confirm"/> is not "yes", returns the draft summary with
+    /// <see cref="CommunityPublishOutcome.NeedsConfirmation"/> and performs no
+    /// network call — the explicit approval step.
+    /// </summary>
+    [NonAction]
+    public async Task<(CommunityPublishOutcome Outcome, GenerationJob? Job, string? DraftSummary)> PublishCore(
+        string? jobId, string? mode, string? filterId, string? confirm,
+        ICommunityDraftClient? client = null, GenerationJobQueue? queue = null)
+    {
+        if (string.IsNullOrWhiteSpace(jobId))
+        {
+            return (new CommunityPublishOutcome(false, "jobId is required."), null, null);
+        }
+
+        queue ??= NewDashboardQueue();
+        if (queue is null)
+        {
+            return (new CommunityPublishOutcome(false, "Generation is not configured — no drafts to publish."), null, null);
+        }
+
+        var job = queue.Jobs.FirstOrDefault(j => string.Equals(j.JobId, jobId, StringComparison.Ordinal));
+        if (job is null)
+        {
+            return (new CommunityPublishOutcome(false, $"Unknown generation job {jobId}."), null, null);
+        }
+
+        if (job.Status != GenerationJobStatus.Completed || string.IsNullOrWhiteSpace(job.DraftPath))
+        {
+            return (new CommunityPublishOutcome(false,
+                $"Job {jobId} has no completed draft to publish (status {job.Status})."), job, null);
+        }
+
+        string documentJson;
+        try
+        {
+            documentJson = await System.IO.File.ReadAllTextAsync(job.DraftPath).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (new CommunityPublishOutcome(false, $"Draft file unreadable: {ex.Message}"), job, null);
+        }
+
+        // Explicit user approval step: render the summary first; nothing is
+        // sent to Community until the admin confirms.
+        if (!string.Equals(confirm, "yes", StringComparison.OrdinalIgnoreCase))
+        {
+            return (new CommunityPublishOutcome(true, "Confirmation required.", NeedsConfirmation: true),
+                job, SummarizeDraft(documentJson));
+        }
+
+        client ??= AngelFinRuntime.CommunityDraftClientFactory?.Invoke();
+        if (client is null)
+        {
+            return (new CommunityPublishOutcome(false,
+                "Community registry is not configured (local-only mode) — set the Community URL and credentials in Settings → Connection first."), job, null);
+        }
+
+        try
+        {
+            var publishMode = string.Equals(mode, "revision", StringComparison.OrdinalIgnoreCase) ? "revision" : "new";
+            var result = publishMode == "revision"
+                ? await client.PublishRevisionAsync(filterId ?? string.Empty, documentJson).ConfigureAwait(false)
+                : await client.PublishFilterAsync(documentJson).ConfigureAwait(false);
+
+            var statusNote = string.Equals(result.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase)
+                ? " — held PENDING_REVIEW (machine-generated submissions require a Community review)"
+                : string.Empty;
+            return (new CommunityPublishOutcome(true,
+                    $"Published {publishMode} revision {result.RevisionId ?? "-"} (ETag {result.ETag ?? "-"}){statusNote}.",
+                    FilterId: result.FilterId, RevisionId: result.RevisionId, Revision: result.Revision,
+                    Status: result.Status, ETag: result.ETag),
+                job, null);
+        }
+        catch (ArgumentException ex)
+        {
+            return (new CommunityPublishOutcome(false, ex.Message), job, null);
+        }
+        catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or JsonException)
+        {
+            return (new CommunityPublishOutcome(false, $"Publish failed: {ex.Message}"), job, null);
+        }
+    }
+
+    private static GenerationJobQueue? NewDashboardQueue()
+    {
+        var generationDirectory = AngelFinRuntime.GenerationDirectory;
+        if (string.IsNullOrWhiteSpace(generationDirectory))
+        {
+            return null;
+        }
+
+        return new GenerationJobQueue(
+            generationDirectory,
+            new GenerationConfigStore(generationDirectory, _ => { }),
+            warn: _ => { });
+    }
+
+    /// <summary>One-line human summary of a draft document for the confirmation page.</summary>
+    private static string SummarizeDraft(string documentJson)
+    {
+        try
+        {
+            using var payload = JsonDocument.Parse(documentJson);
+            var root = payload.RootElement;
+            string title = "?";
+            long? year = null;
+            int entryCount = 0;
+            if (root.TryGetProperty("work", out var work) && work.TryGetProperty("title", out var t))
+            {
+                title = t.GetString() ?? "?";
+                if (work.TryGetProperty("year", out var y) && y.ValueKind == JsonValueKind.Number && y.TryGetInt64(out var yr))
+                {
+                    year = yr;
+                }
+            }
+
+            if (root.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
+            {
+                entryCount = entries.GetArrayLength();
+            }
+
+            return $"{title} ({year?.ToString() ?? "-"}) — {entryCount} entries";
+        }
+        catch (JsonException)
+        {
+            return "document summary unavailable";
+        }
+    }
+
+    /// <summary>Filesystem-safe deployment file name for a filter id.</summary>
+    private static string SafeFileName(string filterId)
+    {
+        var builder = new StringBuilder();
+        foreach (var c in filterId)
+        {
+            builder.Append(char.IsLetterOrDigit(c) || c == '-' || c == '_'
+                ? c
+                : ((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        return builder.Length == 0 ? "_empty" : builder.ToString();
+    }
+
+    private IActionResult CommunityResultPage(string title, bool ok, string detail, object outcome)
+    {
+        var (json, jsonError) = TrySerialize(outcome);
+        var html = new StringBuilder()
+            .Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>").Append(WebUtility.HtmlEncode(title)).Append("</title>")
+            .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
+            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'></head><body><div class='content'><div class='card'><div class='card-hd'><h2>")
+            .Append(WebUtility.HtmlEncode(title)).Append("</h2></div><div class='card-bd'>")
+            .Append("<p><span class='status-pill ").Append(ok ? "ok" : "err").Append("'><span class='dot'></span>")
+            .Append(ok ? "done" : "failed").Append("</span></p>")
+            .Append("<p>").Append(WebUtility.HtmlEncode(detail)).Append("</p>");
+        if (json is not null)
+        {
+            html.Append("<p class='muted mono' style='word-break:break-all'>").Append(WebUtility.HtmlEncode(json)).Append("</p>");
+        }
+        else if (jsonError is not null)
+        {
+            html.Append("<p class='muted'>result payload: ").Append(WebUtility.HtmlEncode(jsonError)).Append("</p>");
+        }
+
+        html.Append("<p><a class='settings-link' href='/AngelFin'>&larr; back to dashboard</a></p>")
+            .Append("</div></div></div></body></html>");
+        return Content(html.ToString(), "text/html; charset=utf-8");
+    }
+
+    private IActionResult CommunityConfirmPage(GenerationJob job, string draftSummary, string jobId, string mode, string filterId)
+    {
+        var html = new StringBuilder()
+            .Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Publish to Community</title>")
+            .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
+            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'></head><body><div class='content'><div class='card'><div class='card-hd'><h2>Publish draft to Community</h2></div><div class='card-bd'>")
+            .Append("<p>Draft from generation job <span class='mono'>").Append(WebUtility.HtmlEncode(jobId)).Append("</span>: <strong>")
+            .Append(WebUtility.HtmlEncode(draftSummary)).Append("</strong></p>")
+            .Append("<p class='muted'>Machine-generated submissions land <span class='status-pill warn'>PENDING_REVIEW</span> on the Community registry until a reviewer approves them. The document is published with this server's scoped registry credential.</p>")
+            .Append("<form class='inline' method='post' action='/AngelFin/community/publish'>")
+            .Append("<input type='hidden' name='jobId' value='").Append(WebUtility.HtmlEncode(jobId)).Append("'/>")
+            .Append("<input type='hidden' name='mode' value='").Append(WebUtility.HtmlEncode(mode)).Append("'/>")
+            .Append("<input type='hidden' name='filterId' value='").Append(WebUtility.HtmlEncode(filterId)).Append("'/>")
+            .Append("<input type='hidden' name='confirm' value='yes'/>")
+            .Append("<button class='btn btn-p' type='submit'>Approve &amp; publish</button></form> ")
+            .Append("<a class='settings-link' href='/AngelFin'>Cancel</a>")
+            .Append("</div></div></div></body></html>");
+        return Content(html.ToString(), "text/html; charset=utf-8");
+    }
+
+    private static (string? Json, string? Error) TrySerialize(object outcome)
+    {
+        try
+        {
+            return (JsonSerializer.Serialize(outcome), null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+}

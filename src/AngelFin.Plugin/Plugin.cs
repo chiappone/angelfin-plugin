@@ -49,6 +49,12 @@ public class AngelFinPlugin :
             FilterDataDirectory = Path.Combine(applicationPaths.DataPath, "angelfin", "filters")
         });
 
+        // PLG-105: dashboard deploy writes fetched Community documents here
+        // (the loader hot-picks them up) and Community actions resolve their
+        // client from live configuration (local-only mode returns null).
+        Api.AngelFinRuntime.FilterDataDirectory = Path.Combine(applicationPaths.DataPath, "angelfin", "filters");
+        Api.AngelFinRuntime.CommunityDraftClientFactory = CreateCommunityDraftClientFactory();
+
         logger.LogInformation(
             "AngelFin plugin initialized. studioBaseUrl={StudioBaseUrl} registryBaseUrl={RegistryBaseUrl} deviceToken={HasToken}",
             Configuration.StudioBaseUrl,
@@ -195,13 +201,38 @@ public class AngelFinPlugin :
         services.AddAngelFinGenerationPipeline(
             sp => sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
             sp => (Configuration.SeekHttpBaseUrl.TrimEnd('/'), Configuration.JellyfinApiKey));
-        services.AddAngelFinGenerationRunner(sp => Path.Combine(
-            sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
-            "angelfin",
-            "generation"));
+        services.AddAngelFinGenerationRunner(
+            sp => Path.Combine(
+                sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
+                "angelfin",
+                "generation"),
+            sp => CreateCommunityDraftClientFactory());
     }
 
     public override string Name => "AngelFin";
+
+    /// <summary>
+    /// PLG-105: Community draft client factory for the generation ingest hook
+    /// and the dashboard deploy/publish actions. Returns a client when the
+    /// registry URL + token are configured, null in local-only mode (zero
+    /// outbound calls). Evaluated per call so configuration changes take
+    /// effect without a restart; the token is attached but never logged.
+    /// </summary>
+    private Func<Registry.ICommunityDraftClient?> CreateCommunityDraftClientFactory() => () =>
+    {
+        var baseUrl = Configuration.RegistryBaseUrl?.Trim().TrimEnd('/');
+        var token = Configuration.DeviceToken?.Trim();
+        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token) ||
+            !Uri.TryCreate(baseUrl + "/", UriKind.Absolute, out var baseUri) ||
+            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return null;
+        }
+
+        var http = new System.Net.Http.HttpClient { BaseAddress = baseUri };
+        Registry.JellyfinCommunityRegistryClient.ApplyTokenHeader(http, new Security.DeviceToken { Token = token });
+        return new Registry.JellyfinCommunityDraftClient(http);
+    };
 
     /// <summary>PLG-061: configure the session-claim registry (watcher mutual exclusion).</summary>
     private SessionClaimRegistry ConfigureClaims(ILogger logger)

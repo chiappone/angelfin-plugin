@@ -44,7 +44,7 @@
       <div id="afSections">
         <section id="afSec-connection" data-section="connection" class="active">
           <h3>Connection</h3>
-          <p class="section-desc">Where the plugin finds Studio and Community registry</p>
+          <p class="section-desc">Where the plugin finds the Community registry and local authoring</p>
           <div class="field-row">
             <label for="StudioBaseUrl">AngelFin Studio base URL</label>
             <input type="text" id="StudioBaseUrl" placeholder="https://studio.example.com">
@@ -55,11 +55,13 @@
             <label for="RegistryBaseUrl">Community registry base URL</label>
             <input type="text" id="RegistryBaseUrl" placeholder="https://registry.example.com">
             <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="registry" data-test-input="RegistryBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-registry"></span></div>
+            <div class="field-hint">Used for match lookups, deploying approved Community filters, and publishing drafts. Leave empty for local-only mode — the plugin then makes zero Community requests.</div>
           </div>
           <div class="field-row">
             <label for="DeviceToken">Device token</label>
             <input type="password" id="DeviceToken" placeholder="••••••••">
             <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
+            <div class="af-callout"><span class="callout-lead">Disclosure:</span> ingesting generated drafts to the Community registry is <strong>off by default</strong> — it happens only when a Community URL and this token are configured AND generation external-inference consent is granted.</div>
           </div>
         </section>
         <section id="afSec-enforcement" data-section="enforcement">

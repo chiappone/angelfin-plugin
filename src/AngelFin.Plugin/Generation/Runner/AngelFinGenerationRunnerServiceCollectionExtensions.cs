@@ -1,6 +1,7 @@
 using System;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Playback;
+using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Scheduling;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -24,7 +25,8 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddAngelFinGenerationRunner(
         this IServiceCollection services,
-        Func<IServiceProvider, string> generationDirectory)
+        Func<IServiceProvider, string> generationDirectory,
+        Func<IServiceProvider, Func<ICommunityDraftClient?>?>? communityClientFactory = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(generationDirectory);
@@ -51,7 +53,8 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
             sp.GetRequiredService<ITimeProvider>(),
             sp.GetRequiredService<PluginTaskProgressRegistry>(),
             generationDirectory(sp),
-            sp.GetRequiredService<ILogger<GenerationRunnerTask>>()));
+            sp.GetRequiredService<ILogger<GenerationRunnerTask>>(),
+            communityClientFactory?.Invoke(sp)));
         services.AddAngelFinScheduledTask<GenerationRunnerTask>();
 
         return services;
