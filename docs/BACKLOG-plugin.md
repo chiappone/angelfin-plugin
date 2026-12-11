@@ -1,6 +1,6 @@
 # AngelFin Plugin — Development Backlog
 
-> **Source of truth:** `docs/ARCHITECTURE-v2.md` (v0.2.1). Ticket IDs are stable — use them in commits/issues. Order within an epic is build order; epics map to spec Phase 1 → Phase 2.
+> **Source of truth:** `docs/ARCHITECTURE-v2.md` (v0.2.4). Ticket IDs are stable — use them in commits/issues. Order within an epic is build order; epics map to spec Phase 1 → Phase 2. Issues synced 2026-12-11 (issues #40–#48 created from the v0.2.3/v0.2.4 architecture diff; duplicates #30 and #28 cleaned up).
 > **Priority:** P0 = gate blocker, P1 = core, P2 = polish, P3 = later/deferred.
 
 ---
@@ -57,9 +57,9 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
   - Acceptance: report-only mode logs intents with zero Mute/Seek commands sent (log-verified); mode switchable per user; notify probed via session capabilities and documented. (§4, §5.3)
 - [x] **PLG-032** Category toggles + severity floor + action overrides enforcement in the compile engine (with PLG-015 tests).
   - Acceptance: disabled categories/substances-off verified end-to-end live (already the Phase 1 default); overrides remap mute↔skip↔none; tests extend PLG-015 suite. (§4)
-- [ ] **PLG-033** Coverage/limitation surfacing: (DISPLAY HALF DONE in PLG-025 dashboard — per-category coverage rendered from doc coverage fields; remaining: any non-display surfacing) when a category is `notAnalyzed`/`partial` in the selected revision, show it in plugin status — never claim filtering succeeded (§4, §7).
+- [x] **PLG-033** Coverage/limitation surfacing: per-category coverage rendered from doc coverage fields in the PLG-025 dashboard; non-display surfacing via `CoverageStatusService` (enabled category with `notAnalyzed`/`partial` coverage never claims enforcement) (§4, §7). *Implemented — `Enforcement/CoverageStatusService.cs`, tests in `CoverageAndCapsTests.cs`; issue #21 closed.*
   - Acceptance: status endpoint/UI reflects coverage doc fields; unanalyzed category never silently treated as enforced. (§4, §7)
-- [ ] **PLG-034** Padding/clamping: clamp all padding to runtime; apply sanity caps after clustering + overrides; cumulative skip cap 30% hard / 15% warning; cumulative mute cap 30% (configurable).
+- [x] **PLG-034** Padding/clamping: `SanityCapService` clamps padding to runtime and applies caps after clustering + overrides; cumulative skip cap 30% hard / 15% warning; cumulative mute cap 30% (configurable). *Implemented — `Enforcement/SanityCapService.cs` (SkipWarningFraction 0.15, SkipHardCapFraction 0.30, MuteCapFraction 0.30), tests in `CoverageAndCapsTests.cs`; issue #22 closed.*
   - Acceptance: caps enforced AFTER clustering (cluster output re-checked); padding clamped to edition runtime; WH fixture still compiles 15/26 with warnings logged. (§4, §7)
 
 ## Epic PLG-4 — Cache, Resilience & Lifecycle (P1)
@@ -72,17 +72,17 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
   - Acceptance: disable/unload mid-mute issues Unmute (already unit-tested in coordinator teardown); stop/seek cancel pending intents; live check with two rapid start/stop cycles. (§5.3)
 - [ ] **PLG-043** Library discovery: scheduled-task scan of selected libraries; maintain item inventory for batch matching (no auto-upload — §7).
   - Acceptance: scheduled task enumerates selected libraries into a local inventory; nothing leaves the server. (§7)
+  - Status: `Discovery/LibraryInventoryService` implemented (snapshot persist, incremental refresh); **scheduled-task registration is the missing piece** — tracked by **PLG-044 (#40)**.
 
-## Epic PLG-5 — Studio & Registry Clients (P2 — Phase 2/3)
+## Epic PLG-5 — Registry Clients (P2 — Phase 2/4; Studio retired by spec v0.2.4)
 
-- [ ] **PLG-050** *(Phase 2 stretch)* Registry client abstraction + `GET /matches` bounded-batch lookup; **disclosure + opt-out**: registry queries reveal requested work ids — implement private/local-only mode (§5.2).
-  - Acceptance: private/local-only mode makes zero outbound registry calls; batch lookup bounded (≤ N ids per request); opt-out documented in setup guide. (§5.2)
-- [ ] **PLG-051** *(Phase 2 stretch)* Scoped device token auth (read + publish scopes, revocable); token storage in plugin config.
-  - Acceptance: read-scope token cannot publish; revoked token fails closed to cached filters (PLG-040); token never logged. (§5.2, §6)
-- [ ] **PLG-052** Studio client: submit generation jobs, poll status, fetch/approve drafts (`/api/studio/v1` §6.3); item marked "uncovered" when no Studio configured.
-- [ ] **PLG-053** Publication flow: local draft → explicit user approval → POST revision to registry; store returned revision identity locally (§6.1).
-- [ ] **PLG-054** ETag/conditional fetch of revisions; revocation freshness handling (revoked = deselect when known; surface stale status).
-- [ ] **PLG-055** Reports from the plugin: "this skip was wrong / missed content" one-click report tied to revision id (§7, §8).
+- [ ] **PLG-044** C# scheduled-task host infrastructure: shared `IScheduledTask` wrapper + registration in `Plugin.cs` (idle-priority, serialized across plugin tasks, cancellation, progress). Prerequisite for PLG-043's scan trigger and PLG-106's runner. **(#40)** (§6.1, §10 Phase 3)
+- [x] **PLG-050** Registry client abstraction + `GET /matches` bounded-batch lookup; private/local-only mode makes zero outbound registry calls; batch lookup bounded (≤ N ids per request); opt-out documented. *Implemented; issue #27 closed.* (§5.2)
+- [x] **PLG-051** Scoped device token auth (read + publish scopes, revocable); token storage in plugin config; read-scope cannot publish; revoked token fails closed to cached filters (PLG-040); token never logged. *Implemented; issue #28 closed.* (§5.2, §6)
+- [~] **~~PLG-052~~ Studio client: RETIRED by spec v0.2.4** — Studio deleted, `/api/studio/v1` removed. Surviving residue (generation job queue/status surfacing in the dashboard) folded into **PLG-106 (#42)**.
+- [ ] **PLG-053** Publication flow: local draft → explicit user approval → `POST /filters` / `POST /filters/{filterId}/revisions` on Community; store returned revision identity locally; publish-scope token fails closed; machine-generated drafts land `pending_review` (§8.1). **(#48)** (§6.1 step 6, §7, §8)
+- [ ] **PLG-054** ETag/conditional fetch of revisions (`If-None-Match`/304); revocation freshness handling (revoked = deselect when known; surface stale status). **(#46)** (§8, §7)
+- [ ] **PLG-055** Reports from the plugin: "this skip was wrong / missed content" one-click report from the dashboard Activity section, tied to revision id → Community `POST /filters/{filterId}/report`; zero outbound calls in private/local-only mode. **(#47)** (§7, §8)
 
 ## Epic PLG-6 — Watcher Migration & Cutover (P2)
 
@@ -90,7 +90,7 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
   - Acceptance: live Angelfin DB WH filter exports to a schema-v1 doc loading in the plugin (FilterLoader valid, 0 quarantined); resolveAction mapping preserved (language→mute defaults).
 - [ ] **PLG-061** *(Phase 2 stretch)* Watcher/plugin mutual exclusion: plugin enabled for a session → app watcher stands down (feature flag or detection); never double-execute.
   - Acceptance: with both running, exactly one executor issues Mute/Seek per interval (log cross-check between app watcher and plugin); flag to force either side for rollback testing. (§9)
-  - Status: code complete both sides (plugin claims endpoint `GET /AngelFin/claims` + `SessionClaimRegistry`; app watcher stand-down in AngelFinApp 38c0c87), contract tests added (`AngelFinClaimsEndpointTests`, `CoordinatorEditionMatchTests`, `SessionClaimRegistryTests`). Remaining: live single-execution log cross-check + rollback probe — steps in docs/MUTUAL-EXCLUSION.md "Live verification".
+  - Status: code complete both sides (plugin claims endpoint `GET /AngelFin/claims` + `SessionClaimRegistry`; app watcher stand-down in AngelFinApp 38c0c87), contract tests added (`AngelFinClaimsEndpointTests`, `CoordinatorEditionMatchTests`, `SessionClaimRegistryTests`). Remaining: live single-execution log cross-check + rollback probe — steps in docs/MUTUAL-EXCLUSION.md "Live verification". *(duplicate issue #30 closed 2026-12-11; #33 is canonical)*
 - [ ] **PLG-062** *(Phase 2 stretch)* Cutover doc: runbook for switching Angelfin's live setup from watcher to plugin; rollback path (watcher re-enable).
   - Acceptance: runbook covers disable-watcher → verify plugin enforcing → rollback; rollback tested once on the live server. (§9)
 
@@ -98,7 +98,11 @@ PASSED (docs/GATE-REVIEW-PHASE1.md, PLG-017): carry its conditions into Phase
 
 Spec v0.2.4: Studio retired — two products (Plugin: execution + generation; Community: distribution + single UI). GitHub issues #34-#39 (retitled/refocused by v0.2.4).
 
-- [ ] **PLG-100** In-plugin generation engine: port TS pipeline to C# as scheduled tasks (§6, §6.3 porting rules) (#34, Phase 3).
+- [ ] **PLG-100** In-plugin generation engine: port TS pipeline to C# as scheduled tasks (§6, §6.3 porting rules) (#34, Phase 3). Decomposition in **#41** (PLG-100a): LLM lenient parser, Trickplay sprite reader, wordlist CPU path, classification contract, scene merging, draft-time validation gates, cross-language fixture harness — harness must exist **while AngelFinApp is still runnable**.
+- [ ] **PLG-106** Generation runner: Jellyfin scheduled-task wrapper — serialized (concurrency 1), idle-priority, resumable from persisted stage state across restarts, cancellable, idempotent per media source + categories + config, stage progress in PLG-025 dashboard. Depends on PLG-044 (#40). **(#42)** (§6.1, §10 Phase 3)
+- [ ] **PLG-107** Subtitle acquisition service: embedded-SRT extraction with short timeout → subtitlecat fallback; English-likelihood gate on claimed-language labels; percent-encoded detail paths; subtitle-only path marks visual coverage not established. **(#43)** (§6.3, §10 Phase 3)
+- [ ] **PLG-108** Generation configuration: LLM endpoint URL + model selector w/ auto-detect probe, per-pipeline toggles (vision confirm/sweep), category scope, subtitle-fallback toggle, concurrency fixed at 1, external-inference consent disclosure gating generation. **(#44)** (§6.4, §10 Phase 3)
+- [ ] **PLG-109** Generation gate test matrix: consumer playback OK during active generation job; wordlist-only path works with no LLM endpoint; restart-resume verified; cancel leaves no partial import; measured thresholds + go/no-go doc. Analog of PLG-012/014 gate evidence. Depends on #41/#42/#43/#44. **(#45)** (§10 Phase 3)
 - [ ] **PLG-101** Community platform bootstrap — registry API v1, PostgreSQL, accounts, scoped tokens (#35, Phase 4).
 - [ ] **PLG-102** Community timeline editor — donated Next.js timeline; single editor for reviews/drafts/forks with edition-identity guards (#36, Phase 4).
 - [ ] **PLG-103** Community review queue — pending_review state, approve/correct/reject (#37, Phase 4).
