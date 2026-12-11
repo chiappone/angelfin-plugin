@@ -61,6 +61,10 @@ public sealed class FilterCache
         [JsonPropertyName("cachedAtUtc")]
         public DateTimeOffset CachedAtUtc { get; init; }
 
+        /// <summary>ETag served with the revision when it was cached (PLG-054). Used for If-None-Match conditional re-fetches.</summary>
+        [JsonPropertyName("etag")]
+        public string? ETag { get; init; }
+
         [JsonPropertyName("document")]
         public FilterDocument? Document { get; init; }
 
@@ -108,8 +112,10 @@ public sealed class FilterCache
         }
     }
 
-    /// <summary>Store a document. Atomic: write to a temp file, then move.</summary>
-    public void Put(FilterDocument document, string filterId, string revisionId, DateTimeOffset? cachedAtUtc = null)
+    /// <summary>Store a document. Atomic: write to a temp file, then move. The etag, when known, enables conditional re-fetch (PLG-054).</summary>
+    public void Put(
+        FilterDocument document, string filterId, string revisionId,
+        string? etag = null, DateTimeOffset? cachedAtUtc = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         if (string.IsNullOrWhiteSpace(filterId) || string.IsNullOrWhiteSpace(revisionId))
@@ -126,6 +132,7 @@ public sealed class FilterCache
             FilterId = filterId,
             RevisionId = revisionId,
             CachedAtUtc = cachedAtUtc ?? DateTimeOffset.UtcNow,
+            ETag = string.IsNullOrWhiteSpace(etag) ? null : etag,
             Document = document
         };
 

@@ -42,7 +42,7 @@ public class FilterCacheTests : IDisposable
         var doc = Document();
         var at = DateTimeOffset.Parse("2026-11-25T10:00:00Z");
 
-        cache.Put(doc, "f1", "rev-1", at);
+        cache.Put(doc, "f1", "rev-1", cachedAtUtc: at);
         var entry = cache.Get("f1", "rev-1", at.AddMinutes(5));
 
         Assert.NotNull(entry);
@@ -64,7 +64,7 @@ public class FilterCacheTests : IDisposable
     {
         var cache = CreateCache(TimeSpan.FromHours(1));
         var at = DateTimeOffset.Parse("2026-11-25T10:00:00Z");
-        cache.Put(Document(), "f1", "rev-1", at);
+        cache.Put(Document(), "f1", "rev-1", cachedAtUtc: at);
 
         var stale = cache.Get("f1", "rev-1", at.AddHours(2));
         Assert.NotNull(stale);
@@ -78,7 +78,7 @@ public class FilterCacheTests : IDisposable
     {
         var cache = CreateCache(TimeSpan.FromHours(1));
         var at = DateTimeOffset.Parse("2026-11-25T10:00:00Z");
-        cache.Put(Document(), "f1", "rev-1", at);
+        cache.Put(Document(), "f1", "rev-1", cachedAtUtc: at);
 
         Assert.False(cache.Get("f1", "rev-1", at.AddHours(1))!.IsStale);
     }
@@ -136,8 +136,8 @@ public class FilterCacheTests : IDisposable
     {
         var cache = CreateCache(TimeSpan.FromHours(1));
         var now = DateTimeOffset.Parse("2026-11-25T12:00:00Z");
-        cache.Put(Document(filterId: "a"), "a", "rev-1", now.AddHours(-3));
-        cache.Put(Document(filterId: "b"), "b", "rev-1", now.AddMinutes(-5));
+        cache.Put(Document(filterId: "a"), "a", "rev-1", cachedAtUtc: now.AddHours(-3));
+        cache.Put(Document(filterId: "b"), "b", "rev-1", cachedAtUtc: now.AddMinutes(-5));
 
         var listing = cache.All(now);
 

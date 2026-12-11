@@ -18,8 +18,35 @@ public sealed record RegistrySearchQuery(string? TmdbId = null, string? ImdbId =
 /// <summary>Raw search hit from GET /filters.</summary>
 public sealed record RegistrySearchHit(string? FilterId, string? RevisionId, string? Title);
 
-/// <summary>Raw revision pointer/document fetch result (spec §8 GET /filters/{id}/revisions/{rev}).</summary>
-public sealed record RegistryFetchResult(string? FilterId, string? RevisionId, string? DocumentJson);
+/// <summary>
+/// Raw revision pointer/document fetch result (spec §8 GET /filters/{id}/revisions/{rev}).
+/// <see cref="NotModified"/> is true when the server answered 304 for the caller-supplied
+/// conditional request — <see cref="DocumentJson"/> is then null (no body was downloaded)
+/// and <see cref="ETag"/> carries the etag the conditional request was validated against.
+/// <see cref="Status"/> is the revision status from the response envelope, when present
+/// (e.g. <c>REVOKED</c> — see <see cref="RegistryRevisionStatus"/>).
+/// </summary>
+public sealed record RegistryFetchResult(
+    string? FilterId,
+    string? RevisionId,
+    string? DocumentJson,
+    string? ETag = null,
+    string? Status = null,
+    bool NotModified = false);
+
+/// <summary>
+/// Revision status constants (PLG-054). A <c>REVOKED</c> revision is never selected for
+/// playback — callers must deselect it and fall back per the PLG-040 behavior.
+/// </summary>
+public static class RegistryRevisionStatus
+{
+    /// <summary>The revision was withdrawn by the registry — never bind it for playback.</summary>
+    public const string Revoked = "REVOKED";
+
+    /// <summary>True when <paramref name="status"/> identifies a revoked revision (case-insensitive).</summary>
+    public static bool IsRevoked(string? status) =>
+        string.Equals(status, Revoked, StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>
 /// Transport abstraction for the community registry (PLG-050, spec §8). Interface-first so
@@ -33,8 +60,14 @@ public interface IRegistryClient
     /// <summary>Search filter metadata (GET /filters).</summary>
     Task<IReadOnlyList<RegistrySearchHit>> SearchAsync(RegistrySearchQuery query, CancellationToken cancellationToken = default);
 
-    /// <summary>Fetch an immutable revision document (GET /filters/{id}/revisions/{rev}, ETag-aware caller-side).</summary>
-    Task<RegistryFetchResult> FetchRevisionAsync(string filterId, string revisionId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Fetch an immutable revision document (GET /filters/{id}/revisions/{rev}).
+    /// ETag-aware (PLG-054): pass <paramref name="cachedEtag"/> (e.g. the etag stored by
+    /// <see cref="FilterCache"/>) to send <c>If-None-Match</c>; a 304 maps to a
+    /// <see cref="RegistryFetchResult.NotModified"/> result with no body download.
+    /// </summary>
+    Task<RegistryFetchResult> FetchRevisionAsync(
+        string filterId, string revisionId, string? cachedEtag = null, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -107,14 +140,90 @@ public sealed class JellyfinCommunityRegistryClient : IRegistryClient
     }
 
     public async Task<RegistryFetchResult> FetchRevisionAsync(
-        string filterId, string revisionId, CancellationToken cancellationToken = default)
+        string filterId, string revisionId, string? cachedEtag = null, CancellationToken cancellationToken = default)
     {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"api/registry/v1/filters/{Uri.EscapeDataString(filterId)}/revisions/{Uri.EscapeDataString(revisionId)}");
+        AddIfNoneMatch(request, cachedEtag);
+
+        // ResponseHeadersRead: a 304 response is returned as soon as the headers arrive —
+        // the (empty) body is never buffered or downloaded.
         var response = await _http
-            .GetAsync($"api/registry/v1/filters/{Uri.EscapeDataString(filterId)}/revisions/{Uri.EscapeDataString(revisionId)}", cancellationToken)
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotModified)
+        {
+            // 304: unchanged since the cached etag — do not touch the body.
+            var etag = response.Headers.ETag?.Tag ?? cachedEtag;
+            response.Dispose();
+            return new RegistryFetchResult(filterId, revisionId, DocumentJson: null, ETag: etag, NotModified: true);
+        }
+
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
         var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return new RegistryFetchResult(filterId, revisionId, json);
+        var (status, envelopeEtag) = ParseEnvelopeMetadata(json);
+        return new RegistryFetchResult(
+            filterId,
+            revisionId,
+            json,
+            ETag: response.Headers.ETag?.Tag ?? envelopeEtag,
+            Status: status);
+    }
+
+    /// <summary>
+    /// Adds If-None-Match for ETag-aware conditional GETs (PLG-054). Weak tags arrive as
+    /// W/"tag" strings — parsed, never hand-built; a non-parseable value drops the
+    /// conditional header instead of failing the request (same posture as
+    /// <see cref="JellyfinCommunityDraftClient"/>).
+    /// </summary>
+    private static void AddIfNoneMatch(HttpRequestMessage request, string? etag)
+    {
+        if (string.IsNullOrWhiteSpace(etag))
+        {
+            return;
+        }
+
+        try
+        {
+            request.Headers.IfNoneMatch.Add(EntityTagHeaderValue.Parse(etag));
+        }
+        catch (FormatException)
+        {
+            // Non-standard etag — skip the conditional header.
+        }
+    }
+
+    /// <summary>
+    /// Leniently reads <c>status</c> and <c>etag</c> off the revision envelope
+    /// <c>{ status, revisionId, revision, etag, document }</c> — a bare document
+    /// body simply yields nulls.
+    /// </summary>
+    private static (string? Status, string? ETag) ParseEnvelopeMetadata(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return (null, null);
+            }
+
+            string? status = root.TryGetProperty("status", out var statusElement) &&
+                             statusElement.ValueKind == JsonValueKind.String
+                ? statusElement.GetString()
+                : null;
+            string? etag = root.TryGetProperty("etag", out var etagElement) &&
+                           etagElement.ValueKind == JsonValueKind.String
+                ? etagElement.GetString()
+                : null;
+            return (status, etag);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
     }
 
     private async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
