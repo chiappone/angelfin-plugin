@@ -183,14 +183,68 @@ public sealed class TrickplaySheetReader
     private static IEnumerable<string> CandidateItemDirectories(string dataPath, string itemId)
     {
         var root = Path.Combine(dataPath, "trickplay");
-        yield return Path.Combine(root, itemId);
-        if (itemId.Length >= 2)
+        // Also tolerate a dataPath that already points at the trickplay root.
+        var roots = new[] { root, dataPath };
+        foreach (var id in ItemIdForms(itemId))
         {
-            yield return Path.Combine(root, itemId.Substring(0, 2), itemId);
+            foreach (var r in roots)
+            {
+                yield return Path.Combine(r, id);
+                if (id.Length >= 2)
+                {
+                    yield return Path.Combine(r, id.Substring(0, 2), id);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Jellyfin writes trickplay directories using the item's DASHED lowercase
+    /// GUID (<c>8af07202-9ec9-ad15-…</c>), while a job's item id (and the
+    /// <c>TrickplayInfos.ItemId</c> column) may arrive undashed or with a
+    /// different casing — found live 2026-12-11: undashed job id vs dashed
+    /// on-disk directory made <see cref="Locate"/> return null and
+    /// vision-confirm skip ("No trickplay sheets"). Yield every equivalent
+    /// form, raw first.
+    /// </summary>
+    internal static IEnumerable<string> ItemIdForms(string itemId)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal) { itemId };
+        yield return itemId;
+
+        var undashed = itemId.Replace("-", string.Empty, StringComparison.Ordinal);
+        if (undashed.Length != 32 || !undashed.All(Uri.IsHexDigit))
+        {
+            yield break;
         }
 
-        // Also tolerate a dataPath that already points at the trickplay root.
-        yield return Path.Combine(dataPath, itemId);
+        if (seen.Add(undashed))
+        {
+            yield return undashed;
+        }
+
+        var dashed = string.Create(36, undashed, (span, src) =>
+        {
+            src.AsSpan(0, 8).CopyTo(span);
+            src.AsSpan(8, 4).CopyTo(span.Slice(9));
+            src.AsSpan(12, 4).CopyTo(span.Slice(14));
+            src.AsSpan(16, 4).CopyTo(span.Slice(19));
+            src.AsSpan(20, 12).CopyTo(span.Slice(24));
+            span[8] = '-';
+            span[13] = '-';
+            span[18] = '-';
+            span[23] = '-';
+        });
+
+        // Case matters on disk (dirs are lowercase dashed) and in the DB
+        // (uppercase dashed) — yield every casing variant.
+        foreach (var form in new[] { undashed, dashed, dashed.ToLowerInvariant(), undashed.ToLowerInvariant() })
+        {
+            if (seen.Add(form))
+            {
+                yield return form;
+            }
+        }
     }
 
     private static List<(string Dir, int WidthPx, (int Cols, int Rows)? GridFromName)>
@@ -346,10 +400,14 @@ public sealed class TrickplaySheetReader
     private static TrickplayInfoRow? SelectDbRow(
         IReadOnlyList<TrickplayInfoRow> rows, string itemId, int variantWidthPx)
     {
+        // TrickplayInfos.ItemId is a dashed uppercase GUID while job item ids
+        // may be undashed — compare on the dash-stripped form (live finding).
+        static string Norm(string id) => id.Replace("-", string.Empty, StringComparison.Ordinal);
+        var wanted = Norm(itemId);
         TrickplayInfoRow? best = null;
         foreach (var row in rows)
         {
-            if (!string.Equals(row.ItemId, itemId, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(Norm(row.ItemId), wanted, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
