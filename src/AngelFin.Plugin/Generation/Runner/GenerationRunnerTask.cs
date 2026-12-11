@@ -27,6 +27,10 @@ namespace AngelFin.Plugin.Generation.Runner;
 /// Jellyfin restart resumes from the persisted stage state.</description></item>
 /// <item><description>Cancellable: cancellation propagates to the pipeline, stage state stays
 /// persisted and no draft is ever imported for a cancelled job.</description></item>
+/// <item><description>Self-healing: a job persisted as <see cref="GenerationJobStatus.Running"/>
+/// with no active runner (an unclean shutdown or a cancellation observed
+/// BETWEEN stages leaves it stranded that way in the job store) is re-queued
+/// at the start of every tick and resumes from its checkpointed stage state.</description></item>
 /// <item><description>Idempotent per media source + requested categories + pipeline configuration
 /// (dedupe lives in <see cref="GenerationJobQueue"/>).</description></item>
 /// <item><description>Stage progress (percent + stage detail) is surfaced through the
@@ -92,6 +96,22 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(progress);
+
+        // PLG-106 follow-up: this task is serialized (concurrency 1), so any
+        // job persisted as Running at tick start has no active runner — an
+        // unclean shutdown between stages (or a cancellation observed between
+        // stages) strands it as Running, and DequeueNext alone would never
+        // pick it up. Re-queue so the loop below resumes it from its
+        // checkpointed stage state (first incomplete stage). Stage state and
+        // dedupe are untouched: an actively executing job is still matched by
+        // GenerationJobQueue.Enqueue.
+        var recovered = _queue.RequeueRunningJobs();
+        if (recovered > 0)
+        {
+            _logger.LogInformation(
+                "AngelFin generation runner recovered {Count} stranded Running job(s); resuming from persisted stage state.",
+                recovered);
+        }
 
         var jobsRun = 0;
         while (_queue.DequeueNext() is { } job)

@@ -143,6 +143,41 @@ public sealed class GenerationJobQueue
         }
     }
 
+    /// <summary>
+    /// Re-queues every job currently persisted as <see cref="GenerationJobStatus.Running"/>
+    /// (PLG-106 follow-up). The runner task is serialized (concurrency 1) and
+    /// this is only called at the start of a runner tick, so a Running job at
+    /// that moment has NO active runner — it was stranded by an unclean
+    /// shutdown (process kill between stages) or a cancellation observed
+    /// between stages, and would otherwise never be dequeued again. Stage
+    /// state is preserved, so the next dequeue resumes from the first
+    /// incomplete stage. Returns the number of jobs re-queued.
+    /// </summary>
+    public int RequeueRunningJobs()
+    {
+        lock (_sync)
+        {
+            var requeued = 0;
+            for (var i = 0; i < _jobs.Count; i++)
+            {
+                if (_jobs[i].Status != GenerationJobStatus.Running)
+                {
+                    continue;
+                }
+
+                _jobs[i] = _jobs[i] with { Status = GenerationJobStatus.Queued, UpdatedUtc = _time.UtcNow };
+                requeued++;
+            }
+
+            if (requeued > 0)
+            {
+                Save();
+            }
+
+            return requeued;
+        }
+    }
+
     /// <summary>Persists an updated job (status and/or stage state).</summary>
     public void Update(GenerationJob job)
     {

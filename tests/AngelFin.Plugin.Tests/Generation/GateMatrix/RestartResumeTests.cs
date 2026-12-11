@@ -17,13 +17,12 @@ namespace AngelFin.Plugin.Tests.Generation.GateMatrix;
 /// service restart does). The live-host restart (real Jellyfin process)
 /// stays pending — see docs/GATE-REVIEW-GENERATION.md.
 ///
-/// FINDING recorded for the lead: the resume contract holds when the
-/// OperationCanceledException comes from inside a stage (the runner re-queues
-/// the job with its persisted stage state). Cancellation observed BETWEEN
-/// stages (the runner's loop-top ThrowIfCancellationRequested) leaves the job
-/// persisted as Running, and DequeueNext only picks Queued jobs — an unclean
-/// stop (process kill) between stages would strand the job. See the results
-/// doc's residual risks.
+/// FINDING from the original review — cancellation observed BETWEEN stages
+/// (the runner's stage-loop-top ThrowIfCancellationRequested) used to leave
+/// the job persisted as Running and stranded forever. FIXED (PLG-106
+/// follow-up): the runner now re-queues stranded Running jobs at tick start;
+/// regression coverage lives in
+/// Generation/Runner/StrandedRunningJobRecoveryTests.
 /// </summary>
 public sealed class RestartResumeTests : GateMatrixHarness
 {

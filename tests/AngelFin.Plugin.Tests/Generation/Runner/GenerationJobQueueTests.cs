@@ -174,6 +174,29 @@ public sealed class GenerationJobQueueTests : IDisposable
     }
 
     [Fact]
+    public void RequeueRunningJobs_RequeuesOnlyRunningJobs_AndPersistsAcrossInstances()
+    {
+        var configStore = NewConfigStore(generationEnabled: true);
+        var queue = NewQueue(configStore);
+        var (first, _) = queue.Enqueue(new GenerationJobRequest("item1", null, ["language"]), "fp");
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var (second, _) = queue.Enqueue(new GenerationJobRequest("item2", null, ["misc"]), "fp");
+        queue.Update(first! with { Status = GenerationJobStatus.Running });
+        queue.Update(second! with { Status = GenerationJobStatus.Completed });
+
+        var requeued = queue.RequeueRunningJobs();
+
+        Assert.Equal(1, requeued);
+        Assert.Equal(GenerationJobStatus.Queued, queue.Jobs.Single(j => j.JobId == first!.JobId).Status);
+        Assert.Equal(GenerationJobStatus.Completed, queue.Jobs.Single(j => j.JobId == second!.JobId).Status);
+
+        // Persisted: a fresh instance sees the re-queued job, and a second
+        // call is a no-op (nothing is Running anymore).
+        Assert.Equal(GenerationJobStatus.Queued, NewQueue(configStore).Jobs.Single(j => j.JobId == first!.JobId).Status);
+        Assert.Equal(0, queue.RequeueRunningJobs());
+    }
+
+    [Fact]
     public void Load_CorruptFile_StartsEmptyWithWarning()
     {
         var configStore = NewConfigStore(generationEnabled: true);
