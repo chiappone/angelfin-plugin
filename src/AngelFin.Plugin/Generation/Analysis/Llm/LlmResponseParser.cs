@@ -152,13 +152,18 @@ public static class LlmResponseParser
 
         // Legacy TS: const review = f.review ?? true — review defaults to TRUE
         // when the field is absent; only an explicit false clears it. The
-        // "[REVIEW] " label prefix is the carrier (vision-confirm matches on it).
+        // "[REVIEW] " label prefix is the carrier (vision-confirm matches on
+        // it). TS folding is `label = `[REVIEW] ${label}`` with
+        // `label = f.label || ''` — an empty label still yields "[REVIEW] "
+        // WITH the trailing space; preserved byte-for-byte (fixture
+        // llm-missing-fields-review-defaults).
         var review = MatchBool(ReviewField, obj) ?? true;
-        var label = NullIfEmpty(MatchString(LabelField, obj));
+        var label = MatchString(LabelField, obj) ?? string.Empty;
         if (review)
         {
-            label = string.IsNullOrEmpty(label) ? "[REVIEW]" : "[REVIEW] " + label;
+            label = "[REVIEW] " + label;
         }
+        label = label.Length == 0 ? null : label;
 
         // Legacy TS maps falsy optional fields to ''; here missing/empty → null.
         var subcategory = NullIfEmpty(MatchString(SubcategoryField, obj));

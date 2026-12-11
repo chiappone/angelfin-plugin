@@ -18,6 +18,5 @@
       }
     ]
   },
-  "xfail": true,
-  "xfailReason": "PORT DIVERGENCE (reported to lead, PLG-100a): legacy llm.ts folds the review label as `review ? `[REVIEW] ${label}` : label` with `label = f.label || ''`, so a missing/empty label yields '[REVIEW] ' WITH a trailing space. The C# LlmResponseParser instead emits '[REVIEW]' (no trailing space) when the label is missing. Cosmetic only (downstream vision-confirm matches on startsWith('[REVIEW]')), but it is an exact-behavior mismatch vs the legacy TS. Remove this xfail marker once the C# side folds the empty label as '[REVIEW] '."
+  "fixed": "C# LlmResponseParser now folds the empty label exactly as legacy llm.ts ('[REVIEW] ' with trailing space); xfail marker removed by lead after the fix (PLG-100a)."
 }

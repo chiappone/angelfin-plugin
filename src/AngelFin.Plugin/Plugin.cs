@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using AngelFin.Plugin.Execution;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
@@ -183,9 +184,13 @@ public class AngelFinPlugin :
                 "AngelFin inventory: {Message}", msg)));
         services.AddAngelFinScheduledTask<LibraryInventoryScanTask>();
 
-        // PLG-106: generation runner shell — persisted job queue + scheduled
-        // task driving the IGenerationPipeline abstraction (pipeline port
-        // itself lands with PLG-100).
+        // PLG-100: real generation pipeline FIRST (AddAngelFinGenerationRunner
+        // only TryAdds its not-configured placeholder, so this wins), then the
+        // PLG-106 runner shell — persisted job queue + scheduled task driving
+        // IGenerationPipeline stage by stage.
+        services.AddAngelFinGenerationPipeline(
+            sp => sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
+            sp => (Configuration.SeekHttpBaseUrl.TrimEnd('/'), Configuration.JellyfinApiKey));
         services.AddAngelFinGenerationRunner(sp => Path.Combine(
             sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
             "angelfin",

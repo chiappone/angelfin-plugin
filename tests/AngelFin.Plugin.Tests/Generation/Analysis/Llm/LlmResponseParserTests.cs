@@ -76,9 +76,10 @@ public sealed class LlmResponseParserTests
 
         var entry = Assert.Single(candidates);
         // severity 2 passes the 1-5 clamp; review defaults to true (TS `?? true`)
-        // and label is empty → "[REVIEW]".
+        // and label is empty → "[REVIEW] " WITH trailing space (TS folds
+        // `[REVIEW] ${label}` over `label = f.label || ''`).
         Assert.Equal(new LlmEntryCandidate(2000, 3000, "substances", 2, null,
-            "[REVIEW]", null), entry);
+            "[REVIEW] ", null), entry);
     }
 
     [Fact]
@@ -145,7 +146,7 @@ public sealed class LlmResponseParserTests
         var entry = Assert.Single(candidates);
         Assert.Null(entry.Subcategory);
         Assert.Null(entry.Action);
-        Assert.Equal("[REVIEW]", entry.Label);
+        Assert.Equal("[REVIEW] ", entry.Label);
     }
 
     // — ExtractEntryCandidates: TS clamping/default behaviors ————————
