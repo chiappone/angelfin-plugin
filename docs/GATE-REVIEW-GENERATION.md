@@ -120,17 +120,14 @@ would and prove the promoted draft loads with zero quarantine.
 
 ## Residual risks & findings for the lead
 
-1. **Stranded-job gap (found by the matrix, code-level):** the runner
-   re-queues a job only when the `OperationCanceledException` comes from
-   *inside* a stage. Cancellation observed *between* stages (the runner's
-   loop-top `ThrowIfCancellationRequested`) leaves the job persisted as
-   `Running` with its checkpoint — and `DequeueNext` only picks `Queued`
-   jobs. An unclean stop (Jellyfin process kill) between stages would
-   therefore strand the job: never resumed, never re-enqueued (dedupe treats
-   `Running` as existing). Suggested fix (PLG-106 follow-up): on startup or
-   at dequeue time, treat a persisted `Running` job with no active runner as
-   `Queued` (resume from its checkpoint). Reproduction: cancel the runner
-   token between stages; `jobs.json` keeps `status: Running`.
+1. **Stranded-job gap (found by the matrix, code-level): FIXED 2026-12-11.**
+   `GenerationJobQueue.RequeueRunningJobs()` re-queues persisted `Running` jobs
+   (checkpoint preserved) at the start of every runner tick — the task is
+   serialized (concurrency 1), so a persisted `Running` job provably has no
+   active runner at tick start. Commit 87a9b18; regression coverage in
+   `StrandedRunningJobRecoveryTests` (recovery over a fresh queue/runner,
+   between-stage cancellation resumability, dedupe while stranded) plus a
+   queue-level `RequeueRunningJobs` unit test.
 2. **Draft identity at promotion:** assembled drafts intentionally carry no
    `filterId`/`revisionId`; whatever imports/promotes drafts into the live
    filter directory (Phase 3) must stamp identity before writing there, or
@@ -148,7 +145,19 @@ declared **closed** once the live items above are measured on the real host:
 
 - [ ] Playback-during-generation threshold measurement (row 1 live half)
 - [ ] Real-host restart-resume exercise (row 3 live half)
-- [ ] Fix the stranded-`Running`-job gap (or explicitly accept + document it)
+- [x] Fix the stranded-`Running`-job gap (or explicitly accept + document it) — commit 87a9b18
+
+**Live part 1 (2026-12-11, plugin 0.4.18.0 on system76-pc):** real no-LLM run on
+Crimes and Misdemeanors (1989) completed all 7 stages — embedded SRT acquisition
+(2008 cues), wordlist 13 mute entries, schema-v1 draft deserialized as
+`Filters.FilterDocument`. Three Jellyfin 12 load defects found live and fixed in
+commit 84828e5 (registrations moved out of `AngelFinPlugin` into
+`AngelFinServiceRegistrator`, concrete `IScheduledTask` shells
+`LibraryInventoryJellyfinTask`/`GenerationRunnerJellyfinTask`, MediaBrowser auth
+header in the embedded subtitle provider; generation config store wired; 15s
+embedded extraction timeout). Trickplay sheets verified on disk but not read
+in-pipeline (wordlist-only run) — in-pipeline reading still unit-test-only until
+an LLM endpoint is configured.
 
 Completed work referenced: #34 (pipeline port), #42 (runner), #43 (subtitle
 acquisition), #44 (config), #41 (analysis modules), this matrix (#45).
