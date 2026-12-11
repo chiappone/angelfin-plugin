@@ -144,7 +144,7 @@ measured at draft time. Phase 3 work may proceed. The gate should only be
 declared **closed** once the live items above are measured on the real host:
 
 - [ ] Playback-during-generation threshold measurement (row 1 live half)
-- [ ] Real-host restart-resume exercise (row 3 live half)
+- [x] Real-host restart-resume exercise (row 3 live half) — **PASS**, see Live part 2 below
 - [x] Fix the stranded-`Running`-job gap (or explicitly accept + document it) — commit 87a9b18
 
 **Live part 1 (2026-12-11, plugin 0.4.18.0 on system76-pc):** real no-LLM run on
@@ -158,6 +158,64 @@ header in the embedded subtitle provider; generation config store wired; 15s
 embedded extraction timeout). Trickplay sheets verified on disk but not read
 in-pipeline (wordlist-only run) — in-pipeline reading still unit-test-only until
 an LLM endpoint is configured.
+
+## Live part 2 (2026-12-11)
+
+**Row 3 live half (Jellyfin restart mid-job): PASS.** Plugin 0.4.19.0 deployed to
+system76-pc (host: `~/Projects/MediaServer/configs/jellyfin-config/plugins/AngelFin.Plugin_0.4.19.0/`,
+0.4.18.0 folder removed) and loaded clean — verbatim:
+
+```
+[19:22:43] [INF] [9] Emby.Server.Implementations.Plugins.PluginManager: Loaded assembly AngelFin.Plugin, Version=0.4.19.0, Culture=neutral, PublicKeyToken=null from /config/plugins/AngelFin.Plugin_0.4.19.0/AngelFin.Plugin.dll
+[19:22:43] [INF] [9] AngelFin.Plugin.AngelFinPlugin: AngelFin plugin initialized. studioBaseUrl=http://192.168.69.15:3000 registryBaseUrl=admin deviceToken=True
+[19:22:43] [INF] [9] Emby.Server.Implementations.Plugins.PluginManager: Loaded plugin: AngelFin 0.4.19.0
+```
+
+The 84828e5 load fix is confirmed live: no malfunction marker, service
+registration via `AngelFinServiceRegistrator`, and the startup drain trigger
+fired on boot (`Run AngelFin generation jobs started/completed` at 19:22:47 on
+an empty queue — the restart-drain path works).
+
+**Mid-job kill exercise** on item 8af072029ec9ad15807918b918b4b3b6 (Crimes and
+Misdemeanors), job `gen-4a2e34ee3ef6-20261211192827000`, categories
+language+violence. To widen the race window beyond the ~40 ms wordlist-only
+pipeline, `llmEndpointUrl` was pointed at a test-only OpenAI-compatible stub on
+the host whose **first** `/chat/completions` request hangs (LLM client timeout
+120 s) and later requests return `content: "[]"` (lenient parser → 0 entries).
+The job therefore parked mid-stage-3 with stages 1–2 checkpointed — a genuine
+unclean-stop window, not a graceful cancel. `docker restart jellyfin` was fired
+while the job was `Running` in stage 3. `jobs.json` at the moment of the kill:
+
+```
+Status Running | DraftPath None
+ stage acquire-subtitles  | Completed | 2026-12-11T19:28:50.3447674+00:00 | Acquired 2008 cue(s) via Embedded.
+ stage wordlist-classify  | Completed | 2026-12-11T19:28:50.3584363+00:00 | 13 language entry(ies) from wordlist.
+```
+
+Post-restart, the 87a9b18 recovery fired on the first runner tick (verbatim):
+
+```
+[19:29:06] [INF] [25] AngelFin.Plugin.Generation.Runner.GenerationRunnerTask: AngelFin generation runner recovered 1 stranded Running job(s); resuming from persisted stage state.
+[19:29:06] [INF] [25] AngelFin.Plugin.Generation.Runner.GenerationRunnerTask: AngelFin generation job gen-4a2e34ee3ef6-20261211192827000 for item 8af072029ec9ad15807918b918b4b3b6 starting at stage 1 of 7 (pipeline port-v1|llm|fake-restart-test-model|vc|vs|language,sexNudity,violence,substances,misc).
+[19:29:06] [INF] [19] AngelFin.Plugin.Generation.Runner.GenerationRunnerTask: AngelFin generation job gen-4a2e34ee3ef6-20261211192827000 completed; draft at /config/data/angelfin/generation/jobs/gen-4a2e34ee3ef6-20261211192827000/draft.json.
+[19:29:06] [INF] [19] AngelFin.Plugin.Generation.Runner.GenerationRunnerTask: AngelFin generation runner processed 1 job(s) this tick.
+```
+
+(The "starting at stage 1 of 7" line is the job-start log, which reports
+`completed.Count + 1` before the resume scan populates it — cosmetic only. The
+ground truth that completed stages were NOT re-run is in `jobs.json`: stages
+1–2 keep their pre-kill `UpdatedUtc` (19:28:50.3447674 / .3584363) and details
+byte-identical after the restart; stages 3–7 are stamped 19:29:06.) The job
+ended `Completed` with `DraftPath …/jobs/gen-4a2e34ee3ef6-20261211192827000/draft.json`
+on disk (13-entry schema-v1 draft: wordlist 13 + LLM 0).
+
+Post-test health: `generation-config.json` restored (`llmEndpointUrl` empty),
+stub process removed, one final container restart — `/Plugins` shows AngelFin
+0.4.19.0 Active, all scheduled tasks Idle, both jobs `Completed` (no stranded
+`Running`), zero `[ERR]` lines after restart.
+
+**Row 3 is now fully PASS (automated + live).** Remaining open live item: row 1
+playback-during-generation measurement.
 
 Completed work referenced: #34 (pipeline port), #42 (runner), #43 (subtitle
 acquisition), #44 (config), #41 (analysis modules), this matrix (#45).
