@@ -197,7 +197,8 @@ public sealed class AngelFinCommunityController : ControllerBase
     [NonAction]
     public async Task<(CommunityPublishOutcome Outcome, GenerationJob? Job, string? DraftSummary)> PublishCore(
         string? jobId, string? mode, string? filterId, string? confirm,
-        ICommunityDraftClient? client = null, GenerationJobQueue? queue = null)
+        ICommunityDraftClient? client = null, GenerationJobQueue? queue = null,
+        Security.DeviceToken? publishToken = null, ICommunityPublicationStore? publications = null)
     {
         if (string.IsNullOrWhiteSpace(jobId))
         {
@@ -240,6 +241,28 @@ public sealed class AngelFinCommunityController : ControllerBase
                 job, SummarizeDraft(documentJson));
         }
 
+        // PLG-053 fail-closed publish scope: publishing requires a valid,
+        // publish-scoped device token (ScopeGate). When a token can be
+        // resolved (explicit parameter or the runtime resolver wired by the
+        // plugin), the gate runs BEFORE any client is created or request is
+        // issued — a revoked, absent or read-only token produces a disclosed
+        // failure outcome and ZERO outbound HTTP calls.
+        var publishScopeToken = publishToken ?? AngelFinRuntime.PublishTokenResolver?.Invoke();
+        if (publishToken is not null || AngelFinRuntime.PublishTokenResolver is not null)
+        {
+            try
+            {
+                ScopeGate.Require(publishScopeToken, TokenScope.Publish);
+            }
+            catch (DeviceTokenUnauthorizedException ex)
+            {
+                return (new CommunityPublishOutcome(false,
+                        $"Publish blocked (fail closed): {ex.Message} — no request was sent.",
+                        FilterId: filterId),
+                    job, null);
+            }
+        }
+
         client ??= AngelFinRuntime.CommunityDraftClientFactory?.Invoke();
         if (client is null)
         {
@@ -257,8 +280,39 @@ public sealed class AngelFinCommunityController : ControllerBase
             var statusNote = string.Equals(result.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase)
                 ? " — held PENDING_REVIEW (machine-generated submissions require a Community review)"
                 : string.Empty;
+
+            // PLG-053: persist the returned publication identity (filterId,
+            // revisionId, revision, etag, status, timestamp) so it survives
+            // restarts and is shown in the dashboard Filters section. A
+            // persistence failure never fails the publish itself.
+            var persistedNote = string.Empty;
+            var publicationFilterId = result.FilterId
+                ?? (publishMode == "revision" ? filterId : null);
+            if (!string.IsNullOrWhiteSpace(publicationFilterId) || !string.IsNullOrWhiteSpace(result.RevisionId))
+            {
+                var store = publications ?? AngelFinRuntime.CommunityPublicationStore;
+                if (store is not null)
+                {
+                    try
+                    {
+                        store.Record(new CommunityPublication(
+                            publicationFilterId ?? string.Empty,
+                            result.RevisionId,
+                            result.Revision,
+                            result.ETag,
+                            DateTimeOffset.UtcNow,
+                            result.Status));
+                        persistedNote = " Publication identity recorded locally (shown in the Filters section, survives restarts).";
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        persistedNote = " Publication identity could not be recorded locally.";
+                    }
+                }
+            }
+
             return (new CommunityPublishOutcome(true,
-                    $"Published {publishMode} revision {result.RevisionId ?? "-"} (ETag {result.ETag ?? "-"}){statusNote}.",
+                    $"Published {publishMode} revision {result.RevisionId ?? "-"} (ETag {result.ETag ?? "-"}){statusNote}.{persistedNote}",
                     FilterId: result.FilterId, RevisionId: result.RevisionId, Revision: result.Revision,
                     Status: result.Status, ETag: result.ETag),
                 job, null);

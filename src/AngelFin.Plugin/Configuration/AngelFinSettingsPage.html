@@ -63,6 +63,14 @@
             <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
             <div class="af-callout"><span class="callout-lead">Disclosure:</span> ingesting generated drafts to the Community registry is <strong>off by default</strong> — it happens only when a Community URL and this token are configured AND generation external-inference consent is granted.</div>
           </div>
+          <div class="field-row">
+            <label for="DeviceTokenScope">Token scope</label>
+            <select id="DeviceTokenScope">
+              <option value="read">read — lookups and deploying approved filters only</option>
+              <option value="publish">read + publish — also allows publishing drafts to Community</option>
+            </select>
+            <div class="field-hint">Publishing to Community requires the publish scope and fails closed otherwise: a missing, revoked or read-only token sends no request at all. Default: read.</div>
+          </div>
         </section>
         <section id="afSec-enforcement" data-section="enforcement">
           <h3>Enforcement</h3>

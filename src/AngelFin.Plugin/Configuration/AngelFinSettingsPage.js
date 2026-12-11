@@ -1,7 +1,7 @@
 const AngelFinSettingsConfig = { pluginUniqueId: 'b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10' };
 
 export default function (view, params) {
-    const fields = ['StudioBaseUrl', 'RegistryBaseUrl', 'DeviceToken', 'EnablePlaybackEnforcement',
+    const fields = ['StudioBaseUrl', 'RegistryBaseUrl', 'DeviceToken', 'DeviceTokenScope', 'EnablePlaybackEnforcement',
         'EnforcementMode', 'ClaimSessions', 'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
         'ClusterSkipGapMs', 'UserSeekGraceMs', 'SeekStrategy', 'SeekHttpBaseUrl', 'JellyfinApiKey',
         'EnableLanguage', 'EnableSexNudity', 'EnableViolence', 'EnableSubstances', 'EnableMisc'];

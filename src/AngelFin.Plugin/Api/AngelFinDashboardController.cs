@@ -9,6 +9,7 @@ using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Preferences;
+using AngelFin.Plugin.Registry;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -271,6 +272,10 @@ public sealed class AngelFinDashboardController : ControllerBase
 
     private void AppendFiltersSection(StringBuilder html, List<FilterDocument> documents)
     {
+        // PLG-053: locally recorded Community publication identities (the
+        // registry's response to a successful publish/revision POST).
+        var publications = TryGetPublications();
+
         html.Append("<div class='card'><div class='card-hd'>")
             .Append(FilterIconSvg())
             .Append("<h2>Filters</h2>")
@@ -278,40 +283,123 @@ public sealed class AngelFinDashboardController : ControllerBase
 
         if (documents.Count == 0)
         {
-            html.Append("<p class='muted'>No filter documents loaded.</p></div></div>");
+            html.Append("<p class='muted'>No filter documents loaded.</p>");
+        }
+        else
+        {
+            var bindings = LoadAllBindings();
+            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th></tr>");
+            foreach (var doc in documents)
+            {
+                var binding = bindings.FirstOrDefault(b => string.Equals(b.FilterId, doc.FilterId, StringComparison.Ordinal));
+                var status = binding is null
+                    ? PendingBindingRegistry.Shared.Snapshot().Any(c => c.Revisions.Any(r => string.Equals(r.FilterId, doc.FilterId, StringComparison.Ordinal)))
+                        ? "<span class='status-pill warn'>pending</span>"
+                        : "<span class='status-pill'>unmatched</span>"
+                    : binding.MatchOutcome == MatchOutcome.Confirmed
+                        ? "<span class='status-pill ok'>confirmed</span>"
+                        : "<span class='status-pill warn'>accepted, unconfirmed</span>";
+
+                var coverage = _coverage.Evaluate(doc, mode: "enforce");
+                var coverageHtml = string.Join(" ", coverage.Categories.Select(c =>
+                    $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
+
+                var publication = publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
+
+                html.Append("<tr>")
+                    .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
+                    .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.RevisionId ?? "-")).Append("</td>")
+                    .Append("<td>").Append(WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})")).Append("</td>")
+                    .Append("<td>").Append(WebUtility.HtmlEncode(doc.Edition?.Name ?? "-")).Append("</td>")
+                    .Append("<td>").Append(status).Append("</td>")
+                    .Append("<td>").Append(WebUtility.HtmlEncode(
+                        binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"))).Append("</td>")
+                    .Append("<td>").Append(coverageHtml).Append("</td>")
+                    .Append("<td>").Append(PublicationCell(publication)).Append("</td>")
+                    .Append("</tr>");
+            }
+
+            html.Append("</table>");
+        }
+
+        AppendUnloadedPublications(html, documents, publications);
+        html.Append("</div></div>");
+    }
+
+    /// <summary>
+    /// PLG-053: the "Published" cell of the Filters table — persisted
+    /// publication revision id + status (PENDING_REVIEW for machine-generated
+    /// submissions) + ETag, or a muted "not published".
+    /// </summary>
+    private static string PublicationCell(CommunityPublication? publication)
+    {
+        if (publication is null)
+        {
+            return "<span class='muted'>not published</span>";
+        }
+
+        var revision = $"<span class='mono'>{WebUtility.HtmlEncode(publication.RevisionId ?? "-")}</span>";
+        var etag = string.IsNullOrEmpty(publication.ETag)
+            ? string.Empty
+            : $" <span class='muted mono'>{WebUtility.HtmlEncode(publication.ETag)}</span>";
+        return $"{revision} {PublicationStatusPill(publication.Status)}{etag}";
+    }
+
+    /// <summary>PLG-053: status pill for a publication state (ok/warn/err).</summary>
+    private static string PublicationStatusPill(string? status) => status?.Trim().ToUpperInvariant() switch
+    {
+        "APPROVED" => "<span class='status-pill ok'>APPROVED</span>",
+        "PENDING_REVIEW" => "<span class='status-pill warn'>PENDING_REVIEW</span>",
+        null or "" or "-" => "<span class='status-pill'>unknown</span>",
+        _ => $"<span class='status-pill err'>{WebUtility.HtmlEncode(status)}</span>"
+    };
+
+    /// <summary>
+    /// PLG-053: publications whose filter chain is NOT among the loaded
+    /// documents (e.g. a machine-generated draft published as a new chain that
+    /// has not been deployed locally yet) get their own table so the returned
+    /// identity stays visible across restarts.
+    /// </summary>
+    private static void AppendUnloadedPublications(
+        StringBuilder html, List<FilterDocument> documents, IReadOnlyList<CommunityPublication> publications)
+    {
+        var unloaded = publications
+            .Where(p => !documents.Any(d => string.Equals(d.FilterId, p.FilterId, StringComparison.Ordinal)))
+            .ToList();
+        if (unloaded.Count == 0)
+        {
             return;
         }
 
-        var bindings = LoadAllBindings();
-        html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th></tr>");
-        foreach (var doc in documents)
+        html.Append("<h3 style='margin-top:14px'>Published to Community — not loaded locally</h3>")
+            .Append("<table><tr><th>Filter</th><th>Revision</th><th>ETag</th><th>Status</th><th>Published (UTC)</th></tr>");
+        foreach (var publication in unloaded)
         {
-            var binding = bindings.FirstOrDefault(b => string.Equals(b.FilterId, doc.FilterId, StringComparison.Ordinal));
-            var status = binding is null
-                ? PendingBindingRegistry.Shared.Snapshot().Any(c => c.Revisions.Any(r => string.Equals(r.FilterId, doc.FilterId, StringComparison.Ordinal)))
-                    ? "<span class='status-pill warn'>pending</span>"
-                    : "<span class='status-pill'>unmatched</span>"
-                : binding.MatchOutcome == MatchOutcome.Confirmed
-                    ? "<span class='status-pill ok'>confirmed</span>"
-                    : "<span class='status-pill warn'>accepted, unconfirmed</span>";
-
-            var coverage = _coverage.Evaluate(doc, mode: "enforce");
-            var coverageHtml = string.Join(" ", coverage.Categories.Select(c =>
-                $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
-
             html.Append("<tr>")
-                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
-                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.RevisionId ?? "-")).Append("</td>")
-                .Append("<td>").Append(WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})")).Append("</td>")
-                .Append("<td>").Append(WebUtility.HtmlEncode(doc.Edition?.Name ?? "-")).Append("</td>")
-                .Append("<td>").Append(status).Append("</td>")
-                .Append("<td>").Append(WebUtility.HtmlEncode(
-                    binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"))).Append("</td>")
-                .Append("<td>").Append(coverageHtml).Append("</td>")
+                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(publication.FilterId)).Append("</td>")
+                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(publication.RevisionId ?? "-"))
+                .Append(publication.Revision is null ? string.Empty : $" (r{publication.Revision})").Append("</td>")
+                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(publication.ETag ?? "-")).Append("</td>")
+                .Append("<td>").Append(PublicationStatusPill(publication.Status)).Append("</td>")
+                .Append("<td class='mono'>").Append(publication.PublishedAtUtc.ToString("yyyy-MM-dd HH:mm:ss")).Append("</td>")
                 .Append("</tr>");
         }
 
-        html.Append("</table></div></div>");
+        html.Append("</table>")
+            .Append("<p class='muted'>Identity recorded when the draft was published (explicit approval, publish-scoped token). Machine-generated submissions stay PENDING_REVIEW until a Community reviewer approves them.</p>");
+    }
+
+    /// <summary>PLG-053: persisted publication identities (empty when unavailable/corrupt).</summary>
+    private static List<CommunityPublication> TryGetPublications()
+    {
+        try
+        {
+            return AngelFinRuntime.CommunityPublicationStore?.All().ToList() ?? [];
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     private void AppendBindingsSection(StringBuilder html)

@@ -56,6 +56,15 @@ public class AngelFinPlugin :
         Api.AngelFinRuntime.CommunityDraftClientFactory = CreateCommunityDraftClientFactory();
         Api.AngelFinRuntime.CommunityReportClientFactory = CreateCommunityReportClientFactory();
 
+        // PLG-053: local persistence for returned Community publication
+        // identities (dashboard Filters section) and the fail-closed publish
+        // scope resolver (publish requires a publish-scoped device token; a
+        // missing/revoked/read-only token never reaches the network).
+        Api.AngelFinRuntime.CommunityPublicationStore = new Registry.CommunityPublicationStore(
+            Path.Combine(applicationPaths.DataPath, "angelfin", "community"),
+            msg => logger.LogWarning("AngelFin community publications: {Message}", msg));
+        Api.AngelFinRuntime.PublishTokenResolver = ResolvePublishToken;
+
         logger.LogInformation(
             "AngelFin plugin initialized. studioBaseUrl={StudioBaseUrl} registryBaseUrl={RegistryBaseUrl} deviceToken={HasToken}",
             Configuration.StudioBaseUrl,
@@ -257,6 +266,29 @@ public class AngelFinPlugin :
         return new Registry.JellyfinCommunityReportClient(http, new Security.DeviceToken { Token = token });
     };
 
+    /// <summary>
+    /// PLG-053: resolves the device token the dashboard publish action
+    /// authorizes with, including its scope/state (ScopeGate). The token
+    /// value is never logged. Scope comes from the DeviceTokenScope config
+    /// (default "read" — publish fails closed until the admin grants it).
+    /// </summary>
+    private Security.DeviceToken? ResolvePublishToken()
+    {
+        var token = Configuration.DeviceToken?.Trim();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return null;
+        }
+
+        return new Security.DeviceToken
+        {
+            Token = token,
+            Scope = string.Equals(Configuration.DeviceTokenScope?.Trim(), "publish", StringComparison.OrdinalIgnoreCase)
+                ? Security.TokenScope.Publish
+                : Security.TokenScope.Read
+        };
+    }
+
     /// <summary>PLG-061: configure the session-claim registry (watcher mutual exclusion).</summary>
     private SessionClaimRegistry ConfigureClaims(ILogger logger)
     {
@@ -357,6 +389,13 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Scoped device token for registry authentication (PLG-051).</summary>
     public string DeviceToken { get; set; } = string.Empty;
+
+    /// <summary>
+    /// PLG-053: scope granted to the configured device token — "read" (default;
+    /// publishing to Community fails closed) or "publish" (also allows the
+    /// dashboard publish action). Unknown values are treated as read.
+    /// </summary>
+    public string DeviceTokenScope { get; set; } = "read";
 
     /// <summary>Master toggle for live mute/skip enforcement. TRUE while testing (PLG-012/PLG-014).</summary>
     public bool EnablePlaybackEnforcement { get; set; } = true;

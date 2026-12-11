@@ -44,6 +44,8 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
     public void Dispose()
     {
         AngelFinRuntime.FilterDataDirectory = null;
+        AngelFinRuntime.PublishTokenResolver = null;
+        AngelFinRuntime.CommunityPublicationStore = null;
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
@@ -201,5 +203,163 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
         Assert.False(outcome.Ok);
         Assert.Contains("403", outcome.Detail);
         Assert.Contains("publish scope", outcome.Detail);
+    }
+
+    // ---- PLG-053: fail-closed publish scope (revoked/absent/read-only token
+    // → ZERO outbound requests, disclosed in the dashboard outcome) ----
+
+    [Fact]
+    public async Task PublishCore_MissingToken_FailsClosed_BeforeAnyRequest()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created, """{"filterId":"flt-x","revisionId":"rev-1"}""");
+        AngelFinRuntime.PublishTokenResolver = () => null; // token configured nowhere
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue);
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("fail closed", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no request was sent", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(_handler.Requests); // the stub would have answered — it was never called
+    }
+
+    [Fact]
+    public async Task PublishCore_RevokedToken_FailsClosed_BeforeAnyRequest()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created, """{"filterId":"flt-x","revisionId":"rev-1"}""");
+        AngelFinRuntime.PublishTokenResolver = () => DeviceTokenRevocation.MarkInvalid(
+            new DeviceToken { Token = "secret-token", Scope = TokenScope.Publish });
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue);
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("fail closed", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("invalid/revoked", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task PublishCore_ReadOnlyToken_FailsClosed_BeforeAnyRequest()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created, """{"filterId":"flt-x","revisionId":"rev-1"}""");
+        AngelFinRuntime.PublishTokenResolver = () =>
+            new DeviceToken { Token = "secret-token", Scope = TokenScope.Read };
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "revision", filterId: "flt-1", confirm: "yes", client: client, queue: queue);
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("fail closed", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("read-only", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task PublishCore_ExplicitRevokedToken_FailsClosed_BeforeAnyRequest()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created, """{"filterId":"flt-x","revisionId":"rev-1"}""");
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue,
+                publishToken: DeviceTokenRevocation.MarkInvalid(
+                    new DeviceToken { Token = "secret-token", Scope = TokenScope.Publish }));
+
+        Assert.False(outcome.Ok);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task PublishCore_PublishScopedToken_IsAllowedThrough()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created,
+            """{"filterId":"flt-new","revisionId":"rev-1","revision":1,"etag":"W/\"p1\"","status":"PENDING_REVIEW"}""");
+        AngelFinRuntime.PublishTokenResolver = () =>
+            new DeviceToken { Token = "secret-token", Scope = TokenScope.Publish };
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.Equal("/api/registry/v1/filters", Assert.Single(_handler.Requests).Path);
+    }
+
+    // ---- PLG-053: publication identity persistence ----
+
+    [Fact]
+    public async Task PublishCore_ConfirmedNewChain_PersistsPublicationIdentity()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created,
+            """{"filterId":"flt-new","revisionId":"rev-1","revision":1,"etag":"W/\"p1\"","status":"PENDING_REVIEW"}""");
+        var publicationDir = Path.Combine(_dir, "community");
+        var store = new CommunityPublicationStore(publicationDir);
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue,
+                publications: store);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.Contains("recorded locally", outcome.Detail);
+
+        var record = store.Get("flt-new");
+        Assert.NotNull(record);
+        Assert.Equal("rev-1", record!.RevisionId);
+        Assert.Equal(1, record.Revision);
+        Assert.Equal("W/\"p1\"", record.ETag);
+        Assert.Equal("PENDING_REVIEW", record.Status);
+        Assert.True(record.PublishedAtUtc > DateTimeOffset.UtcNow.AddMinutes(-5));
+
+        // Survives a restart: a fresh store over the same directory sees it.
+        var reloaded = new CommunityPublicationStore(publicationDir).Get("flt-new");
+        Assert.Equal("rev-1", reloaded!.RevisionId);
+        Assert.Equal("PENDING_REVIEW", reloaded.Status);
+    }
+
+    [Fact]
+    public async Task PublishCore_ConfirmedRevision_PersistsPublicationIdentity()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.OK,
+            """{"filterId":null,"revisionId":"rev-5","revision":5,"etag":"W/\"r5\"","status":"PENDING_REVIEW"}""");
+        var publicationDir = Path.Combine(_dir, "community");
+        var store = new CommunityPublicationStore(publicationDir);
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "revision", filterId: "flt-1", confirm: "yes", client: client, queue: queue,
+                publications: store);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        // Server payload omitted filterId — the revision-mode filterId is recorded.
+        Assert.Equal("rev-5", store.Get("flt-1")!.RevisionId);
+        Assert.Equal(5, store.Get("flt-1")!.Revision);
+        Assert.Equal("W/\"r5\"", store.Get("flt-1")!.ETag);
+    }
+
+    [Fact]
+    public async Task PublishCore_WithoutPublicationStore_StillPublishes()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created,
+            """{"filterId":"flt-new","revisionId":"rev-1","revision":1,"etag":"W/\"p1\"","status":"PENDING_REVIEW"}""");
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.Equal("rev-1", outcome.RevisionId);
     }
 }

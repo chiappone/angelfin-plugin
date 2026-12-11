@@ -47,4 +47,22 @@ public static class AngelFinRuntime
     /// action unavailable.
     /// </summary>
     public static Func<ICommunityReportClient?>? CommunityReportClientFactory { get; set; }
+
+    /// <summary>
+    /// PLG-053: local store of returned Community publication identities
+    /// (filterId/revisionId/revision/etag/status/publishedAtUtc) for the
+    /// dashboard Filters section; null = persistence unavailable (publish
+    /// still works, identity is just not recorded).
+    /// </summary>
+    public static ICommunityPublicationStore? CommunityPublicationStore { get; set; }
+
+    /// <summary>
+    /// PLG-053: resolves the device token the dashboard publish action
+    /// authorizes with (scope/state included — see <c>ScopeGate</c>). Re-read
+    /// on every call so configuration changes take effect without a restart.
+    /// When set, publishing fails closed on a missing/revoked/read-only token
+    /// BEFORE any request is issued; null resolver = publish-scope gating not
+    /// wired (local-only mode never reaches a publish request anyway).
+    /// </summary>
+    public static Func<Security.DeviceToken?>? PublishTokenResolver { get; set; }
 }
