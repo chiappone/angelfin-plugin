@@ -26,8 +26,7 @@ namespace AngelFin.Plugin;
 /// </summary>
 public class AngelFinPlugin :
     BasePlugin<PluginConfiguration>,
-    IHasWebPages,
-    IPluginServiceRegistrator
+    IHasWebPages
 {
     public const string PluginGuid = "b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10";
 
@@ -53,6 +52,14 @@ public class AngelFinPlugin :
         // (the loader hot-picks them up) and Community actions resolve their
         // client from live configuration (local-only mode returns null).
         Api.AngelFinRuntime.FilterDataDirectory = Path.Combine(applicationPaths.DataPath, "angelfin", "filters");
+
+        // PLG-108: generation configuration API uses this static handle (the
+        // controller degrades to 503 without it — found in live validation
+        // 0.4.18.0). Same directory the runner's IGenerationConfigStore uses.
+        Api.AngelFinGenerationConfigRuntime.ConfigStore = new Generation.Config.GenerationConfigStore(
+            Path.Combine(applicationPaths.DataPath, "angelfin", "generation"),
+            msg => logger.LogWarning("AngelFin generation config: {Message}", msg));
+
         Api.AngelFinRuntime.CommunityDraftClientFactory = CreateCommunityDraftClientFactory();
         Api.AngelFinRuntime.CommunityReportClientFactory = CreateCommunityReportClientFactory();
 
@@ -179,56 +186,18 @@ public class AngelFinPlugin :
         }
     }
 
-    /// <summary>
-    /// PLG-044: plugin scheduled-task host wiring. Registers the shared
-    /// scheduling core (serialization gate + dashboard progress registry) and
-    /// every plugin-owned task as a Jellyfin <c>IScheduledTask</c> via the
-    /// reusable <see cref="ScheduledTaskAdapter"/> wrapper pattern. New tasks
-    /// are added by writing a Jellyfin-agnostic <c>IPluginScheduledTask</c>
-    /// and calling <c>AddAngelFinScheduledTask&lt;T&gt;</c> here.
-    /// </summary>
-    public void RegisterServices(IServiceCollection services, MediaBrowser.Controller.IServerApplicationHost applicationHost)
-    {
-        services.AddAngelFinSchedulingCore();
-
-        // PLG-043 consumer: library inventory scan runs as a scheduled task.
-        // Paths resolve from the built provider (IServerApplicationPaths).
-        services.AddSingleton<IJellyfinLibrarySource, JellyfinLibrarySource>();
-        services.AddSingleton(sp => new LibraryInventoryService(
-            sp.GetRequiredService<IJellyfinLibrarySource>(),
-            Path.Combine(
-                sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
-                "angelfin",
-                "inventory"),
-            msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
-                "AngelFin inventory: {Message}", msg)));
-        services.AddAngelFinScheduledTask<LibraryInventoryScanTask>();
-
-        // PLG-100: real generation pipeline FIRST (AddAngelFinGenerationRunner
-        // only TryAdds its not-configured placeholder, so this wins), then the
-        // PLG-106 runner shell — persisted job queue + scheduled task driving
-        // IGenerationPipeline stage by stage.
-        services.AddAngelFinGenerationPipeline(
-            sp => sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
-            sp => (Configuration.SeekHttpBaseUrl.TrimEnd('/'), Configuration.JellyfinApiKey));
-        services.AddAngelFinGenerationRunner(
-            sp => Path.Combine(
-                sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
-                "angelfin",
-                "generation"),
-            sp => CreateCommunityDraftClientFactory());
-    }
+    // NOTE (live validation, 0.4.18.0): AngelFinPlugin deliberately does NOT
+    // implement IPluginServiceRegistrator. Jellyfin 12.x PluginManager
+    // .RegisterServices() Activator.CreateInstance()es EVERY
+    // IPluginServiceRegistrator implementer in the assembly, which throws
+    // MissingMethodException for this DI-only constructor and marks the whole
+    // plugin Malfunctioned/Disabled. The registrations that used to live in
+    // AngelFinPlugin.RegisterServices moved to Api/AngelFinServiceRegistrator
+    // (which has a parameterless constructor).
 
     public override string Name => "AngelFin";
 
-    /// <summary>
-    /// PLG-105: Community draft client factory for the generation ingest hook
-    /// and the dashboard deploy/publish actions. Returns a client when the
-    /// registry URL + token are configured, null in local-only mode (zero
-    /// outbound calls). Evaluated per call so configuration changes take
-    /// effect without a restart; the token is attached but never logged.
-    /// </summary>
-    private Func<Registry.ICommunityDraftClient?> CreateCommunityDraftClientFactory() => () =>
+    public Func<Registry.ICommunityDraftClient?> CreateCommunityDraftClientFactory() => () =>
     {
         var baseUrl = Configuration.RegistryBaseUrl?.Trim().TrimEnd('/');
         var token = Configuration.DeviceToken?.Trim();

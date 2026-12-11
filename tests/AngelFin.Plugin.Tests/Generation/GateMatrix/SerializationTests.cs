@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Scheduling;
+using AngelFin.Plugin.Tests.Scheduling;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -109,7 +110,7 @@ public sealed class SerializationTests
                 var runner = new GenerationRunnerTask(
                     queue, pipeline, store, new GateFakeTimeProvider(),
                     new PluginTaskProgressRegistry(), dir, NullLogger<GenerationRunnerTask>.Instance);
-                var adapter = new ScheduledTaskAdapter(
+                var adapter = new TestScheduledTaskAdapter(
                     runner, gate, new PluginTaskProgressRegistry(),
                     NullLogger<ScheduledTaskAdapter>.Instance);
                 runners.Add((queue, adapter));
@@ -146,7 +147,7 @@ public sealed class SerializationTests
         // task body to BelowNormal for the duration of execution (spec §6.1).
         ThreadPriority? observedPriority = null;
         var inner = new IdlePriorityProbe(p => observedPriority = p);
-        var adapter = new ScheduledTaskAdapter(
+        var adapter = new TestScheduledTaskAdapter(
             inner,
             new PluginTaskSerializationGate(NullLogger<PluginTaskSerializationGate>.Instance),
             new PluginTaskProgressRegistry(),

@@ -104,7 +104,7 @@ public sealed class LibraryInventoryScanTaskTests : IDisposable
             LibraryItemFactory.Movie("guid-2", tmdb: "456"));
         var inventory = new LibraryInventoryService(source, _tempDir);
         var registry = new PluginTaskProgressRegistry();
-        var adapter = new ScheduledTaskAdapter(
+        var adapter = new TestScheduledTaskAdapter(
             new LibraryInventoryScanTask(inventory, NullLogger<LibraryInventoryScanTask>.Instance),
             new PluginTaskSerializationGate(NullLogger<PluginTaskSerializationGate>.Instance),
             registry,

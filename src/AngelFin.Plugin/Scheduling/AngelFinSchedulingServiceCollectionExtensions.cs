@@ -2,6 +2,7 @@ using System;
 using AngelFin.Plugin.Scheduling;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace AngelFin.Plugin.Scheduling;
@@ -25,12 +26,17 @@ public static class AngelFinSchedulingServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.AddSingleton<TTask>();
-        services.AddSingleton<IScheduledTask>(sp => new ScheduledTaskAdapter(
-            sp.GetRequiredService<TTask>(),
-            sp.GetRequiredService<PluginTaskSerializationGate>(),
-            sp.GetRequiredService<PluginTaskProgressRegistry>(),
-            sp.GetRequiredService<ILogger<ScheduledTaskAdapter>>()));
+        // NOTE (live validation, 0.4.18.0): Jellyfin 12 does NOT resolve
+        // IScheduledTask from DI — it type-scans plugin assemblies for concrete
+        // non-generic classes and DI-activates them. The concrete per-task
+        // subclasses of ScheduledTaskAdapter (JellyfinScheduledTaskAdapters.cs)
+        // are what Jellyfin instantiates; this method only registers the inner
+        // IPluginScheduledTask service they wrap. TryAdd: the concrete task may
+        // already be registered with a factory (e.g. GenerationRunnerTask, whose
+        // ctor takes non-resolvable parameters) — a plain Add here would shadow
+        // that factory with an implementation-type descriptor that DI cannot
+        // activate.
+        services.TryAddSingleton<TTask>();
 
         return services;
     }

@@ -33,6 +33,12 @@ public sealed partial class JellyfinEmbeddedSubtitleProvider : IEmbeddedSubtitle
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _baseUrl = baseUrl.TrimEnd('/');
         _apiKey = apiKey;
+        // Jellyfin 12 requires the MediaBrowser Authorization scheme — a bare
+        // X-Emby-Token (or no token) gets 401 (verified live 2026-12-11).
+        // Set on the client so EVERY request (items search + subtitle fetch)
+        // is authenticated; FetchTextAsync therefore adds no per-request header.
+        _http.DefaultRequestHeaders.TryAddWithoutValidation("Authorization",
+            $"MediaBrowser Token=\"{apiKey}\"");
         _log = log;
     }
 
@@ -119,10 +125,8 @@ public sealed partial class JellyfinEmbeddedSubtitleProvider : IEmbeddedSubtitle
     private async Task<string?> FetchTextAsync(string url, bool withToken, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        if (withToken)
-        {
-            request.Headers.Add("X-Emby-Token", _apiKey);
-        }
+        // Authentication is applied once via HttpClient.DefaultRequestHeaders
+        // (MediaBrowser Token scheme) in the constructor.
 
         using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)

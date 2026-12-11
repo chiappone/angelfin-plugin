@@ -18,7 +18,7 @@ public sealed class ScheduledTaskAdapterTests
         FakeLogger? logger = null)
     {
         logger ??= new FakeLogger();
-        return new ScheduledTaskAdapter(
+        return new TestScheduledTaskAdapter(
             inner,
             new PluginTaskSerializationGate(NullLogger<PluginTaskSerializationGate>.Instance),
             new PluginTaskProgressRegistry(),
@@ -89,7 +89,7 @@ public sealed class ScheduledTaskAdapterTests
     public async Task ExecuteAsync_RecordsCompletionInProgressRegistry()
     {
         var registry = new PluginTaskProgressRegistry();
-        var adapter = new ScheduledTaskAdapter(
+        var adapter = new TestScheduledTaskAdapter(
             new FakePluginTask(key: "RegKey"),
             new PluginTaskSerializationGate(NullLogger<PluginTaskSerializationGate>.Instance),
             registry,
@@ -109,7 +109,7 @@ public sealed class ScheduledTaskAdapterTests
     public async Task ExecuteAsync_RecordsFailureInRegistryAndRethrows()
     {
         var registry = new PluginTaskProgressRegistry();
-        var adapter = new ScheduledTaskAdapter(
+        var adapter = new TestScheduledTaskAdapter(
             new FakePluginTask(key: "FailKey", body: (_, _) => throw new InvalidOperationException("boom")),
             new PluginTaskSerializationGate(NullLogger<PluginTaskSerializationGate>.Instance),
             registry,
@@ -134,7 +134,7 @@ public sealed class ScheduledTaskAdapterTests
 
         var blockerTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first = new ScheduledTaskAdapter(
+        var first = new TestScheduledTaskAdapter(
             new FakePluginTask(name: "First task", body: (_, _) =>
             {
                 firstStarted.TrySetResult();
@@ -143,7 +143,7 @@ public sealed class ScheduledTaskAdapterTests
             gate,
             new PluginTaskProgressRegistry(),
             new NullLoggerFactoryAdapter(new FakeLogger()));
-        var second = new ScheduledTaskAdapter(
+        var second = new TestScheduledTaskAdapter(
             new FakePluginTask(name: "Second task", key: "SecondTask"),
             gate,
             new PluginTaskProgressRegistry(),

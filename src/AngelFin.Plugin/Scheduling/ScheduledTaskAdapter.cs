@@ -28,7 +28,7 @@ namespace AngelFin.Plugin.Scheduling;
 ///
 /// Register with <see cref="AngelFinSchedulingServiceCollectionExtensions.AddAngelFinScheduledTask{TTask}"/>.
 /// </summary>
-public sealed class ScheduledTaskAdapter : IScheduledTask
+public abstract class ScheduledTaskAdapter : IScheduledTask
 {
     private readonly IPluginScheduledTask _inner;
     private readonly PluginTaskSerializationGate _gate;

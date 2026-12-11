@@ -40,8 +40,11 @@ public sealed class SubtitleAcquisitionOptions
     /// <summary>
     /// Short timeout for embedded-SRT extraction. Jellyfin subtitle extraction can hang on
     /// large files; on timeout the acquisition falls back to subtitlecat immediately.
+    /// 15s (live validation 2026-12-11): a cold ASS→SRT conversion on a feature-length
+    /// movie exceeds 5s — the warm-cache retry succeeded only after the fallback burned
+    /// its subtitlecat attempts.
     /// </summary>
-    public TimeSpan EmbeddedExtractionTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    public TimeSpan EmbeddedExtractionTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>Timeout for each subtitlecat HTTP request (search / detail / download).</summary>
     public TimeSpan SubtitlecatRequestTimeout { get; init; } = TimeSpan.FromSeconds(15);
