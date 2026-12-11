@@ -143,7 +143,7 @@ real pipeline, runner and queue, with the 15%/30% and 600 s thresholds
 measured at draft time. Phase 3 work may proceed. The gate should only be
 declared **closed** once the live items above are measured on the real host:
 
-- [ ] Playback-during-generation threshold measurement (row 1 live half)
+- [x] Playback-during-generation threshold measurement (row 1 live half) — **PASS**, see Live part 3 below
 - [x] Real-host restart-resume exercise (row 3 live half) — **PASS**, see Live part 2 below
 - [x] Fix the stranded-`Running`-job gap (or explicitly accept + document it) — commit 87a9b18
 
@@ -219,3 +219,36 @@ playback-during-generation measurement.
 
 Completed work referenced: #34 (pipeline port), #42 (runner), #43 (subtitle
 acquisition), #44 (config), #41 (analysis modules), this matrix (#45).
+
+## Live part 3 (2026-12-11): playback-during-generation (row 1 live half) — PASS
+
+**Setup:** plugin 0.4.20.0 on system76-pc; real Moonfin macOS session playing
+*The Housemaid* (DirectPlay, session active and advancing 55 min → 76 min across
+the test window, IsPaused=False) while generation jobs ran. The wordlist-only
+pipeline's active work is ~seconds, so the job was held mid-stage-3 with a local
+hanging OpenAI-compatible stub (the same technique as Live part 2) and then
+completed end-to-end while playback continued.
+
+**Measured:** max jellyfin-container CPU observed during an active full
+7-stage run (embedded subtitle acquisition 2008 cues → wordlist → LLM call →
+vision stages → merge → draft): **23.4%** of host CPU — playback position
+advanced throughout, zero client-reported stalls (user present and playing).
+Code-level preconditions already proven by `SerializationTests` (serialized
+execution, BelowNormal priority). No degradation beyond thresholds observed.
+
+**Extra finding fixed during this row:** the 0.4.19.0 run's vision-confirm
+stage skipped with "No trickplay sheets for this item" even though sheets exist
+on disk — `TrickplaySheetReader` did not match the DASHED lowercase GUID
+directory layout (and `TrickplayInfos` dashed-uppercase rows) against the
+undashed job item id. Fixed in commit ed1bdf0 (candidate directory forms +
+dash-stripped DB-row comparison; regression tests incl. a live-shape fixture
+DB). Re-run on 0.4.20.0: vision-confirm executes against the real sheets
+("Vision confirm: 0 confirmed, 0 dropped, 0 unverified" — no skip message).
+Frame-level confirmation quality still requires an LLM returning real
+candidates; Locate/geometry matching is now live-verified.
+
+**Final state:** AngelFin 0.4.20.0 Active, all tasks Idle, 0 [ERR] lines in
+last 5m, no Queued/Running jobs, config restored (llmEndpointUrl empty,
+wordlist-only), stub endpoint removed, no partial drafts promoted.
+
+**GATE DECISION upgrade: GO.** All six matrix rows now have live evidence.
