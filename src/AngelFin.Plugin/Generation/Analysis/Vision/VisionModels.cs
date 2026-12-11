@@ -1,0 +1,31 @@
+using AngelFin.Plugin.Filters;
+
+namespace AngelFin.Plugin.Generation.Analysis.Vision;
+
+/// <summary>
+/// Outcome of the stage-2 vision confirmation pass (PLG-100a, port of the
+/// legacy TS <c>visionConfirmEntries</c> return shape): the surviving entries
+/// (dropped false alarms removed, confirmed entries rewritten in place) plus
+/// the three counters.
+/// </summary>
+public sealed record VisionConfirmResult(
+    IReadOnlyList<FilterEntry> Entries,
+    int Confirmed,
+    int Dropped,
+    int Unverified);
+
+/// <summary>
+/// One whole-movie sweep hit with ABSOLUTE timestamps. Timestamps are
+/// computed from the sheet set's ACTUAL geometry — never from Jellyfin
+/// defaults: <c>tileIndex = sheetIndex * tilesPerSheet + (row - 1) * cols +
+/// (col - 1)</c>, <c>StartMs = tileIndex * IntervalMs</c>,
+/// <c>EndMs = StartMs + IntervalMs</c>, where <c>tilesPerSheet</c> is
+/// <c>TileWidth * TileHeight</c> of the <c>TrickplaySheetSet</c> (grid
+/// columns x grid rows, not pixel sizes).
+/// </summary>
+public sealed record VisionSweepHit(
+    long StartMs,
+    long EndMs,
+    string Type,
+    double Confidence,
+    string Description);
