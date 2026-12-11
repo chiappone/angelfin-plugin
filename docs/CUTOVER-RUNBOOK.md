@@ -56,5 +56,20 @@ claim, so a report-only plugin hands enforcement back to a running watcher.
 
 ## 4. Rollback test record
 
-- Date/ver: _pending live test_
-- Result: _pending — single-execution verified both directions_
+- **2026-12-11, plugin 0.4.14 live, app @ 346747c** — PASSED both directions.
+- **Cutover**: watcher disabled (env gate rebuilt into angelfin container, 0
+  watcher log lines); user played The Housemaid on Moonfin → plugin resolved
+  `mode=enforce`, executed `SKIP: seek → 3428500 ms` (18:29:49); app log
+  showed zero mute/seek activity; `/AngelFin/claims` listed exactly the
+  playing session. Single executor confirmed.
+- **Rollback**: `ANGELFIN_MUTE_WATCHER=1` restored → watcher started and
+  stood down while the claim existed (`plugin claims 1 session(s) — standing
+  down`). User switched admin to report-only + restarted the title → plugin
+  logged `ReportOnly: would have SKIPPED ... (no command executed)` and the
+  **watcher became sole executor** (`skipped 3318s–3428s`, `muted @ 3320s`,
+  `unmuted @ 3430s`). NOTE (documented limitation): the watcher ignores
+  per-user prefs — with it enabled it enforces the app-DB filter for every
+  user. Mode flipped back to enforce → plugin resumed enforcement
+  (SKIP + command sent, 18:36:04). Zero double-execution in any phase.
+- Steady state: `ANGELFIN_MUTE_WATCHER=1` commented out in compose
+  (rollback = uncomment + `docker compose up -d`).
