@@ -1,0 +1,143 @@
+namespace AngelFin.Plugin.Generation.Subtitles;
+
+/// <summary>
+/// Subtitle acquisition orchestration (PLG-107, spec §6.3): embedded-SRT extraction with a
+/// short timeout, falling back to subtitlecat immediately; subtitlecat results are gated on
+/// an English-likelihood heuristic because uploads are labeled by *claimed* language and
+/// mislabels happen — a rejected candidate falls through to the next result.
+/// </summary>
+public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
+{
+    private readonly IEmbeddedSubtitleProvider? _embedded;
+    private readonly ISubtitlecatClient? _subtitlecat;
+    private readonly SubtitleAcquisitionOptions _options;
+    private readonly Action<string>? _log;
+
+    public SubtitleAcquisitionService(
+        IEmbeddedSubtitleProvider? embeddedProvider = null,
+        ISubtitlecatClient? subtitlecatClient = null,
+        SubtitleAcquisitionOptions? options = null,
+        Action<string>? log = null)
+    {
+        _embedded = embeddedProvider;
+        _subtitlecat = subtitlecatClient;
+        _options = options ?? new SubtitleAcquisitionOptions();
+        _log = log;
+    }
+
+    public async Task<SubtitleAcquisitionResult> AcquireAsync(
+        SubtitleAcquisitionRequest request, CancellationToken cancellationToken = default)
+    {
+        // 1. Embedded extraction — cut off by the short timeout on a hanging source,
+        //    fallback triggers immediately (spec §6.3).
+        if (_embedded is not null)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(_options.EmbeddedExtractionTimeout);
+            try
+            {
+                var extraction = await _embedded.ExtractAsync(request.Title, cts.Token).ConfigureAwait(false);
+                if (extraction is not null && !string.IsNullOrWhiteSpace(extraction.Text))
+                {
+                    return new SubtitleAcquisitionResult(
+                        extraction.Text, SubtitleAcquisitionSource.Embedded, extraction.TrackIndex);
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _log?.Invoke("[gen-filter] Embedded subtitle extraction timed out; falling back to subtitlecat");
+            }
+        }
+
+        if (!_options.SubtitleFallbackEnabled || _subtitlecat is null)
+        {
+            return SubtitleAcquisitionResult.Empty;
+        }
+
+        // 2. subtitlecat fallback.
+        var results = await _subtitlecat.SearchAsync(request.Title, cancellationToken).ConfigureAwait(false);
+        if (results.Count == 0)
+        {
+            return SubtitleAcquisitionResult.Empty;
+        }
+
+        // Prefer results whose *claimed* source language matches, then by language count.
+        var sorted = results
+            .OrderBy(r => r.SourceLang is not null && SubtitlecatClient.LangMatches(r.SourceLang, request.PreferredLanguage) ? 0 : 1)
+            .ThenByDescending(r => r.LangCount ?? 0)
+            .ToList();
+
+        foreach (var result in sorted.Take(_options.MaxSubtitlecatResults))
+        {
+            _log?.Invoke($"[subtitlecat] Trying: \"{result.Name}\" (source={result.SourceLang}, langs={result.LangCount})");
+            var text = await FetchFromDetailPageAsync(result.Url, request.PreferredLanguage, cancellationToken)
+                .ConfigureAwait(false);
+            if (text is null)
+            {
+                continue;
+            }
+
+            // Verify the text actually matches the preferred language — subtitlecat labels
+            // uploads by claimed language and mislabels happen; non-matching text produces
+            // zero classifier hits downstream, silently.
+            if (SubtitlecatClient.LangMatches(request.PreferredLanguage, "english") &&
+                !EnglishLikelihoodGate.LooksLikeEnglish(text))
+            {
+                _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": labeled {request.PreferredLanguage} but text is not English — trying next result");
+                continue;
+            }
+
+            return new SubtitleAcquisitionResult(text, SubtitleAcquisitionSource.Subtitlecat, SubtitlecatDetailUrl: result.Url);
+        }
+
+        _log?.Invoke($"[subtitlecat] No subtitles found for \"{request.Title}\" in {request.PreferredLanguage}");
+        return SubtitleAcquisitionResult.Empty;
+    }
+
+    private async Task<string?> FetchFromDetailPageAsync(string detailUrl, string preferredLanguage, CancellationToken cancellationToken)
+    {
+        var languages = await _subtitlecat!.GetLanguagesAsync(detailUrl, cancellationToken).ConfigureAwait(false);
+        if (languages.Count == 0)
+        {
+            return null;
+        }
+
+        // 1. Exact language match.
+        SubtitlecatLanguage? exactMatch = null;
+        foreach (var language in languages)
+        {
+            if (SubtitlecatClient.LangMatches(language.LangCode, preferredLanguage) ||
+                SubtitlecatClient.LangMatches(language.Lang, preferredLanguage))
+            {
+                exactMatch = language;
+                break;
+            }
+        }
+
+        if (exactMatch is not null)
+        {
+            _log?.Invoke($"[subtitlecat] Downloading {exactMatch.Lang} ({exactMatch.LangCode}) from {detailUrl}");
+            var text = await _subtitlecat.DownloadSrtAsync(exactMatch.Url, cancellationToken).ConfigureAwait(false);
+            if (text is not null)
+            {
+                return text;
+            }
+        }
+
+        // 2. Fallback: the source/original subtitle.
+        var source = languages.FirstOrDefault(l => l.IsSource);
+        if (source is not null && !ReferenceEquals(source, exactMatch))
+        {
+            _log?.Invoke($"[subtitlecat] Falling back to source: {source.Lang} ({source.LangCode})");
+            var text = await _subtitlecat.DownloadSrtAsync(source.Url, cancellationToken).ConfigureAwait(false);
+            if (text is not null)
+            {
+                return text;
+            }
+        }
+
+        // 3. Last resort: first available.
+        _log?.Invoke($"[subtitlecat] Last resort: downloading first available ({languages[0].Lang})");
+        return await _subtitlecat.DownloadSrtAsync(languages[0].Url, cancellationToken).ConfigureAwait(false);
+    }
+}

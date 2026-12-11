@@ -1,0 +1,266 @@
+using AngelFin.Plugin.Generation.Subtitles;
+
+namespace AngelFin.Plugin.Tests.Generation.Subtitles;
+
+public sealed class SubtitleAcquisitionServiceTests
+{
+    private const string GoodEnglishSrt =
+        "1\n00:00:01,000 --> 00:00:02,000\nWhat are you doing here with all of them?\n\n" +
+        "2\n00:00:03,000 --> 00:00:04,000\nI don't know, he said that we were not going to have it.\n\n" +
+        "3\n00:00:05,000 --> 00:00:06,000\nShe was there when they found the one thing you can see.\n\n" +
+        "4\n00:00:07,000 --> 00:00:08,000\nSo get it done, this is what we came for at the end.\n\n";
+
+    private const string ArabicSrt =
+        "1\n00:00:01,000 --> 00:00:02,000\nلا أعرف ماذا تريد مني الآن\n\n" +
+        "2\n00:00:03,000 --> 00:00:04,000\nهذا ليس ما قلته لك من قبل\n\n" +
+        "3\n00:00:05,000 --> 00:00:06,000\nذهب إلى هناك مع كل ما لديه\n\n" +
+        "4\n00:00:07,000 --> 00:00:08,000\nقال إنها كانت في ذلك المكان\n\n";
+
+    private sealed class StubEmbeddedProvider(string? text) : IEmbeddedSubtitleProvider
+    {
+        public Task<EmbeddedSubtitleExtraction?> ExtractAsync(string title, CancellationToken cancellationToken = default) =>
+            Task.FromResult(text is null ? null : new EmbeddedSubtitleExtraction(text, 3));
+    }
+
+    /// <summary>Never completes on its own — the cancellation token (timeout) must cut it off.</summary>
+    private sealed class StalledEmbeddedProvider : IEmbeddedSubtitleProvider
+    {
+        public bool CancelledObserved;
+
+        public async Task<EmbeddedSubtitleExtraction?> ExtractAsync(string title, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                return null;
+            }
+            catch (OperationCanceledException)
+            {
+                CancelledObserved = true;
+                throw;
+            }
+        }
+    }
+
+    private sealed class StubSubtitlecatClient(
+        IReadOnlyList<SubtitlecatResult> results,
+        Dictionary<string, string> detailPages,
+        Dictionary<string, string> downloads) : ISubtitlecatClient
+    {
+        public List<string> SearchedTitles { get; } = [];
+        public List<string> RequestedDetailUrls { get; } = [];
+
+        public Task<IReadOnlyList<SubtitlecatResult>> SearchAsync(string title, CancellationToken cancellationToken = default)
+        {
+            SearchedTitles.Add(title);
+            return Task.FromResult(results);
+        }
+
+        public Task<IReadOnlyList<SubtitlecatLanguage>> GetLanguagesAsync(string detailUrl, CancellationToken cancellationToken = default)
+        {
+            RequestedDetailUrls.Add(detailUrl);
+            var html = detailPages.GetValueOrDefault(detailUrl, string.Empty);
+            return Task.FromResult(SubtitlecatClient.ParseDetailLanguages(html));
+        }
+
+        public Task<string?> DownloadSrtAsync(string url, CancellationToken cancellationToken = default) =>
+            Task.FromResult(downloads.TryGetValue(url, out var text) ? text : null);
+    }
+
+    private sealed class SubtitlecatClientStubBuilder
+    {
+        private readonly List<SubtitlecatResult> _results = [];
+        private readonly Dictionary<string, string> _detailPages = [];
+        private readonly Dictionary<string, string> _downloads = [];
+
+        public SubtitlecatClientStubBuilder Result(string id, string name, string url, string? sourceLang = null, int? langCount = null)
+        {
+            _results.Add(new SubtitlecatResult(id, name, url, sourceLang, langCount));
+            return this;
+        }
+
+        public SubtitlecatClientStubBuilder DetailPage(string url, string html)
+        {
+            _detailPages[url] = html;
+            return this;
+        }
+
+        public SubtitlecatClientStubBuilder Download(string url, string text)
+        {
+            _downloads[url] = text;
+            return this;
+        }
+
+        public StubSubtitlecatClient Build() => new(_results, _detailPages, _downloads);
+    }
+
+    private static SubtitlecatClientStubBuilder Builder() => new();
+
+    /// <summary>Detail-page fixture whose srt href/id matches the candidate id under test.</summary>
+    private static string DetailPageFor(string id) =>
+        $"""<div class="sub-single"><span>English</span><span><a href="/subs/{id}/movie-{id}-en.srt">download</a></span></div>""";
+
+    private static string DownloadUrlFor(string id) => $"https://subtitlecat.com/subs/{id}/movie-{id}-en.srt";
+
+    [Fact]
+    public async Task EmbeddedExtraction_OnTimeout_FallsBackToSubtitlecat()
+    {
+        var stalled = new StalledEmbeddedProvider();
+        var client = Builder()
+            .Result("1", "Movie", "https://subtitlecat.com/subs/1/movie.html")
+            .DetailPage("https://subtitlecat.com/subs/1/movie.html", DetailPageFor("1"))
+            .Download(DownloadUrlFor("1"), GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(
+            stalled,
+            client,
+            new SubtitleAcquisitionOptions { EmbeddedExtractionTimeout = TimeSpan.FromMilliseconds(100) });
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+
+        Assert.True(stalled.CancelledObserved, "extraction must be cancelled by the short timeout");
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+        Assert.Single(client.SearchedTitles); // fallback must trigger immediately after the timeout
+    }
+
+    [Fact]
+    public async Task EmbeddedExtraction_Success_DoesNotTouchSubtitlecat()
+    {
+        var client = Builder().Build();
+        var service = new SubtitleAcquisitionService(new StubEmbeddedProvider(GoodEnglishSrt), client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+
+        Assert.Equal(SubtitleAcquisitionSource.Embedded, result.Source);
+        Assert.Equal(3, result.EmbeddedTrackIndex);
+        Assert.Empty(client.SearchedTitles);
+    }
+
+    [Fact]
+    public async Task MislabeledNonEnglishUpload_IsRejectedAndNextResultIsTried()
+    {
+        // Fixture from the observed subtitlecat mislabel: Arabic upload claimed as English.
+        var client = Builder()
+            .Result("111", "Arabic upload", "https://subtitlecat.com/subs/111/a.html", sourceLang: "English", langCount: 8)
+            .Result("222", "Real English", "https://subtitlecat.com/subs/222/b.html", sourceLang: "English", langCount: 5)
+            .DetailPage("https://subtitlecat.com/subs/111/a.html", DetailPageFor("111"))
+            .Download(DownloadUrlFor("111"), ArabicSrt)
+            .DetailPage("https://subtitlecat.com/subs/222/b.html", DetailPageFor("222"))
+            .Download(DownloadUrlFor("222"), GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal("https://subtitlecat.com/subs/222/b.html", result.SubtitlecatDetailUrl);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+    }
+
+    [Fact]
+    public async Task AllCandidatesRejectedByGate_ReturnsEmpty()
+    {
+        var client = Builder()
+            .Result("111", "Mislabel A", "https://subtitlecat.com/subs/111/a.html", sourceLang: "English")
+            .DetailPage("https://subtitlecat.com/subs/111/a.html", DetailPageFor("111"))
+            .Download(DownloadUrlFor("111"), ArabicSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+
+        Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
+        Assert.Null(result.SubtitleText);
+    }
+
+    [Fact]
+    public async Task SourceLanguageMatchAndLanguageCount_SortCandidates()
+    {
+        // "222" has claimed-English source; "111" has more languages but no source match.
+        var client = Builder()
+            .Result("111", "No match", "https://subtitlecat.com/subs/111/a.html", sourceLang: "Spanish", langCount: 9)
+            .Result("222", "English source", "https://subtitlecat.com/subs/222/b.html", sourceLang: "English", langCount: 2)
+            .DetailPage("https://subtitlecat.com/subs/222/b.html", DetailPageFor("222"))
+            .Download(DownloadUrlFor("222"), GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+
+        Assert.Equal("https://subtitlecat.com/subs/222/b.html", result.SubtitlecatDetailUrl);
+    }
+
+    [Fact]
+    public async Task FallbackDisabled_ReturnsEmptyWithoutNetwork()
+    {
+        var client = Builder().Build();
+        var service = new SubtitleAcquisitionService(
+            null, client, new SubtitleAcquisitionOptions { SubtitleFallbackEnabled = false });
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+
+        Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
+        Assert.Empty(client.SearchedTitles);
+    }
+
+    [Fact]
+    public async Task MaxResults_LimitsCandidatesTried()
+    {
+        var client = Builder()
+            .Result("1", "A", "https://subtitlecat.com/subs/1/a.html", sourceLang: "English")
+            .Result("2", "B", "https://subtitlecat.com/subs/2/b.html", sourceLang: "English")
+            .Result("3", "C", "https://subtitlecat.com/subs/3/c.html", sourceLang: "English")
+            .Result("4", "D", "https://subtitlecat.com/subs/4/d.html", sourceLang: "English")
+            .DetailPage("https://subtitlecat.com/subs/1/a.html", DetailPageFor("1"))
+            .Download(DownloadUrlFor("1"), ArabicSrt)
+            .DetailPage("https://subtitlecat.com/subs/2/b.html", DetailPageFor("2"))
+            .Download(DownloadUrlFor("2"), ArabicSrt)
+            .DetailPage("https://subtitlecat.com/subs/3/c.html", DetailPageFor("3"))
+            .Download(DownloadUrlFor("3"), ArabicSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(
+            null, client, new SubtitleAcquisitionOptions { MaxSubtitlecatResults = 3 });
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+
+        Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
+        // Only the top 3 sorted candidates were tried; the 4th result was never fetched.
+        Assert.Equal(3, client.RequestedDetailUrls.Count);
+    }
+
+    [Fact]
+    public void SelectSubtitleStream_PrefersEnglishSdhThenEnglishThenFirstText()
+    {
+        var streams = new[]
+        {
+            new SubtitleMediaStream(0, "en", "Forced", IsTextSubtitleStream: false, DeliveryUrl: null),
+            new SubtitleMediaStream(1, "fr", "French SDH", IsTextSubtitleStream: true, DeliveryUrl: "/x.srt"),
+            new SubtitleMediaStream(2, "en", "English", IsTextSubtitleStream: true, DeliveryUrl: "/e.srt"),
+            new SubtitleMediaStream(3, "en", "English SDH", IsTextSubtitleStream: true, DeliveryUrl: "/sdh.srt"),
+        };
+
+        Assert.Equal(3, Select(streams)!.Index);
+
+        var noSdh = new[]
+        {
+            new SubtitleMediaStream(1, "fr", "French", IsTextSubtitleStream: true, DeliveryUrl: null),
+            new SubtitleMediaStream(2, "en", "English", IsTextSubtitleStream: true, DeliveryUrl: null),
+        };
+        Assert.Equal(2, Select(noSdh)!.Index);
+
+        var onlyText = new[]
+        {
+            new SubtitleMediaStream(1, "fr", "French", IsTextSubtitleStream: true, DeliveryUrl: null),
+        };
+        Assert.Equal(1, Select(onlyText)!.Index);
+
+        Assert.Null(Select(
+        [
+            new SubtitleMediaStream(0, "en", "Graphic", IsTextSubtitleStream: false, DeliveryUrl: null),
+        ]));
+    }
+
+    private static SubtitleMediaStream? Select(IEnumerable<SubtitleMediaStream> streams) =>
+        JellyfinEmbeddedSubtitleProvider.SelectSubtitleStream(streams);
+}
