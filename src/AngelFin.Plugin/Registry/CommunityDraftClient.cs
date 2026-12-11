@@ -157,7 +157,9 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
         string filterId, string jsonDocument, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filterId);
-        using var content = new StringContent(BuildEnvelope(jsonDocument), System.Text.Encoding.UTF8, "application/json");
+        // §8.1: plugin (machine-generated) submissions land PENDING_REVIEW — always
+        // mark the provenance so the registry queues it for review.
+        using var content = new StringContent(BuildEnvelope(jsonDocument, viaPlugin: true), System.Text.Encoding.UTF8, "application/json");
         var response = await _http
             .PostAsync($"api/registry/v1/filters/{Uri.EscapeDataString(filterId)}/revisions", content, cancellationToken)
             .ConfigureAwait(false);

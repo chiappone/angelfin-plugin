@@ -198,7 +198,7 @@ public sealed class CommunityDraftClientTests
     }
 
     [Fact]
-    public async Task PublishRevisionAsync_PostsToFilterRevisions_WithoutViaField()
+    public async Task PublishRevisionAsync_PostsToFilterRevisions_WithViaPlugin()
     {
         var (client, handler) = NewClient();
         handler.Responder = _ => (HttpStatusCode.OK,
@@ -214,7 +214,9 @@ public sealed class CommunityDraftClientTests
 
         using var body = JsonDocument.Parse(request.Body!);
         Assert.True(body.RootElement.TryGetProperty("document", out _));
-        Assert.False(body.RootElement.TryGetProperty("via", out _));
+        // §8.1: machine-generated revisions must land PENDING_REVIEW — via:"plugin" required.
+        Assert.True(body.RootElement.TryGetProperty("via", out var via));
+        Assert.Equal("plugin", via.GetString());
     }
 
     [Fact]
