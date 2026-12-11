@@ -156,10 +156,10 @@
 </div>
 <style>
 #AngelFinSettingsPage #afSettingsRoot {
-  --af-panel: #171a23;
-  --af-panel-2: #1d212c;
-  --af-input: #1f232d;
-  --af-border: #2a2f3c;
+  --af-panel: #23252b;
+  --af-panel-2: #282a31;
+  --af-input: #2a2c33;
+  --af-border: #33353c;
   --af-accent: #00a4dc;
   --af-accent-bright: #22b8e6;
   --af-text: #e8eaf0;
@@ -168,7 +168,7 @@
   display: flex;
   gap: 18px;
   width: 100%;
-  padding: 16px 0 8px;
+  padding: 16px 28px 8px 28px;
   box-sizing: border-box;
   align-items: flex-start;
   color: var(--af-text);
@@ -176,6 +176,8 @@
   font-size: 14px;
 }
 #AngelFinSettingsPage #afSettingsRoot * { box-sizing: border-box; }
+/* The dashboard shell caps every form at 54em (~750px) — override so the settings column spans */
+#AngelFinSettingsPage #AfCfgForm { max-width: none !important; width: 100%; }
 #AngelFinSettingsPage #afSidebar { flex: 0 0 200px; background: var(--af-panel); border: 1px solid var(--af-border); border-radius: 10px; padding: 14px 10px; position: sticky; top: 16px; }
 #AngelFinSettingsPage #afBrand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 12px; }
 #AngelFinSettingsPage #afBrand svg { flex: 0 0 auto; }
