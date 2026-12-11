@@ -1,0 +1,247 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using AngelFin.Plugin.Api;
+using AngelFin.Plugin.Generation.Config;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+
+namespace AngelFin.Plugin.Tests.Generation.Config;
+
+public sealed class AngelFinGenerationConfigControllerTests : IDisposable
+{
+    private readonly string _directory = Path.Combine(
+        Path.GetTempPath(), "angelfin-genconfig-ctrl-tests-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        AngelFinGenerationConfigRuntime.ConfigStore = null;
+        AngelFinGenerationConfigRuntime.ProbeFactory =
+            () => new LlmModelProbe(new HttpClient());
+        if (Directory.Exists(_directory))
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+    }
+
+    private AngelFinGenerationConfigController NewController(GenerationConfigStore? store = null)
+    {
+        AngelFinGenerationConfigRuntime.ConfigStore = store ?? new GenerationConfigStore(_directory);
+        return new AngelFinGenerationConfigController();
+    }
+
+    [Fact]
+    public async Task SaveAndRead_JsonBody_PersistsAndReportsConcurrencyFixed()
+    {
+        var controller = NewController();
+        var body = """
+            {"llmEndpointUrl":"http://localhost:11434/v1","llmModel":"qwen3:8b",
+             "visionConfirmEnabled":false,"visionSweepEnabled":false,
+             "subtitleFallbackEnabled":false,
+             "categoryScope":{"language":true,"violence":false},
+             "externalInferenceConsent":true,"generationEnabled":true}
+            """;
+        using var content = new StringContent(body, Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
+
+        var save = await controller.SaveConfig();
+        var ok = Assert.IsType<OkObjectResult>(save);
+        var saved = JsonSerializer.Serialize(ok.Value);
+        Assert.Contains("\"generationEnabled\":true", saved);
+        Assert.Contains("\"generationConcurrency\":1", saved);
+
+        var get = Assert.IsType<OkObjectResult>(controller.GetConfig());
+        var read = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Serialize(get.Value));
+        Assert.Equal("http://localhost:11434/v1", read.GetProperty("llmEndpointUrl").GetString());
+        Assert.Equal("qwen3:8b", read.GetProperty("llmModel").GetString());
+        Assert.False(read.GetProperty("visionConfirmEnabled").GetBoolean());
+        Assert.False(read.GetProperty("visionSweepEnabled").GetBoolean());
+        Assert.False(read.GetProperty("subtitleFallbackEnabled").GetBoolean());
+        Assert.False(read.GetProperty("categoryScope").GetProperty("violence").GetBoolean());
+        Assert.True(read.GetProperty("persisted").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Save_WithoutConsent_RejectsGenerationToggle()
+    {
+        var controller = NewController();
+        using var content = new StringContent("""{"generationEnabled":true}""", Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
+
+        var result = await controller.SaveConfig();
+
+        var bad = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Contains("consent", JsonSerializer.Serialize(bad.Value), StringComparison.OrdinalIgnoreCase);
+        Assert.False(AngelFinGenerationConfigRuntime.ConfigStore!.Get().GenerationEnabled);
+    }
+
+    [Fact]
+    public async Task Save_WithConsentAndToggleTogether_Succeeds()
+    {
+        var controller = NewController();
+        using var content = new StringContent(
+            """{"externalInferenceConsent":true,"generationEnabled":true,"llmEndpointUrl":"http://llm/v1"}""",
+            Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
+
+        var result = await controller.SaveConfig();
+
+        Assert.IsType<OkObjectResult>(result);
+        var config = AngelFinGenerationConfigRuntime.ConfigStore!.Get();
+        Assert.True(config.GenerationEnabled);
+        Assert.True(config.LlmGenerationReady);
+    }
+
+    [Fact]
+    public async Task Save_InvalidEndpoint_Rejects()
+    {
+        var controller = NewController();
+        using var content = new StringContent("""{"llmEndpointUrl":"ftp://bad"}""", Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
+
+        Assert.IsType<BadRequestObjectResult>(await controller.SaveConfig());
+    }
+
+    [Fact]
+    public async Task Save_EmptyEndpoint_IsAllowed_WordlistOnlyPath()
+    {
+        var controller = NewController();
+        using var content = new StringContent("""{"llmEndpointUrl":""}""", Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
+
+        Assert.IsType<OkObjectResult>(await controller.SaveConfig());
+        Assert.False(AngelFinGenerationConfigRuntime.ConfigStore!.Get().HasLlmEndpoint);
+    }
+
+    [Fact]
+    public async Task Save_ConcurrencyField_IsIgnored_DisplayOnlyFixedAt1()
+    {
+        var controller = NewController();
+        using var content = new StringContent("""{"generationConcurrency":8}""", Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
+
+        var ok = Assert.IsType<OkObjectResult>(await controller.SaveConfig());
+        var read = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Serialize(ok.Value));
+        Assert.Equal(1, read.GetProperty("generationConcurrency").GetInt32());
+    }
+
+    [Fact]
+    public async Task Save_FormBody_IsAccepted()
+    {
+        var controller = NewController();
+        controller.ControllerContext.HttpContext = HttpTestContext.WithForm(new Dictionary<string, string>
+        {
+            ["llmModel"] = "m1",
+            ["externalInferenceConsent"] = "true"
+        });
+
+        Assert.IsType<OkObjectResult>(await controller.SaveConfig());
+        Assert.Equal("m1", AngelFinGenerationConfigRuntime.ConfigStore!.Get().LlmModel);
+    }
+
+    [Fact]
+    public async Task Save_UninitializedStore_Returns503()
+    {
+        AngelFinGenerationConfigRuntime.ConfigStore = null;
+        var controller = new AngelFinGenerationConfigController();
+        controller.ControllerContext.HttpContext =
+            HttpTestContext.WithBody(new StringContent("{}", Encoding.UTF8, "application/json"));
+
+        var result = await controller.SaveConfig();
+        Assert.IsType<ObjectResult>(result);
+        Assert.Equal(503, ((ObjectResult)result).StatusCode);
+    }
+
+    [Fact]
+    public void Get_UninitializedStore_ReturnsDefaultsNotPersisted()
+    {
+        AngelFinGenerationConfigRuntime.ConfigStore = null;
+        var controller = new AngelFinGenerationConfigController();
+        controller.ControllerContext.HttpContext = HttpTestContext.WithoutBody();
+
+        var ok = Assert.IsType<OkObjectResult>(controller.GetConfig());
+        var read = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Serialize(ok.Value));
+        Assert.False(read.GetProperty("persisted").GetBoolean());
+        Assert.False(read.GetProperty("generationEnabled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ProbeModels_UsesFormBaseUrl_AndNeverStoresApiKey()
+    {
+        var handler = new RecordingHandler();
+        AngelFinGenerationConfigRuntime.ProbeFactory = () => new LlmModelProbe(new HttpClient(handler));
+        var controller = NewController();
+        controller.ControllerContext.HttpContext = HttpTestContext.WithForm(new Dictionary<string, string>
+        {
+            ["baseUrl"] = "http://llm.local/v1/",
+            ["apiKey"] = "sk-super-secret"
+        });
+
+        var result = Assert.IsType<OkObjectResult>(await controller.ProbeModels());
+        var read = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Serialize(result.Value));
+        Assert.True(read.GetProperty("ok").GetBoolean());
+        Assert.Equal("m1", read.GetProperty("selectedModel").GetString());
+        Assert.Equal("http://llm.local/v1/models", handler.LastUri);
+        Assert.Equal("Bearer sk-super-secret", handler.LastAuth);
+        // The API key is used for the request only: never persisted, never echoed.
+        Assert.DoesNotContain("sk-super-secret", JsonSerializer.Serialize(AngelFinGenerationConfigRuntime.ConfigStore!.Get()));
+        Assert.DoesNotContain("sk-super-secret", JsonSerializer.Serialize(result.Value));
+    }
+
+    [Fact]
+    public void TryApply_RejectsBadCategoryScopeJson()
+    {
+        var controller = new AngelFinGenerationConfigController();
+
+        var ok = controller.TryApply(
+            new GenerationConfig(),
+            new Dictionary<string, string> { ["categoryScope"] = "[not an object]" },
+            out var error);
+
+        Assert.False(ok);
+        Assert.NotNull(error);
+    }
+
+    private sealed class RecordingHandler : HttpMessageHandler
+    {
+        public string? LastUri;
+        public string? LastAuth;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            LastUri = request.RequestUri!.ToString();
+            LastAuth = request.Headers.Authorization?.ToString();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":[{"id":"m1"}]}""", Encoding.UTF8, "application/json")
+            });
+        }
+    }
+}
+
+/// <summary>Builds a minimal ControllerContext with a prepared HttpRequest.</summary>
+internal static class HttpTestContext
+{
+    public static DefaultHttpContext WithBody(HttpContent content)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.ContentType = content.Headers.ContentType?.ToString() ?? "application/json";
+        context.Request.Body = content.ReadAsStreamAsync().GetAwaiter().GetResult();
+        return context;
+    }
+
+    public static DefaultHttpContext WithForm(Dictionary<string, string> fields)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.ContentType = "application/x-www-form-urlencoded";
+        context.Request.Form = new Microsoft.AspNetCore.Http.FormCollection(
+            fields.ToDictionary(kv => kv.Key, kv => new Microsoft.Extensions.Primitives.StringValues(kv.Value)));
+        return context;
+    }
+
+    public static DefaultHttpContext WithoutBody()
+    {
+        var context = new DefaultHttpContext();
+        return context;
+    }
+}
