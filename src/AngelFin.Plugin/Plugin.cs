@@ -9,7 +9,10 @@ using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Plugins;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
+using AngelFin.Plugin.Discovery;
 using AngelFin.Plugin.Matching;
+using AngelFin.Plugin.Scheduling;
 
 namespace AngelFin.Plugin;
 
@@ -19,7 +22,10 @@ namespace AngelFin.Plugin;
 /// pipeline: session events → playback clock → plan compiler → mute/skip
 /// engines → Jellyfin session commands (Mute/Unmute/Seek).
 /// </summary>
-public class AngelFinPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
+public class AngelFinPlugin :
+    BasePlugin<PluginConfiguration>,
+    IHasWebPages,
+    IPluginServiceRegistrator
 {
     public const string PluginGuid = "b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10";
 
@@ -149,6 +155,32 @@ public class AngelFinPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
         {
             logger.LogInformation("AngelFin playback enforcement is DISABLED by configuration.");
         }
+    }
+
+    /// <summary>
+    /// PLG-044: plugin scheduled-task host wiring. Registers the shared
+    /// scheduling core (serialization gate + dashboard progress registry) and
+    /// every plugin-owned task as a Jellyfin <c>IScheduledTask</c> via the
+    /// reusable <see cref="ScheduledTaskAdapter"/> wrapper pattern. New tasks
+    /// are added by writing a Jellyfin-agnostic <c>IPluginScheduledTask</c>
+    /// and calling <c>AddAngelFinScheduledTask&lt;T&gt;</c> here.
+    /// </summary>
+    public void RegisterServices(IServiceCollection services, MediaBrowser.Controller.IServerApplicationHost applicationHost)
+    {
+        services.AddAngelFinSchedulingCore();
+
+        // PLG-043 consumer: library inventory scan runs as a scheduled task.
+        // Paths resolve from the built provider (IServerApplicationPaths).
+        services.AddSingleton<IJellyfinLibrarySource, JellyfinLibrarySource>();
+        services.AddSingleton(sp => new LibraryInventoryService(
+            sp.GetRequiredService<IJellyfinLibrarySource>(),
+            Path.Combine(
+                sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
+                "angelfin",
+                "inventory"),
+            msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
+                "AngelFin inventory: {Message}", msg)));
+        services.AddAngelFinScheduledTask<LibraryInventoryScanTask>();
     }
 
     public override string Name => "AngelFin";
