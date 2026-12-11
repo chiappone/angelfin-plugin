@@ -1,0 +1,274 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Playback;
+using AngelFin.Plugin.Scheduling;
+using Microsoft.Extensions.Logging;
+
+namespace AngelFin.Plugin.Generation.Runner;
+
+/// <summary>
+/// PLG-106: the scheduled-task execution shell around the (future) generation
+/// pipeline (spec §6.1). Drains the persisted
+/// <see cref="GenerationJobQueue"/> and drives the registered
+/// <see cref="IGenerationPipeline"/> stage by stage:
+///
+/// <list type="bullet">
+/// <item><description>Serialized (concurrency 1) via the shared <see cref="PluginTaskSerializationGate"/>
+/// and idle priority — both inherited from <see cref="ScheduledTaskAdapter"/>.</description></item>
+/// <item><description>Resumable: every completed stage is checkpointed to the job store, so a
+/// Jellyfin restart resumes from the persisted stage state.</description></item>
+/// <item><description>Cancellable: cancellation propagates to the pipeline, stage state stays
+/// persisted and no draft is ever imported for a cancelled job.</description></item>
+/// <item><description>Idempotent per media source + requested categories + pipeline configuration
+/// (dedupe lives in <see cref="GenerationJobQueue"/>).</description></item>
+/// <item><description>Stage progress (percent + stage detail) is surfaced through the
+/// <see cref="PluginTaskProgressRegistry"/> (PLG-025 dashboard).</description></item>
+/// </list>
+///
+/// The pipeline itself is ported separately (PLG-100); this task only drives
+/// the <see cref="IGenerationPipeline"/> abstraction.
+/// </summary>
+public sealed class GenerationRunnerTask : IPluginScheduledTask
+{
+    public const string TaskKey = "AngelFinGenerationRunner";
+
+    private readonly GenerationJobQueue _queue;
+    private readonly IGenerationPipeline _pipeline;
+    private readonly IGenerationConfigStore _configStore;
+    private readonly ITimeProvider _time;
+    private readonly PluginTaskProgressRegistry _progressRegistry;
+    private readonly string _dataDirectory;
+    private readonly ILogger _logger;
+
+    public GenerationRunnerTask(
+        GenerationJobQueue queue,
+        IGenerationPipeline pipeline,
+        IGenerationConfigStore configStore,
+        ITimeProvider time,
+        PluginTaskProgressRegistry progressRegistry,
+        string dataDirectory,
+        ILogger<GenerationRunnerTask> logger)
+    {
+        _queue = queue ?? throw new ArgumentNullException(nameof(queue));
+        _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
+        _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
+        _time = time ?? throw new ArgumentNullException(nameof(time));
+        _progressRegistry = progressRegistry ?? throw new ArgumentNullException(nameof(progressRegistry));
+        _dataDirectory = dataDirectory ?? throw new ArgumentNullException(nameof(dataDirectory));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    }
+
+    public string Name => "Run AngelFin generation jobs";
+    public string Key => TaskKey;
+    public string Description =>
+        "Runs queued generation jobs (wordlist/LLM/vision pipeline) for the AngelFin plugin. " +
+        "Serialized and idle priority; stays on this server — never uploaded.";
+    public string Category => "AngelFin";
+
+    /// <summary>Run shortly after startup (drains interrupted jobs) and then poll the queue.</summary>
+    public IReadOnlyList<PluginTaskTrigger> DefaultTriggers { get; } =
+    [
+        new PluginTaskTrigger(PluginTaskTriggerType.Startup),
+        PluginTaskTrigger.Every(TimeSpan.FromMinutes(15))
+    ];
+
+    public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+
+        var jobsRun = 0;
+        while (_queue.DequeueNext() is { } job)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            jobsRun++;
+            await RunJobAsync(job, progress, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (jobsRun == 0)
+        {
+            progress.Report(100);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "AngelFin generation runner processed {Count} job(s) this tick.",
+                jobsRun);
+        }
+    }
+
+    private async Task RunJobAsync(GenerationJob job, IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        var stages = _pipeline.Stages;
+        if (stages.Count == 0)
+        {
+            Fail(job, "generation pipeline exposes no stages");
+            return;
+        }
+
+        var workDir = Path.Combine(_dataDirectory, "jobs", job.JobId);
+        var config = _configStore.Get();
+
+        // Resume state: stages already checkpointed as Completed are skipped;
+        // the job's persisted stage list is authoritative across restarts.
+        // Persisted stage ids that no longer exist in the pipeline (pipeline
+        // shape changed under a queued job) restart the job from stage 1.
+        var persistedStages = job.Stages.ToDictionary(s => s.StageId, StringComparer.Ordinal);
+        var completed = new List<GenerationStageState>();
+        var current = job;
+        var pipelineStageIds = stages.Select(s => s.StageId).ToList();
+
+        if (persistedStages.Keys.Any(id => !pipelineStageIds.Contains(id)))
+        {
+            _logger.LogWarning(
+                "AngelFin generation job {Job}: persisted stage state does not match pipeline stages; restarting job from stage 1.",
+                job.JobId);
+            persistedStages = new Dictionary<string, GenerationStageState>(StringComparer.Ordinal);
+        }
+
+        _logger.LogInformation(
+            "AngelFin generation job {Job} for item {Item} starting at stage {Stage} of {Total} (pipeline {Fingerprint}).",
+            job.JobId,
+            job.ItemId,
+            completed.Count + 1,
+            stages.Count,
+            _pipeline.ConfigurationFingerprint);
+
+        for (var i = 0; i < stages.Count; i++)
+        {
+            var stage = stages[i];
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (persistedStages.TryGetValue(stage.StageId, out var existing) &&
+                existing.Status == GenerationStageStatus.Completed)
+            {
+                completed.Add(existing);
+                ReportStageProgress(progress, completed.Count, stages.Count, $"{stage.DisplayName} (already complete)");
+                continue;
+            }
+
+            ReportStageProgress(progress, completed.Count, stages.Count, stage.DisplayName);
+
+            GenerationStageOutcome outcome;
+            try
+            {
+                outcome = await _pipeline.ExecuteStageAsync(
+                    new GenerationStageContext(current, config, stage, CompletedDictionary(completed), workDir),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancellation checkpoints the completed stages and re-queues
+                // the job: the next run resumes from persisted stage state and
+                // no draft is ever recorded for the interrupted attempt.
+                var resumed = current with
+                {
+                    Status = GenerationJobStatus.Queued,
+                    Stages = [.. completed],
+                    DraftPath = null,
+                    UpdatedUtc = _time.UtcNow
+                };
+                _queue.Update(resumed);
+                _progressRegistry.Cancelled(Key, $"Job {job.JobId} cancelled at stage '{stage.StageId}'");
+                ReportStageProgress(progress, completed.Count, stages.Count, $"{stage.DisplayName} (cancelled)");
+                _logger.LogInformation(
+                    "AngelFin generation job {Job} cancelled at stage '{Stage}' ({Done}/{Total} complete); state persisted for resume.",
+                    job.JobId,
+                    stage.StageId,
+                    completed.Count,
+                    stages.Count);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var failed = current with
+                {
+                    Status = GenerationJobStatus.Failed,
+                    Stages = [.. completed, new GenerationStageState(stage.StageId, GenerationStageStatus.Cancelled, ex.Message, _time.UtcNow)],
+                    UpdatedUtc = _time.UtcNow
+                };
+                _queue.Update(failed);
+                _progressRegistry.Report(Key, Percent(completed.Count, stages.Count), $"Job {job.JobId} failed at '{stage.StageId}': {ex.Message}");
+                _logger.LogError(ex, "AngelFin generation job {Job} failed at stage '{Stage}'.", job.JobId, stage.StageId);
+                return;
+            }
+
+            if (!outcome.Succeeded)
+            {
+                var detail = outcome.Detail ?? "stage reported failure";
+                var failed = current with
+                {
+                    Status = GenerationJobStatus.Failed,
+                    Stages = [.. completed, new GenerationStageState(stage.StageId, GenerationStageStatus.Cancelled, detail, _time.UtcNow)],
+                    UpdatedUtc = _time.UtcNow
+                };
+                _queue.Update(failed);
+                _progressRegistry.Report(Key, Percent(completed.Count, stages.Count), $"Job {job.JobId} failed at '{stage.StageId}': {detail}");
+                _logger.LogWarning("AngelFin generation job {Job} failed at stage '{Stage}': {Detail}", job.JobId, stage.StageId, detail);
+                return;
+            }
+
+            completed.Add(new GenerationStageState(stage.StageId, GenerationStageStatus.Completed, outcome.Detail, _time.UtcNow));
+            var isFinalStage = i == stages.Count - 1;
+
+            // Checkpoint after every stage — this is what makes a restart
+            // mid-job resume instead of re-running completed work.
+            current = current with
+            {
+                Stages = [.. completed],
+                UpdatedUtc = _time.UtcNow,
+                Status = isFinalStage && outcome.DraftPath is not null
+                    ? GenerationJobStatus.Completed
+                    : GenerationJobStatus.Running,
+                DraftPath = isFinalStage ? outcome.DraftPath : current.DraftPath
+            };
+            _queue.Update(current);
+
+            if (isFinalStage)
+            {
+                if (outcome.DraftPath is null)
+                {
+                    Fail(current, "pipeline finished without producing a draft");
+                    return;
+                }
+
+                ReportStageProgress(progress, stages.Count, stages.Count, "completed");
+                _logger.LogInformation(
+                    "AngelFin generation job {Job} completed; draft at {Draft}.",
+                    job.JobId,
+                    outcome.DraftPath);
+            }
+        }
+    }
+
+    private void Fail(GenerationJob job, string detail)
+    {
+        _queue.Update(job with { Status = GenerationJobStatus.Failed, UpdatedUtc = _time.UtcNow });
+        _progressRegistry.Report(Key, 0, $"Job {job.JobId} failed: {detail}");
+        _logger.LogWarning("AngelFin generation job {Job} failed: {Detail}", job.JobId, detail);
+    }
+
+    private void ReportStageProgress(IProgress<double> progress, int done, int total, string stageLabel)
+    {
+        var percent = Percent(done, total);
+        progress.Report(percent);
+        _progressRegistry.Report(Key, percent, $"Stage {done}/{total}: {stageLabel}");
+    }
+
+    private static double Percent(int done, int total) => total == 0 ? 100 : 100.0 * done / total;
+
+    private static IReadOnlyDictionary<string, GenerationStageState> CompletedDictionary(List<GenerationStageState> completed)
+    {
+        Dictionary<string, GenerationStageState> dict = new(StringComparer.Ordinal);
+        foreach (var stage in completed)
+        {
+            dict[stage.StageId] = stage;
+        }
+
+        return dict;
+    }
+}

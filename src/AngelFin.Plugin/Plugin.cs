@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using AngelFin.Plugin.Execution;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
 using MediaBrowser.Common.Plugins;
@@ -181,6 +182,14 @@ public class AngelFinPlugin :
             msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
                 "AngelFin inventory: {Message}", msg)));
         services.AddAngelFinScheduledTask<LibraryInventoryScanTask>();
+
+        // PLG-106: generation runner shell — persisted job queue + scheduled
+        // task driving the IGenerationPipeline abstraction (pipeline port
+        // itself lands with PLG-100).
+        services.AddAngelFinGenerationRunner(sp => Path.Combine(
+            sp.GetRequiredService<MediaBrowser.Controller.IServerApplicationPaths>().DataPath,
+            "angelfin",
+            "generation"));
     }
 
     public override string Name => "AngelFin";
