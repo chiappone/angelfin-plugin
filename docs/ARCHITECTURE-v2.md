@@ -1,9 +1,9 @@
 # AngelFin Platform Architecture & Specification
 
 > **Status:** DRAFT — for review  
-> **Version:** 0.2.3 (2026-12-10)  
-> **Supersedes:** v0.2.2 (2026-12-10)  
-> **Architecture decision:** three deployable products — Plugin, Studio, Community.  
+> **Version:** 0.2.4 (2026-12-10)  
+> **Supersedes:** v0.2.3 (2026-12-10)  
+> **Architecture decision:** two deployable products — Plugin (execution + generation) and Community (distribution + the single UI).  
 > **Review checklist:** §12
 
 ---
@@ -14,17 +14,18 @@ AngelFin is an open, community-powered content-filtering platform for personal m
 
 Filtering has three separable jobs:
 
-1. **Execution — AngelFin Plugin:** the primary product, installed in Jellyfin. Owns library discovery, filter matching, local caching, preferences, playback orchestration and generation requests.
-2. **Authoring — AngelFin Studio:** an optional self-hosted Docker application containing the existing Next.js editor and analysis engine. Creates, reviews and corrects filters using local media inputs and optional AI services.
-3. **Distribution — AngelFin Community:** a hosted Next.js application and PostgreSQL registry for searching, retrieving, saving, publishing, reviewing and versioning filter metadata. No access to users' Jellyfin servers is required.
+1. **Execution & generation — AngelFin Plugin:** the primary product, installed in Jellyfin. Owns library discovery, filter matching, local caching, preferences, playback orchestration **and filter generation** (subtitle/wordlist/LLM/vision pipeline as scheduled tasks, §6).
+2. **Distribution & interface — AngelFin Community:** a hosted Next.js application and PostgreSQL registry for searching, retrieving, saving, publishing, reviewing, forking and versioning filter metadata — and the platform's **single user-facing interface** (timeline editor, review queue, account drafts). No access to users' Jellyfin servers is required; no media hosting.
 
-The portable AngelFin Filter document (§3) connects all three. Most users need only the plugin; contributors optionally install Studio. The hosted community does not perform inference or playback enforcement in v1.
+**AngelFin Studio is retired as a product** (v0.2.4). Generation moved in-plugin; the editor UI lives in Community. The legacy AngelFinApp Next.js codebase survives only as: (a) the TypeScript pipeline reference for the C# port, (b) the timeline component donated to Community, and (c) the migration/export source for existing filters.
+
+The portable AngelFin Filter document (§3) connects both products. Most users need only the plugin; contributors additionally use the Community web app. The hosted community does not perform inference or playback enforcement in v1.
 
 ### Non-goals (v1)
 
 - Modifying or re-encoding media files; playback actions are mute and seek.
 - Hosting movies, subtitles, audio or Trickplay images in Community.
-- Mandatory GPUs, AI subscriptions, accounts for public reads, or Studio installations for consumers.
+- Mandatory GPUs, AI subscriptions, accounts for public reads, or extra self-hosted services for consumers.
 - Maintaining a Moonfin fork or promising support for every Jellyfin client.
 - Plex/Emby, hosted inference, payments and registry federation. Preserve extensibility without building these now.
 
@@ -41,16 +42,16 @@ The portable AngelFin Filter document (§3) connects all three. Most users need 
 
 | Role | What they do | Requirements |
 |---|---|---|
-| Consumer | Discover, download and execute community filters | Jellyfin + Plugin; no Studio or AI required |
-| Reviewer | Review pending revisions in the Community timeline editor; approve, correct or reject before publication | Community web UI; no Studio or local media required |
-| Fork editor | Copy a published filter and modify timestamps privately, or publish the result as a derived revision | Community web UI (or Studio); no local media required |
-| Automated author | Generate filters from local subtitles and Trickplay | Plugin + Studio; optional AI endpoint |
-| Subtitle-only author | Generate language/dialogue filters from a local SRT | Studio; Jellyfin optional for standalone import |
-| Manual author | Create or correct timestamps in a timeline editor | Studio; no AI required |
-| Contributor | Review and explicitly publish filter metadata | Studio/Plugin + Community account |
+| Consumer | Discover, download and execute community filters | Jellyfin + Plugin; no AI endpoint or Community write token required |
+| Reviewer | Review pending revisions in the Community timeline editor; approve, correct or reject before publication | Community web UI; no local media required |
+| Fork editor | Copy a published filter and modify timestamps privately, or publish the result as a derived revision | Community web UI; no local media required |
+| Automated author | Generate filters from local subtitles and Trickplay | Plugin scheduled task + configured LLM endpoint |
+| Subtitle-only author | Generate language/dialogue filters from a local SRT | Plugin generation (subtitle-only path); no vision stages |
+| Manual author | Create or correct timestamps in a timeline editor | Community web UI (private draft or fork) |
+| Contributor | Review and explicitly publish filter metadata | Plugin + Community account |
 | Curator/moderator | Review revisions, resolve reports, verify or revoke filters | Community moderation UI |
 
-Browsing and playback should be free and near-zero-config. Private filters remain local unless deliberately published. Community accounts may save favorites and pin revisions without exposing a user's entire media library. Community-side review and fork editing (§8.1) make the web UI the primary review surface for published content; Studio's local editor remains for authors working from their own media.
+Browsing and playback should be free and near-zero-config. Private filters remain local unless deliberately published. Community accounts may save favorites and pin revisions without exposing a user's entire media library. Community-side review and fork editing (§8.1) make the web UI the platform's only editing/review surface.
 
 ---
 
@@ -129,7 +130,7 @@ One portable JSON contract. A logical filter has a stable identity; each publish
 
 ### 3.2 Validation rules
 
-Registry, Studio and Plugin validate against a shared JSON Schema with cross-language test fixtures (TypeScript/Zod and C#). Reject unsupported schema versions, unknown required action/category values and invalid timestamps. Ignore unknown optional fields.
+Community and the plugin validate against a shared JSON Schema with cross-language test fixtures (TypeScript/Zod from the legacy app and C#). Reject unsupported schema versions, unknown required action/category values and invalid timestamps. Ignore unknown optional fields.
 
 - Integer millisecond offsets on the media playback timeline; start inclusive, end exclusive.
 - `0 <= startMs < endMs <= edition.runtimeMs`; maximum single interval 600,000 ms by default (§7).
@@ -193,42 +194,37 @@ Modes: `enforce`, `notify` (if supported), `report-only`. Clamp padding to runti
 
 ```mermaid
 flowchart TD
-    C[AngelFin Community - hosted Next.js + PostgreSQL]
+    C[AngelFin Community - hosted Next.js + PostgreSQL - single UI]
     subgraph Local[User-controlled environment]
-      P[AngelFin Plugin - C# inside Jellyfin]
-      S[AngelFin Studio - optional Docker container]
+      P[AngelFin Plugin - C# inside Jellyfin - execution + generation]
       M[Local media / subtitles / Trickplay]
-      A[Optional AI endpoint - local GPU or configured provider]
+      A[Configured LLM endpoint - local GPU or external provider]
       J[Jellyfin playback client - Moonfin first]
-      P <-->|Local authenticated API: jobs and filters| S
       P -->|Jellyfin APIs| M
-      S -->|Scoped input retrieval| M
-      S <-->|Inference| A
+      P <-->|Inference: LLM + vision| A
       P -->|Session commands / segments| J
+      P -->|HTTPS: filter metadata only| C
     end
-    P <-->|HTTPS: filter metadata only| C
-    S -->|Reviewed draft to Plugin for publication| P
 ```
 
 ### 5.1 Deployable products
 
 | Product | Technology / location | Responsibilities |
 |---|---|---|
-| AngelFin Plugin | C#/.NET, inside Jellyfin | Library events, edition matching, Community client, local cache, user preferences, generation orchestration, publishing and playback enforcement |
-| AngelFin Studio | Headless analysis worker (Core), optional Docker deployment | Subtitle/vision analysis, job queue, draft validation and export. No local UI — Studio Core is API-only; all human review, editing and deployment decisions happen in the Community web UI (§8.1) |
-| AngelFin Community | Hosted Next.js + PostgreSQL | Public catalog, search/download, account favorites, immutable revisions, publication, moderation and reports. Hosts the single timeline editor for all human-facing work: reviewing pending revisions, editing private drafts, and fork editing of published filters (§8.1) — metadata/timestamp editing only; no generation, media or inference hosting |
+| AngelFin Plugin | C#/.NET, inside Jellyfin | Library events, edition matching, Community client, local cache, user preferences, playback enforcement — plus **filter generation** (§6): subtitle acquisition, wordlist + LLM classification, vision confirmation/sweep, draft assembly, submission to Community |
+| AngelFin Community | Hosted Next.js + PostgreSQL | Public catalog, search/download, account favorites, immutable revisions, publication, moderation and reports. Hosts the platform's **single timeline editor** for all human work: reviewing pending revisions, editing private drafts, and fork editing of published filters (§8.1) — metadata/timestamp editing only; no generation, media or inference hosting |
 
-Suggested logical code boundaries: `angelfin-plugin`, `angelfin-studio`, `angelfin-community` and a shared schema directory/package. A monorepo or separate repositories are both acceptable; avoid premature code duplication. Studio is **headless by design**: a worker exposing the private REST API, with no bundled web UI. The existing Next.js timeline component is not maintained as a Studio surface — it is donated to Community as the single review/edit editor (§8.1). One user-facing interface exists in the platform: the Community web app.
+Suggested logical code boundaries: `angelfin-plugin`, `angelfin-community` and a shared schema directory/package. A monorepo or separate repositories are both acceptable; avoid premature code duplication. There is **no Studio service** (retired v0.2.4): generation runs in the plugin as scheduled tasks; the plugin's dashboard surfaces generation progress/status; all human review and editing happens in Community.
 
 ### 5.2 Plugin as control plane
 
 - Discover newly added/updated items and scan selected libraries via Jellyfin scheduled tasks.
 - Search Community in bounded batches before generating anything; disclose that queries reveal requested work identifiers to the registry. Provide opt-out and private/local-only mode.
 - Match a compatible revision, fetch/cache locally and bind it to the media source.
-- If no acceptable filter exists, queue a Studio job only when enabled. Otherwise mark the item as uncovered; playback must not be described as filtered.
+- If no acceptable filter exists and generation is enabled, the plugin queues a local generation job (§6). Otherwise mark the item as uncovered; playback must not be described as filtered.
 - Store private filters and local preferences; expose generation/review links and explicit publication controls.
-- Serve as the playback coordinator. No AI inference or long-running heavy analysis inside Jellyfin.
-- Consumers require no Studio, GPU or Community write token. A registry outage does not prevent use of valid cached filters; report stale status.
+- Serve as the playback coordinator. Playback enforcement must never block on generation work: generation runs in scheduled tasks at idle priority, one item at a time, and is cancellable.
+- Consumers require no AI endpoint or Community write token. A registry outage does not prevent use of valid cached filters; report stale status.
 
 ### 5.3 Plugin playback model (v1)
 
@@ -244,57 +240,55 @@ Moonfin is the first validation target, using an unmodified client. Other client
 
 ### 5.4 Deployment and connectivity
 
-Studio can run on the Jellyfin host, NAS, a separate CPU machine or a GPU server (e.g., DGX Spark). Plugin and Studio communicate over a private authenticated REST API. Studio accesses only required subtitle/Trickplay inputs via a constrained local integration or explicitly configured read-only paths; avoid blanket filesystem mounts and public exposure of Jellyfin credentials.
-
-Studio can call local inference (Ollama/vLLM or another compatible endpoint) or an explicitly configured external model API. External inference may transmit subtitles/images to that provider; require separate consent and disclose the provider/data flow. No such inputs are sent to Community. Secrets stay local, never in filters or job logs.
+The plugin runs wherever Jellyfin runs; generation uses Jellyfin's own file access (subtitles, Trickplay sheets are local) and an explicitly configured LLM endpoint. The LLM endpoint can be local (Ollama/vLLM, e.g. a GPU box on the LAN) or an explicitly configured external model API. External inference may transmit subtitles/images to that provider; require separate consent and disclose the provider/data flow in plugin configuration. No such inputs are sent to Community. Secrets stay local, never in filters or job logs.
 
 ---
 
-## 6. Authoring & Generation (Studio)
+## 6. Authoring & Generation (in-plugin)
+
+Generation is a **plugin capability** (v0.2.4): the C# plugin runs the pipeline as Jellyfin scheduled tasks using Jellyfin's own file access. The TypeScript implementation in the legacy AngelFinApp repo is the reference for the port — its parsing quirks are documented and must be carried over exactly.
 
 | Path | Inputs | Analysis | Output |
 |---|---|---|---|
-| A. Full pipeline | Jellyfin item, subtitles, Trickplay | Wordlist, optional LLM, vision confirmation and sweep | Local draft with declared coverage |
+| A. Full pipeline | Jellyfin item, subtitles, Trickplay sheets (local files) | Wordlist, optional LLM, vision confirmation and sweep | Local draft with declared coverage |
 | B. Subtitle-only | Local SRT/SDH | Wordlist and optional contextual LLM | Language/dialogue draft; visual coverage not established |
-| C. Manual | Human timestamps | Human review | Local draft |
+| C. Manual | Human timestamps | Human review in Community editor | Private draft |
 | D. Import | Existing JSON | Validation and edition checks | Local draft |
 
-All paths route review, corrections, preview and publication approval through the **Community web UI** (§8.1): Studio Core submits drafts to the author's account as private Community drafts, edited in the browser. A draft can remain private indefinitely. Community verification is distinct from author review. Local-only mode (no Community connectivity) has no editor surface — such deployments run report-only until the user opts in, or the plugin dashboard's binding-acceptance flow serves as the minimal approval gate.
+All review, correction, preview and publication approval happens in the **Community web UI** (§8.1): the plugin submits finished drafts to the author's Community account as private drafts, edited in the browser. A draft can remain private indefinitely. Community verification is distinct from author review. Local-only mode (no Community connectivity) has no editor surface — generation can still run and the draft stays on disk; the plugin dashboard's binding-acceptance flow serves as the minimal approval gate.
 
 ### 6.1 Generation workflow
 
-1. Plugin discovers an item and searches for compatible community metadata.
-2. If absent/insufficient, Plugin submits a generation job to configured Studio with local item/media-source reference, edition information and requested categories.
-3. Studio acquires authorized local inputs, runs enabled analysis, and records stage progress and coverage.
-4. Studio produces a schema-valid draft and submits it to the author's Community account as a private draft; the contributor reviews and edits it in the Community timeline editor.
-5. Plugin imports the draft into its local cache, binds it to the edition, and uses it for playback after local approval.
-6. Contributor optionally approves publication; Plugin submits only the filter document to Community with a scoped token. Returned revision identity is stored locally.
+1. Plugin discovers an item and searches Community for compatible metadata.
+2. If absent/insufficient and generation is enabled, the plugin queues a local generation job (scheduled task) with the item id, edition information and requested categories.
+3. The plugin pipeline acquires local inputs (subtitle extraction with subtitlecat fallback, Trickplay sheets from disk), runs enabled analysis, and records stage progress — surfaced in the plugin dashboard (PLG-025 Activity/Filters sections).
+4. The plugin assembles a schema-valid draft and (if Community is configured) submits it to the author's Community account as a private draft; the contributor reviews and edits it in the Community timeline editor.
+5. Plugin imports the approved draft into its local cache, binds it to the edition, and uses it for playback after local approval.
+6. Contributor optionally approves publication; the plugin submits only the filter document to Community with a scoped token. Returned revision identity is stored locally.
 
-Basic profanity analysis should run on CPU without an LLM. Reuse existing TypeScript generation logic and editor rather than rewriting them in C#. Use a persistent simple job queue initially (e.g., a database-backed queue); defer Redis/BullMQ unless load warrants it. Jobs should be resumable, cancellable, and idempotent per media source, requested categories and pipeline configuration. Limit concurrency to avoid degrading playback.
+Basic profanity analysis must run on CPU without an LLM (wordlist path). Port the existing TypeScript generation logic to C# **preserving its parsing behaviors exactly** — see §6.4. Jobs run in scheduled tasks: resumable after restart, cancellable, idempotent per media source + requested categories + pipeline configuration, serialized (one generation at a time) at idle priority so playback is never degraded. A Jellyfin restart resumes an interrupted job from its persisted stage state.
 
 ### 6.2 Visual analysis and Trickplay
 
-- Reuse Jellyfin-generated Trickplay sprite sheets when available. Split locally according to actual tile dimensions, interval and thumbnail count; do not assume default settings.
+- Reuse Jellyfin-generated Trickplay sprite sheets when available — the plugin reads them directly from Jellyfin's data directory (no HTTP round-trip). Split according to actual tile dimensions, interval and thumbnail count; do not assume default settings.
 - Default proposed visual scope: PG-13, R, NC-17 and unrated/unknown movies; optional PG scanning. Ratings are imperfect hints, not safety guarantees; allow overrides. Profanity scanning can run across all ratings.
 - Existing 10-second thumbnails are useful for initial sweeps, but may miss brief content. Prefer configurable denser sampling for generation where justified; use local temporary frame extraction if supported and necessary, then delete temporary inputs. No need to regenerate an entire library solely for AngelFin.
 - Combine subtitle context with lightweight visual classification and optional vision-model review. Refine candidate boundaries when denser inputs are available. Subtitle gaps are weak evidence, not proof of visual content.
 - Keep all Trickplay images local; no frame contribution endpoints or central image repository in v1. Record sampling limitations rather than claiming complete detection.
 
-### 6.3 Proposed private Studio API
+### 6.3 Porting rules from the TypeScript pipeline (normative)
 
-Base `/api/studio/v1`; authenticated local service-to-service access. Endpoint names are design proposals, not implemented contracts.
+The legacy AngelFinApp pipeline encodes hard-won behaviors that the C# port must reproduce; each is covered by cross-language test fixtures against the shared schema (§3, §130):
 
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | Readiness and supported pipelines |
-| POST | `/jobs` | Submit idempotent generation request |
-| GET | `/jobs/{jobId}` | State, progress, errors and resulting draft ID |
-| POST | `/jobs/{jobId}/cancel` | Cancel queued/running job |
-| GET | `/drafts/{draftId}` | Retrieve validated local draft |
-| PUT | `/drafts/{draftId}` | Save reviewed edits with optimistic concurrency |
-| POST | `/drafts/{draftId}/approve` | Mark draft ready for Plugin import |
+- **Subtitle acquisition**: Jellyfin embedded-SRT extraction can hang on large files — apply a short timeout and fall back to subtitlecat immediately. subtitlecat labels uploads by *claimed* language and mislabels happen: gate on an English-likelihood heuristic (sampled cues) and fall through to the next result; percent-encode detail-page paths.
+- **LLM response parsing**: model responses can carry `<think>` blocks and malformed JSON (unescaped quotes, trailing prose). Never parse the whole response as JSON — strip think blocks, then extract objects/arrays leniently (per-object regex), never `JSON.parse`/`JsonSerializer.Deserialize` on the raw reply.
+- **Classification contract**: spoken words → mute, visual events/whole scenes → skip; an explicit classifier `action` overrides the category default (§3.2 action model). The classifier prompt's category strings are the keys of the default-action map — keep both sides in sync.
+- **Scene merging**: same-category skip entries merge across gaps ≤ 60s (user preference lives in the plugin, not published data); language/mute entries never merge.
+- **Validation gates**: skip coverage warning 15% / hard cap 30% of runtime (§7) applied at draft time.
 
-Use queued/running/review-ready/failed/cancelled states. Protect editor access with local authentication. Plugin can poll status or use authenticated callbacks later; no Community connectivity is needed to generate private filters.
+### 6.4 Generation configuration
+
+Plugin configuration gains: LLM endpoint URL + model selector (with auto-detect probe as in the legacy app), per-pipeline toggles (vision confirm/sweep on/off), category scope, subtitle fallback toggle, generation concurrency (fixed at 1 in v1) and consent disclosure for external inference. No tokens or endpoints are stored in filter documents.
 
 ---
 
@@ -302,12 +296,12 @@ Use queued/running/review-ready/failed/cancelled states. Protect editor access w
 
 Filters are playback-control data; treat them as untrusted input.
 
-- Enforce schema and sanity limits independently at Studio, Community and Plugin. Max single entry 10 minutes; proposed 15% cumulative skip warning and 30% hard default cap; enforce a configurable cumulative mute cap (initial proposal 30%). Count union durations after padding/clustering, not double-counted annotations.
+- Enforce schema and sanity limits independently at Community and Plugin. Max single entry 10 minutes; proposed 15% cumulative skip warning and 30% hard default cap; enforce a configurable cumulative mute cap (initial proposal 30%). Count union durations after padding/clustering, not double-counted annotations.
 - Clamp to local runtime; only forward automatic seeks. Invalid or incompatible filters are quarantined, not executed.
 - Publish only after explicit consent. No automatic uploads of library inventories, media, raw subtitles, audio, frames, credentials or local paths. Labels should describe content, not reproduce dialogue.
 - Moderators verify individual immutable revisions. Machine-generated submissions land in a review-pending queue reviewed in the Community web UI before publication (§8.1); forks never inherit verification status. Support reports for false positives, missed content, edition mismatch and timing errors; maintain revocation and rollback. Revoked revisions must not be selected when revocation is known; cached offline status may be stale and must be surfaced.
 - Separate provenance, entry review, whole-timeline review, match confidence and coverage. Model confidence alone is not a trust guarantee.
-- Use scoped revocable tokens, TLS for Community, authenticated private Studio access, payload limits, rate limits, audit logs and safe rendering of user-supplied metadata. No executable code or arbitrary URLs in filter documents.
+- Use scoped revocable tokens, TLS for Community, payload limits, rate limits, audit logs and safe rendering of user-supplied metadata. No executable code or arbitrary URLs in filter documents.
 - Provide local report-only mode and visible enforcement capability/coverage status. No guarantee of objectionable-content-free playback, particularly on unsupported clients or incompletely analyzed editions.
 - Default to metadata-only Community storage. Contributor terms, licensing and privacy policy need review before public launch; owning a movie does not by itself authorize distribution of its frames.
 
@@ -337,15 +331,15 @@ Moderator endpoints for verification/revocation are internal or privileged. No `
 
 ### 8.1 Community review queue and fork/derive model (v0.2.2)
 
-The Community web UI is the primary human-review surface for published content. Machine-generated drafts arrive as **review-pending**; humans review, correct and fork in the browser. Generation stays in Studio; Community hosts only document editing and review.
+The Community web UI is the platform's only human-review surface. Machine-generated drafts arrive as **review-pending**; humans review, correct and fork in the browser. Generation lives in the plugin; Community hosts only document editing and review.
 
-**Review-pending revisions.** Every machine-generated submission lands in a `pending_review` state, invisible to search/downloads until a reviewer approves it. Reviewers (experienced contributors; moderators for escalations) open the revision in a Community-hosted timeline editor — the same component as Studio's editor, reused — and may:
+**Review-pending revisions.** Every machine-generated submission lands in a `pending_review` state, invisible to search/downloads until a reviewer approves it. Reviewers (experienced contributors; moderators for escalations) open the revision in the Community timeline editor and may:
 
 - **Approve** — revision becomes publicly visible with the reviewer's approval recorded in metadata.
 - **Correct** — edit timestamps, labels, categories or actions inline, then approve the corrected form; both original and correction are recorded.
 - **Reject** — revision is rejected with a reason; the submitter is notified.
 
-All review and editing happens in the Community web UI (§8.1) — there is no Studio-side editor. Drafts submitted from Studio arrive as the author's private Community drafts; the `authorReviewed: true` flag no longer applies (review is inherent — the author edits in the same UI reviewers use). Fully manual, human-authored submissions (all entries `source: manual`) may skip the queue per moderator policy.
+All review and editing happens in the Community web UI (§8.1) — there is no other editor. Drafts submitted by the plugin arrive as the author's private Community drafts. Fully manual, human-authored submissions (all entries `source: manual`) may skip the queue per moderator policy.
 
 **Fork/derive.** Any authenticated user can fork a published revision via `POST /filters/{filterId}/fork`: the immutable document is copied into the user's private drafts, editable in the Community timeline editor. A fork can:
 
@@ -354,25 +348,25 @@ All review and editing happens in the Community web UI (§8.1) — there is no S
 
 Fork rules: the fork editor must keep the document schema-valid and must not alter edition identity (`tmdbId`, `edition.runtimeMs`, edition label) — the editor warns or blocks edits that would break the §3.3 matching predicate. Forks never inherit verification status; each published revision is verified on its own merits (§3.4). Abuse controls (§7) apply: fork spam, mass-derivative flooding and attribution stripping are reportable/moderatable offenses.
 
-**Scope guard.** §8.1 adds timestamp/metadata *editing and review* to Community. It does not add generation (no subtitle ingest, no trickplay, no inference, no media hosting); producing a filter from media inputs still requires Studio.
+**Scope guard.** §8.1 adds timestamp/metadata *editing and review* to Community. It does not add generation (no subtitle ingest, no trickplay, no inference, no media hosting); producing a filter from media inputs happens in the user's plugin.
 
 ---
 
 ## 9. Deployment, Storage & Product Model
 
-| Concern | Plugin-only consumer | Plugin + Studio contributor | Hosted Community |
+| Concern | Plugin-only consumer | Plugin + Community contributor | Hosted Community |
 |---|---|---|---|
-| Install | Jellyfin plugin catalog/repository | Plugin plus optional Docker deployment | Managed web service |
-| Media access | Local Jellyfin | Authorized local inputs | None |
-| Generation | None required | CPU/GPU or configured AI provider | None in v1 |
-| Storage | Cached filters, local bindings/preferences | Drafts, queue, temporary inputs | PostgreSQL metadata/revisions/accounts |
+| Install | Jellyfin plugin catalog/repository | Same plugin + Community account | Managed web service |
+| Media access | Local Jellyfin | Local Jellyfin (same process) | None |
+| Generation | Off/disabled | Plugin scheduled task + configured LLM endpoint | None in v1 |
+| Storage | Cached filters, local bindings/preferences, job state | Same + Community account drafts | PostgreSQL metadata/revisions/accounts |
 | Execution | Plugin + compatible client | Same | None |
-| Auth | Jellyfin users; optional registry token | Local Studio auth + optional write token | Community accounts and scoped device tokens |
-| Cost model | Free | User-provided compute/API costs | Free search/download/contribution proposed |
+| Auth | Jellyfin users; optional registry token | Jellyfin users + Community scoped token | Community accounts and scoped device tokens |
+| Cost model | Free | User-provided LLM compute/API costs | Free search/download/contribution proposed |
 
 At an illustrative 50 KB per published revision, 100,000 revisions consume ~5 GB raw JSON before database indexes/backups. Community can start with Next.js and PostgreSQL; no hosted GPUs or media object storage are required.
 
-Migration: preserve existing app and watcher as a working release. Reuse the current Next.js timeline and generation code in Studio, extract registry/catalog functionality into Community, and port only control-plane/execution functions into the C# Plugin. Use feature flags or separate deployment entrypoints during transition. Disable the watcher once the plugin is enabled for a session. Existing filters require migration and edition revalidation; do not promise a non-breaking automatic conversion without testing.
+Migration: preserve existing app and watcher as a working release until the plugin can generate and Community can host drafts. Port the TypeScript generation logic to C# in the plugin (§6.3) using the legacy app as reference; donate the timeline component to Community; extract registry/catalog functionality into Community. Use feature flags or separate deployment entrypoints during transition. Disable the watcher once the plugin is enabled for a session. Existing filters require migration and edition revalidation; do not promise a non-breaking automatic conversion without testing. Retire the AngelFinApp service only after plugin generation + Community review/deploy paths are verified end-to-end.
 
 Potential later features: hosted inference (separate service, privacy/legal review), optional self-hosted registry, paid generation credits, TV episodes and other media servers. No payment or federation infrastructure required now.
 
@@ -404,17 +398,20 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 - [ ] Export/import existing filters; confirm editions and preserve provenance.
 - [ ] Library discovery, cache, local preferences, report-only mode and registry client abstraction.
 
-**Phase 3 — AngelFin Studio (headless Core)**
-- [ ] Extract analysis logic as **Studio Core**: API-only worker (job queue, generation, private API, draft submission to Community). No bundled UI.
-- [ ] Private authenticated generation API, persistent job queue and draft-submission workflow.
-- [ ] Reuse local Trickplay, configurable ratings/sampling, optional inference endpoints.
-- [ ] Verify consumer playback works with Studio stopped and no GPU; verify generate-and-submit works entirely without a browser.
+**Phase 3 — In-plugin generation (replaces former Studio phase, v0.2.4)**
+- [ ] Port the generation pipeline to C# in the plugin (wordlist → LLM classify → vision confirm/sweep → merge), preserving §6.3 porting rules; cross-language test fixtures against the legacy TS behavior.
+- [ ] Generation as Jellyfin scheduled tasks: serialized, idle-priority, resumable across restarts, cancellable; stage progress surfaced in the plugin dashboard.
+- [ ] Generation configuration: LLM endpoint + model selector/auto-detect, pipeline toggles, subtitle fallback, external-inference consent disclosure (§6.4).
+- [ ] Subtitle acquisition: short-timeout embedded extraction with subtitlecat fallback and English-likelihood gate (§6.3).
+- [ ] Verify consumer playback works during an active generation job and with no LLM endpoint configured.
 
 **Phase 4 — AngelFin Community**
 - [ ] Registry API, PostgreSQL persistence, search/catalog, revisions and compatibility summaries.
 - [ ] Accounts, favorites/pins, scoped tokens, publish workflow, moderation, reports and revocation.
-- [ ] Review queue: pending_review state, reviewer timeline editor (shared component with Studio), approve/correct/reject transitions (§8.1).
+- [ ] Timeline editor: port the donated Next.js timeline component; wire to pending reviews, private drafts and forks with edition-identity guards (§8.1).
+- [ ] Review queue: pending_review state, reviewer approve/correct/reject transitions (§8.1).
 - [ ] Fork/derive: fork endpoint, private fork drafts, derived-revision publication with `provenance.derivedFrom` attribution and edition-identity edit guards (§8.1).
+- [ ] Plugin draft submission: plugin POSTs drafts to author's Community account; plugin deploy/publish re-targets Community drafts (§6.1).
 - [ ] Test end-to-end contributor publication and separate consumer download without sharing media.
 - [ ] Public plugin distribution via custom Jellyfin repository/GitHub releases initially; consider official catalog later.
 
@@ -429,7 +426,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 | Question | Proposed direction / remaining work |
 |---|---|
 | Dialogue policy | Mute profanity and sexual/crude dialogue by default; local overrides. |
-| Engine placement | Optional Studio container in user-controlled environment; not inside Jellyfin or Community. |
+| Engine placement | v0.2.4: generation runs **in the plugin** as scheduled tasks (was: separate Studio container). LLM endpoint is an external config value, local or hosted. |
 | Media contributions | Publish metadata only; remove hosted Trickplay sharing. |
 | Playback support | Moonfin first, validate before declaring other clients supported. |
 | Edition matching | Mandatory runtime; define fingerprint algorithm, compatibility tolerances and confirmation UI. |
@@ -441,23 +438,24 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 | Distribution | Custom Jellyfin repository/GitHub first; official catalog later. |
 | Timing and safety limits | Proposed defaults only; benchmark before finalizing. |
 | Repository layout | Logical component separation agreed; monorepo versus separate repos not yet decided. |
-| Community editing scope | v0.2.2: Community hosts review + fork timestamp editing (§8.1); generation stays in Studio. Confirm moderation capacity before launch. |
+| Community editing scope | v0.2.2/v0.2.4: Community hosts review + fork timestamp editing (§8.1); generation is in-plugin. Confirm moderation capacity before launch. |
 
 ---
 
 ## 12. Review Checklist
 
-- [ ] Confirm Plugin is primary product; Studio optional authoring tool; Community metadata-only registry.
+- [ ] Confirm Plugin is the primary product AND the generation engine (v0.2.4); Community metadata-only registry + single UI; no Studio service.
 - [ ] Confirm no hosted frame/subtitle storage and no hosted inference in v1.
 - [ ] Validate unmodified Moonfin playback feasibility and decide acceptable timing/error thresholds.
 - [ ] Approve schema: edition identity, coverage, recommended actions, overlap handling and immutable revisions.
-- [ ] Finalize local Studio authentication/input access and external AI consent policy.
+- [ ] Finalize LLM endpoint configuration, external AI consent policy and in-plugin generation resource limits (§6.4).
 - [ ] Approve preferences, cumulative limits, revocation and offline behavior.
 - [ ] Confirm licensing, repository layout and contributor terms before public publication.
 - [ ] Approve revised roadmap: playback proof of concept before registry investment.
 
 ### Revision history
 
+- **v0.2.4:** Studio retired entirely — **two products remain**: Plugin (execution + generation) and Community (distribution + single UI). Generation pipeline moves into the C# plugin as serialized idle-priority Jellyfin scheduled tasks, reading subtitles/Trickplay from local disk and calling a user-configured LLM endpoint; §6 rewritten with normative porting rules from the legacy TypeScript pipeline (§6.3: subtitle fallback/English gate, lenient LLM JSON parsing, action contract, merge rules, validation gates) and generation configuration (§6.4). `/api/studio/v1` (old §6.3) deleted; PLG-052's Studio-client surface becomes internal. Migration: AngelFinApp retires only after plugin generation + Community review/deploy verified end-to-end.
 - **v0.2.3:** Removed the local Studio editor entirely — Studio is a headless API-only worker; the Next.js timeline component is donated to Community as the platform's single user-facing interface. Studio drafts submit to the author's Community account as private drafts, edited in the browser; the authorReviewed flag is dropped. Local-only mode (no Community) has no editor: report-only until opted in, or the plugin dashboard binding flow as minimal approval. Phase 3 roadmap updated.
 - **v0.2.2:** Studio split into headless Studio Core + optional editor UI over one private API — generation and submission need no browser. Community becomes the primary human-review surface: review-pending queue for machine-generated submissions with a Community-hosted timeline editor (approve/correct/reject), and a fork/derive model (`POST /filters/{filterId}/fork`) letting any user copy a published filter, edit timestamps privately or publish an attributed derived revision. Scope guard added: editing/review only — generation, media hosting and inference remain Studio-side. Phase 3/4 roadmap items added accordingly.
 - **v0.2.1:** Review amendments — clustering default restored to 60s (validated live; user-adjustable in plugin preferences); Phase 1 test plan now cites known Moonfin constraints (query-param-only seek, ~1s position lag, unreliable IsMuted reporting); v1 edition-matching predicate defined (TMDB id + runtime ±60s = confirmed, else user-confirmed or report-only); audio-track language binding specified for dialogue mutes.
