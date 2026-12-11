@@ -39,4 +39,12 @@ public static class AngelFinRuntime
     /// local-only mode; null factory = Community actions unavailable.
     /// </summary>
     public static Func<ICommunityDraftClient?>? CommunityDraftClientFactory { get; set; }
+
+    /// <summary>
+    /// PLG-055: resolves a Community report client when the registry URL + token
+    /// are configured (live configuration — re-read on every call), null in
+    /// local-only mode (zero outbound report calls); null factory = report
+    /// action unavailable.
+    /// </summary>
+    public static Func<ICommunityReportClient?>? CommunityReportClientFactory { get; set; }
 }

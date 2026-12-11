@@ -10,6 +10,7 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Registry;
+using AngelFin.Plugin.Security;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -40,6 +41,17 @@ public sealed record CommunityPublishOutcome(
     int? Revision = null,
     string? Status = null,
     string? ETag = null);
+
+/// <summary>
+/// Outcome of the dashboard one-click Community report action (PLG-055).
+/// </summary>
+public sealed record CommunityReportOutcome(
+    bool Ok,
+    string Detail,
+    string? ReportId = null,
+    string? FilterId = null,
+    string? RevisionId = null,
+    string? Kind = null);
 
 /// <summary>
 /// PLG-105 dashboard Community actions:
@@ -258,6 +270,100 @@ public sealed class AngelFinCommunityController : ControllerBase
         catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or JsonException)
         {
             return (new CommunityPublishOutcome(false, $"Publish failed: {ex.Message}"), job, null);
+        }
+    }
+
+    /// <summary>
+    /// PLG-055: one-click content-issue report from the dashboard Activity
+    /// section — files a wrong-skip / missed-content report against a concrete
+    /// revision with the scoped device token. Single attempt, no retry loop;
+    /// 401/403 mark the token invalid (fail closed per ScopeGate semantics).
+    /// In local-only mode (no Community URL/token) NO request is sent.
+    /// </summary>
+    [HttpPost("report")]
+    public async Task<IActionResult> Report(
+        [FromForm] string? filterId, [FromForm] string? revisionId, [FromForm] string? kind,
+        [FromForm] string? occurredAt, [FromForm] string? note)
+    {
+        var outcome = await ReportCore(filterId, revisionId, kind, occurredAt, note).ConfigureAwait(false);
+        return CommunityResultPage("Report to Community", outcome.Ok, outcome.Detail, outcome);
+    }
+
+    /// <summary>Core report logic shared by the endpoint and tests. [NonAction] keeps the optional parameters out of ASP.NET binding inference.</summary>
+    [NonAction]
+    public async Task<CommunityReportOutcome> ReportCore(
+        string? filterId, string? revisionId, string? kind, string? occurredAt, string? note,
+        ICommunityReportClient? client = null)
+    {
+        if (string.IsNullOrWhiteSpace(filterId))
+        {
+            return new CommunityReportOutcome(false, "filterId is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(revisionId))
+        {
+            return new CommunityReportOutcome(false, "revisionId is required.", FilterId: filterId);
+        }
+
+        var normalizedKind = kind?.Trim().ToLowerInvariant();
+        if (normalizedKind is null || !CommunityReportKinds.IsValid(normalizedKind))
+        {
+            return new CommunityReportOutcome(false,
+                "kind must be 'wrong-skip' or 'missed-content'.",
+                FilterId: filterId, RevisionId: revisionId, Kind: normalizedKind);
+        }
+
+        if (!DateTimeOffset.TryParse(
+                occurredAt,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind,
+                out var occurredAtUtc))
+        {
+            return new CommunityReportOutcome(false,
+                "occurredAt must be an ISO 8601 timestamp.",
+                FilterId: filterId, RevisionId: revisionId, Kind: normalizedKind);
+        }
+
+        if (note is { Length: > 500 })
+        {
+            return new CommunityReportOutcome(false,
+                "note must be 500 characters or fewer.",
+                FilterId: filterId, RevisionId: revisionId, Kind: normalizedKind);
+        }
+
+        client ??= AngelFinRuntime.CommunityReportClientFactory?.Invoke();
+        if (client is null)
+        {
+            // Local-only mode: zero outbound calls, disclosed inline.
+            return new CommunityReportOutcome(false,
+                "Community reporting is not configured (local-only mode) — no report was sent and no outbound request was made. Set the Community URL and credentials in Settings → Connection first.",
+                FilterId: filterId, RevisionId: revisionId, Kind: normalizedKind);
+        }
+
+        try
+        {
+            var result = await client
+                .ReportAsync(new CommunityReportRequest(filterId, revisionId, normalizedKind, occurredAtUtc, note))
+                .ConfigureAwait(false);
+            return new CommunityReportOutcome(
+                result.Ok, result.Detail, result.ReportId, result.FilterId, result.RevisionId, result.Kind);
+        }
+        catch (DeviceTokenUnauthorizedException ex)
+        {
+            // Fail closed per ScopeGate semantics — invalid/insufficient token,
+            // never retried; the admin must replace the token.
+            return new CommunityReportOutcome(false, ex.Message,
+                FilterId: filterId, RevisionId: revisionId, Kind: normalizedKind);
+        }
+        catch (ArgumentException ex)
+        {
+            return new CommunityReportOutcome(false, ex.Message,
+                FilterId: filterId, RevisionId: revisionId, Kind: normalizedKind);
+        }
+        catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or JsonException)
+        {
+            return new CommunityReportOutcome(false, $"Report failed: {ex.Message}",
+                FilterId: filterId, RevisionId: revisionId, Kind: normalizedKind);
         }
     }
 

@@ -54,6 +54,7 @@ public class AngelFinPlugin :
         // client from live configuration (local-only mode returns null).
         Api.AngelFinRuntime.FilterDataDirectory = Path.Combine(applicationPaths.DataPath, "angelfin", "filters");
         Api.AngelFinRuntime.CommunityDraftClientFactory = CreateCommunityDraftClientFactory();
+        Api.AngelFinRuntime.CommunityReportClientFactory = CreateCommunityReportClientFactory();
 
         logger.LogInformation(
             "AngelFin plugin initialized. studioBaseUrl={StudioBaseUrl} registryBaseUrl={RegistryBaseUrl} deviceToken={HasToken}",
@@ -232,6 +233,28 @@ public class AngelFinPlugin :
         var http = new System.Net.Http.HttpClient { BaseAddress = baseUri };
         Registry.JellyfinCommunityRegistryClient.ApplyTokenHeader(http, new Security.DeviceToken { Token = token });
         return new Registry.JellyfinCommunityDraftClient(http);
+    };
+
+    /// <summary>
+    /// PLG-055: Community report client factory for the dashboard Activity
+    /// report action. Returns a client when the registry URL + token are
+    /// configured, null in local-only mode (zero outbound report calls).
+    /// Evaluated per call so configuration changes take effect without a
+    /// restart; the token is attached but never logged.
+    /// </summary>
+    private Func<Registry.ICommunityReportClient?> CreateCommunityReportClientFactory() => () =>
+    {
+        var baseUrl = Configuration.RegistryBaseUrl?.Trim().TrimEnd('/');
+        var token = Configuration.DeviceToken?.Trim();
+        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token) ||
+            !Uri.TryCreate(baseUrl + "/", UriKind.Absolute, out var baseUri) ||
+            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return null;
+        }
+
+        var http = new System.Net.Http.HttpClient { BaseAddress = baseUri };
+        return new Registry.JellyfinCommunityReportClient(http, new Security.DeviceToken { Token = token });
     };
 
     /// <summary>PLG-061: configure the session-claim registry (watcher mutual exclusion).</summary>

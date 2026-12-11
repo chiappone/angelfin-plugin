@@ -63,3 +63,8 @@ input:focus,select:focus{outline:none;border-color:var(--e-acc)}
 .muted{color:var(--e-dim);font-size:11px}
 .cov{display:inline-flex;margin-right:6px}
 footer.foot{padding:10px 14px;text-align:center;font-size:10.5px;color:var(--e-dim)}
+
+/* Activity report action (PLG-055) */
+.report-cell{white-space:nowrap}
+.report-form select{font-size:11px;padding:2px 6px}
+.report-form .btn{font-size:11px;padding:3px 9px}

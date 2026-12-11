@@ -599,6 +599,15 @@ public sealed class AngelFinDashboardController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// PLG-025 Activity section, extended by PLG-055 with a per-event one-click
+    /// Community report action (wrong-skip / missed-content) tied to the
+    /// event's revisionId, edition and timestamp. Reports work in report-only
+    /// mode (report-only events are exactly the intents that would have
+    /// fired). In local-only mode (no Community endpoint/token) there are NO
+    /// report forms and ZERO outbound calls — an inline "not configured" note
+    /// is shown instead.
+    /// </summary>
     private void AppendActivitySection(StringBuilder html)
     {
         var events = ActivityLog.Shared.Recent(50);
@@ -607,13 +616,26 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("<h2>Activity</h2>")
             .Append("<span class='count'>").Append(events.Count).Append("</span></div><div class='card-bd'>");
 
+        // PLG-055: report actions resolve their client from live configuration;
+        // a null client (or factory) means local-only mode.
+        var reportsConfigured = AngelFinRuntime.CommunityReportClientFactory?.Invoke() is not null;
+        var documents = reportsConfigured ? LoadDocuments() : new List<FilterDocument>();
+
+        if (!reportsConfigured)
+        {
+            html.Append("<p class='muted'>Community reporting not configured (local-only mode) — events stay local and nothing is sent.</p>");
+        }
+
         if (events.Count == 0)
         {
             html.Append("<p class='muted'>No enforcement events recorded yet.</p></div></div>");
             return;
         }
 
-        html.Append("<table><tr><th>Time (UTC)</th><th>Event</th><th>Session</th><th>Title</th><th>Position ms</th><th></th></tr>");
+        html.Append(reportsConfigured
+            ? "<table><tr><th>Time (UTC)</th><th>Event</th><th>Session</th><th>Title</th><th>Position ms</th><th></th><th>Report</th></tr>"
+            : "<table><tr><th>Time (UTC)</th><th>Event</th><th>Session</th><th>Title</th><th>Position ms</th><th></th></tr>");
+
         foreach (var @event in events.Reverse())
         {
             html.Append("<tr><td class='mono'>").Append(@event.TimestampUtc.ToString("yyyy-MM-dd HH:mm:ss"))
@@ -624,10 +646,62 @@ public sealed class AngelFinDashboardController : ControllerBase
                 .Append("</td><td>").Append(@event.ReportOnly
                     ? "<span class='status-pill warn'>report-only</span>"
                     : "<span class='status-pill ok'>executed</span>")
-                .Append("</td></tr>");
+                .Append("</td>");
+
+            if (reportsConfigured)
+            {
+                AppendActivityReportAction(html, documents, @event);
+            }
+
+            html.Append("</tr>");
         }
 
-        html.Append("</table></div></div>");
+        html.Append("</table>");
+        if (reportsConfigured)
+        {
+            html.Append("<p class='muted'>Report files a wrong-skip / missed-content issue against the revision that fired (§7: content-issue descriptions only — no media, subtitle, frame or credential data). Report-only events report the intent that would have fired.</p>");
+        }
+
+        html.Append("</div></div>");
+    }
+
+    /// <summary>
+    /// PLG-055: per-event report form for the Activity table. The action is
+    /// tied to the matching loaded document's filterId + revisionId (matched by
+    /// work title) and the event's timestamp; the edition is shown inline.
+    /// Events without a matching loaded revision get no report form.
+    /// </summary>
+    private static void AppendActivityReportAction(StringBuilder html, List<FilterDocument> documents, Enforcement.ActivityEvent @event)
+    {
+        html.Append("<td class='report-cell'>");
+        var document = documents.FirstOrDefault(d =>
+            !string.IsNullOrWhiteSpace(d.RevisionId) &&
+            string.Equals(d.Work.Title, @event.ItemTitle, StringComparison.Ordinal));
+        if (document is null)
+        {
+            html.Append("<span class='muted'>no revision</span></td>");
+            return;
+        }
+
+        var edition = document.Edition?.Name;
+        html.Append("<form class='inline report-form' method='post' action='/AngelFin/community/report' title='")
+            .Append(WebUtility.HtmlEncode(
+                $"filter {document.FilterId} · revision {document.RevisionId}{(string.IsNullOrEmpty(edition) ? string.Empty : $" · edition {edition}")} · {@event.TimestampUtc:yyyy-MM-dd HH:mm:ss} UTC'"))
+            .Append("'>")
+            .Append("<input type='hidden' name='filterId' value='").Append(WebUtility.HtmlEncode(document.FilterId)).Append("'/>")
+            .Append("<input type='hidden' name='revisionId' value='").Append(WebUtility.HtmlEncode(document.RevisionId!)).Append("'/>")
+            .Append("<input type='hidden' name='occurredAt' value='").Append(WebUtility.HtmlEncode(@event.TimestampUtc.ToString("O"))).Append("'/>")
+            .Append("<select name='kind' aria-label='report kind'>")
+            .Append("<option value='wrong-skip'>wrong skip</option>")
+            .Append("<option value='missed-content'>missed content</option>")
+            .Append("</select> ")
+            .Append("<button class='btn btn-s' type='submit'>Report</button></form>");
+        if (!string.IsNullOrEmpty(edition))
+        {
+            html.Append("<span class='muted'> ").Append(WebUtility.HtmlEncode(edition!)).Append("</span>");
+        }
+
+        html.Append("</td>");
     }
 
     /// <summary>Inline SVG icon (scanning aid); avoids external icon-font deps.</summary>
