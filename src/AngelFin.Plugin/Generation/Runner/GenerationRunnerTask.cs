@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Scheduling;
@@ -58,6 +59,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     /// May be null entirely (e.g. tests) — same as local-only.
     /// </summary>
     private readonly Func<ICommunityDraftClient?>? _communityClientFactory;
+    private readonly IGenerationItemProvisioner? _itemProvisioner;
 
     public GenerationRunnerTask(
         GenerationJobQueue queue,
@@ -67,7 +69,8 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         PluginTaskProgressRegistry progressRegistry,
         string dataDirectory,
         ILogger<GenerationRunnerTask> logger,
-        Func<ICommunityDraftClient?>? communityClientFactory = null)
+        Func<ICommunityDraftClient?>? communityClientFactory = null,
+        IGenerationItemProvisioner? itemProvisioner = null)
     {
         _queue = queue ?? throw new ArgumentNullException(nameof(queue));
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
@@ -77,6 +80,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         _dataDirectory = dataDirectory ?? throw new ArgumentNullException(nameof(dataDirectory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _communityClientFactory = communityClientFactory;
+        _itemProvisioner = itemProvisioner;
     }
 
     public string Name => "Run AngelFin generation jobs";
@@ -326,7 +330,22 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
 
         try
         {
-            var result = await client.IngestDraftAsync(documentJson, cancellationToken).ConfigureAwait(false);
+            // The registry's schema-v1 validator requires fields the assembled
+            // draft intentionally lacks (filterId placeholder, work.tmdbId,
+            // mediaType movie, edition.name) — map them from the item facts
+            // (found live 2026-12-11: raw draft ingest was rejected 400).
+            var item = _itemProvisioner?.Resolve(job.ItemId);
+            if (!CommunityIngestMapper.TryBuildIngestDocument(
+                    documentJson, item, out var ingestJson, out var mapError))
+            {
+                _queue.Update(job with { CommunityIngestError = mapError });
+                _logger.LogWarning(
+                    "AngelFin generation job {Job}: Community ingest skipped ({Detail}); job stays completed.",
+                    job.JobId, mapError);
+                return;
+            }
+
+            var result = await client.IngestDraftAsync(ingestJson, cancellationToken).ConfigureAwait(false);
             _queue.Update(job with
             {
                 CommunityDraftId = result.DraftId,

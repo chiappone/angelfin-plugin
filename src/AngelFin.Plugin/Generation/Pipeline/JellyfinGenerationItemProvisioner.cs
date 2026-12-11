@@ -42,6 +42,10 @@ public sealed class JellyfinGenerationItemProvisioner : IGenerationItemProvision
             Title: item.Name ?? string.Empty,
             Year: item.ProductionYear,
             MediaType: item.MediaType.ToString(),
-            RuntimeMs: item.RunTimeTicks is { } ticks ? ticks / TimeSpan.TicksPerMillisecond : null);
+            RuntimeMs: item.RunTimeTicks is { } ticks ? ticks / TimeSpan.TicksPerMillisecond : null,
+            ProviderIds: item.ProviderIds is { } ids
+                ? new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
+                    new System.Collections.Generic.Dictionary<string, string>(ids))
+                : null);
     }
 }

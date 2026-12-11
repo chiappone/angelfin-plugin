@@ -1,5 +1,6 @@
 using System;
 using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Scheduling;
@@ -54,7 +55,8 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
             sp.GetRequiredService<PluginTaskProgressRegistry>(),
             generationDirectory(sp),
             sp.GetRequiredService<ILogger<GenerationRunnerTask>>(),
-            communityClientFactory?.Invoke(sp)));
+            communityClientFactory?.Invoke(sp),
+            sp.GetRequiredService<IGenerationItemProvisioner>()));
         services.AddAngelFinScheduledTask<GenerationRunnerTask>();
 
         return services;

@@ -7,7 +7,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
+using AngelFin.Plugin.Tests.Generation.GateMatrix;
 using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Security;
 using AngelFin.Plugin.Scheduling;
@@ -80,7 +82,10 @@ public sealed class CommunityIngestHookTests : IDisposable
             _registry,
             _dir,
             NullLogger<GenerationRunnerTask>.Instance,
-            communityClientFactory);
+            communityClientFactory,
+            new FakeItemProvisioner(new GenerationItemInfo(
+                "item1", "Movie", 2021, "Video", 7_200_000,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "555368" })));
     }
 
     private GenerationJob EnqueueOne(GenerationJobQueue queue)

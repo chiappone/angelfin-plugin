@@ -14,7 +14,8 @@ public sealed record GenerationItemInfo(
     string Title,
     int? Year,
     string MediaType,
-    long? RuntimeMs);
+    long? RuntimeMs,
+    IReadOnlyDictionary<string, string>? ProviderIds = null);
 
 /// <summary>
 /// Resolves a generation job's item id into <see cref="GenerationItemInfo"/>.

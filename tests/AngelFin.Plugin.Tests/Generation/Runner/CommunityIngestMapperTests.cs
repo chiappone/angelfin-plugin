@@ -1,0 +1,99 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using AngelFin.Plugin.Generation.Pipeline;
+using AngelFin.Plugin.Generation.Runner;
+using Xunit;
+
+namespace AngelFin.Plugin.Tests.Generation.Runner;
+
+/// <summary>
+/// PLG-105 ingest mapping (live finding 2026-12-11): the registry schema-v1
+/// validator requires filterId/work.tmdbId/edition.name which the assembled
+/// draft intentionally lacks — the mapper stamps them from item facts.
+/// </summary>
+public sealed class CommunityIngestMapperTests
+{
+    private const string DraftJson = """
+        {"schemaVersion":1,"filterId":"","work":{"title":"Crimes and Misdemeanors","year":1989,"mediaType":"Video"},
+         "edition":{"runtimeMs":6241083},"coverage":{"language":"complete"},
+         "entries":[{"startMs":197030,"endMs":199370,"recommendedAction":"mute","category":"language",
+           "subcategory":"profanity","severity":2,"label":"x","provenance":{"source":"wordlist","reviewed":false}}]}
+        """;
+
+    private static readonly GenerationItemInfo Item = new(
+        "8af072029ec9ad15807918b918b4b3b6", "Crimes and Misdemeanors", 1989, "Video", 6241083,
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Tmdb"] = "555368",
+            ["Imdb"] = "tt0099378"
+        });
+
+    [Fact]
+    public void MapsPlaceholderFilterId_Tmdb_Movie_EditionName()
+    {
+        var ok = CommunityIngestMapper.TryBuildIngestDocument(DraftJson, Item, out var json, out var error);
+
+        Assert.True(ok, error);
+        Assert.Null(error);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.Equal("pending-ingest", root.GetProperty("filterId").GetString());
+        var work = root.GetProperty("work");
+        Assert.Equal(555368, work.GetProperty("tmdbId").GetInt32());
+        Assert.Equal("movie", work.GetProperty("mediaType").GetString());
+        Assert.Equal("tt0099378", work.GetProperty("imdbId").GetString());
+        Assert.Equal("theatrical", root.GetProperty("edition").GetProperty("name").GetString());
+        // untouched passthrough
+        Assert.Equal("Crimes and Misdemeanors", work.GetProperty("title").GetString());
+        Assert.Equal(6241083, root.GetProperty("edition").GetProperty("runtimeMs").GetInt64());
+        Assert.Equal(1, root.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public void PreservesExistingEditionName_AndCaseInsensitiveProviderLookup()
+    {
+        var draft = DraftJson.Replace("\"runtimeMs\":6241083", "\"runtimeMs\":6241083,\"name\":\"director's cut\"");
+        var lower = new GenerationItemInfo(
+            Item.ItemId, Item.Title, Item.Year, Item.MediaType, Item.RuntimeMs,
+            new Dictionary<string, string> { ["tmdb"] = "555368" });
+
+        var ok = CommunityIngestMapper.TryBuildIngestDocument(draft, lower, out var json, out _);
+
+        Assert.True(ok);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("director's cut", doc.RootElement.GetProperty("edition").GetProperty("name").GetString());
+        Assert.Equal(555368, doc.RootElement.GetProperty("work").GetProperty("tmdbId").GetInt32());
+    }
+
+    [Fact]
+    public void MissingItem_ReturnsFalse_WithClearError()
+    {
+        var ok = CommunityIngestMapper.TryBuildIngestDocument(DraftJson, null, out _, out var error);
+
+        Assert.False(ok);
+        Assert.Contains("TMDB", error);
+    }
+
+    [Fact]
+    public void ItemWithoutTmdb_ReturnsFalse_WithClearError()
+    {
+        var noTmdb = new GenerationItemInfo(
+            "x", "t", null, "Video", null,
+            new Dictionary<string, string> { ["Imdb"] = "tt0000001" });
+
+        var ok = CommunityIngestMapper.TryBuildIngestDocument(DraftJson, noTmdb, out _, out var error);
+
+        Assert.False(ok);
+        Assert.Contains("TMDB", error);
+    }
+
+    [Fact]
+    public void InvalidDraftJson_ReturnsFalse()
+    {
+        var ok = CommunityIngestMapper.TryBuildIngestDocument("{not json", Item, out _, out var error);
+
+        Assert.False(ok);
+        Assert.Contains("JSON", error);
+    }
+}
