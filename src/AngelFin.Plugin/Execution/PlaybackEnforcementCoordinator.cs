@@ -96,16 +96,16 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         }
 
         _mode = mode;
-        if (_mode == EnforcementMode.Enforce)
+        // Always bind the real adapter. Mode gating happens PER SESSION in
+        // EnsureState (from effective prefs, merged user-over-server). A gate
+        // built here froze the server-wide mode at plugin startup — config
+        // changes never reached it, and a server left on report-only gated
+        // every enforce session until restart (0.4.6 live bug).
+        _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+        if (_mode != EnforcementMode.Enforce)
         {
-            _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
-        }
-        else
-        {
-            _adapter = new EnforcementModeGate(
-                adapter ?? throw new ArgumentNullException(nameof(adapter)), _mode, _logger);
             _logger.LogInformation(
-                "AngelFin enforcement mode '{Mode}' active — commands are logged, never executed",
+                "AngelFin server-wide enforcement mode '{Mode}' — applied per session at state creation",
                 _mode);
         }
         // PLG-042: lifecycle state machine drives teardown exactly once per

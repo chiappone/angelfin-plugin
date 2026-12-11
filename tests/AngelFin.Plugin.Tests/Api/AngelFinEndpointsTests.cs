@@ -325,7 +325,7 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("/AngelFin/users", settingsJs);
         Assert.Contains("/AngelFin/prefs/", settingsJs);
         Assert.Contains("/AngelFin/prefs/save", settingsJs);
-        Assert.Contains("data-u-mode", settingsJs);
+        Assert.Contains("data-u-filter", settingsJs);
         Assert.Contains("details", settingsJs);
 
         // Dashboard nav page redirects into the plugin's management UI.

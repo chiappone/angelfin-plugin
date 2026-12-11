@@ -98,6 +98,9 @@ export default function (view, params) {
         refreshDirty();
     }
 
+    // Server-wide default mode, resolved for per-user "inherit" display.
+    let serverDefaultOn = true;
+
     function loadConfig() {
         window.ApiClient.getPluginConfiguration(AngelFinSettingsConfig.pluginUniqueId).then(function (config) {
             fields.forEach(function (f) {
@@ -106,6 +109,13 @@ export default function (view, params) {
                 if (input.type === 'checkbox') { input.checked = !!config[f]; }
                 else { input.value = config[f] !== undefined && config[f] !== null ? config[f] : ''; }
             });
+            // Legacy stored value: notify behaved as report-only and is no
+            // longer offered — display it as Off rather than a blank select.
+            const modeSel = el('EnforcementMode');
+            if (modeSel && ['enforce', 'report-only'].indexOf(modeSel.value) === -1) {
+                modeSel.value = 'report-only';
+            }
+            serverDefaultOn = modeSel ? modeSel.value !== 'report-only' : true;
             snapshot();
             refreshDirty();
         }).catch(function () {
@@ -138,13 +148,13 @@ export default function (view, params) {
 
     // ---- Users section: per-user enforcement preferences ----
     const AF_USER_CATEGORIES = ['language', 'sexNudity', 'violence', 'substances', 'misc'];
-    // FilterMode enum values (numeric in JSON; string variants tolerated).
-    function afUserModeToSelect(mode) {
-        if (mode === null || mode === undefined || mode === '' ) return 'inherit';
-        if (mode === 0 || mode === 'enforce' || mode === 'Enforce') return 'enforce';
-        if (mode === 1 || mode === 'notify' || mode === 'Notify') return 'notify';
-        if (mode === 2 || mode === 'report-only' || mode === 'reportonly' || mode === 'ReportOnly') return 'report-only';
-        return 'inherit';
+    // Per-user filtering toggle: ON = execute mute/skip (enforce), OFF = log
+    // only (report-only). "notify" (legacy, behaved as report-only) maps to
+    // OFF; null/inherit resolves to the server-wide default.
+    function afUserModeToToggle(mode) {
+        if (mode === null || mode === undefined || mode === '') return serverDefaultOn;
+        if (mode === 0 || mode === 'enforce' || mode === 'Enforce') return true;
+        return false; // notify, report-only, anything else
     }
 
     function afUserEscape(text) {
@@ -170,7 +180,7 @@ export default function (view, params) {
         const p = prefs || {};
         const cats = p.categories || {};
         const overrides = p.actionOverrides || {};
-        const mode = afUserModeToSelect(p.mode);
+        const filteringOn = afUserModeToToggle(p.mode);
         const grace = p.userSeekGraceMs !== undefined && p.userSeekGraceMs !== null ? p.userSeekGraceMs : '';
 
         const catRows = AF_USER_CATEGORIES.map(function (cat) {
@@ -193,18 +203,20 @@ export default function (view, params) {
             '<summary><span>' + afUserEscape(user.name || user.id) + '</span>' +
             '<span class="af-user-tag' + (customized ? ' customized' : '') + '">' + (customized ? 'customized' : 'inherits defaults') + '</span></summary>' +
             '<div class="af-user-body">' +
-            '<select class="af-user-mode" data-u-mode>' +
-            '<option value="inherit"' + (mode === 'inherit' ? ' selected' : '') + '>mode: inherit (server default)</option>' +
-            '<option value="enforce"' + (mode === 'enforce' ? ' selected' : '') + '>mode: enforce</option>' +
-            '<option value="notify"' + (mode === 'notify' ? ' selected' : '') + '>mode: notify</option>' +
-            '<option value="report-only"' + (mode === 'report-only' ? ' selected' : '') + '>mode: report-only</option>' +
-            '</select>' +
-            '<div class="af-user-cats">' + catRows + '</div>' +
+            '<div class="af-user-filter"><label>' +
+            '<input type="checkbox" data-u-filter' + (filteringOn ? ' checked' : '') + '> Filtering</label>' +
+            '<span class="field-hint">Off = never mute or skip for this user (actions are logged only)</span></div>' +
+            '<div class="af-user-cats' + (filteringOn ? '' : ' af-cats-off') + '">' + catRows + '</div>' +
             '<label>Severity floor (0–5) ' +
             '<input class="af-user-grace" type="number" min="0" max="5" data-u-sev value="' + afUserEscape(p.minSeverity !== undefined && p.minSeverity !== null ? p.minSeverity : 1) + '"></label>' +
             '<label>Seek grace ms (empty = inherit) ' +
             '<input class="af-user-grace" type="number" min="0" data-u-grace value="' + afUserEscape(grace) + '"></label>' +
             '</div>';
+        const filterToggle = card.querySelector('[data-u-filter]');
+        const catsBox = card.querySelector('.af-user-cats');
+        filterToggle.addEventListener('change', function () {
+            catsBox.classList.toggle('af-cats-off', !filterToggle.checked);
+        });
         card.querySelectorAll('input, select').forEach(function (input) {
             input.addEventListener('input', usersDirty);
             input.addEventListener('change', usersDirty);
@@ -215,7 +227,8 @@ export default function (view, params) {
     function collectUserCard(card) {
         const body = new URLSearchParams();
         body.set('userId', card.getAttribute('data-u-id'));
-        body.set('mode', card.querySelector('[data-u-mode]').value);
+        const on = card.querySelector('[data-u-filter]').checked;
+        body.set('mode', on ? 'enforce' : 'report-only');
         AF_USER_CATEGORIES.forEach(function (cat) {
             const check = card.querySelector('[data-u-cat="' + cat + '"]');
             if (check && check.checked) body.set(cat, 'on');

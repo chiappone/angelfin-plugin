@@ -110,7 +110,7 @@ public sealed class AudioTrackBindingService
             return BindingDecision.Ok(active, filterAudioLanguage);
         }
 
-        if (!string.Equals(active, filterAudioLanguage.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (filterAudioLanguage is null || !LanguagesEquivalent(active, filterAudioLanguage))
         {
             return BindingDecision.Degrade(
                 $"active audio track language '{active}' differs from filter audioLanguage '{filterAudioLanguage}'"
@@ -120,5 +120,36 @@ public sealed class AudioTrackBindingService
         }
 
         return BindingDecision.Ok(active, filterAudioLanguage);
+    }
+
+    /// <summary>
+    /// ISO 639-1 → 639-2 equivalents. Angelfin's deploy route emits 639-1
+    /// ('en') while Jellyfin reports track languages as 639-2 ('eng'); an
+    /// exact-string compare degraded every language mute. Falls back to a
+    /// case-insensitive exact compare for codes outside the map.
+    /// </summary>
+    private static readonly Dictionary<string, string> Iso639_1To2 = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["en"] = "eng", ["es"] = "spa", ["fr"] = "fre", ["de"] = "deu", ["it"] = "ita",
+        ["ja"] = "jpn", ["pt"] = "por", ["ru"] = "rus", ["zh"] = "zho", ["ko"] = "kor",
+        ["hi"] = "hin", ["sv"] = "swe", ["nl"] = "nld", ["pl"] = "pol", ["da"] = "dan",
+        ["no"] = "nor", ["fi"] = "fin"
+    };
+
+    internal static bool LanguagesEquivalent(string a, string b)
+    {
+        var na = Normalize(a);
+        var nb = Normalize(b);
+        if (string.Equals(na, nb, StringComparison.OrdinalIgnoreCase)) return true;
+        // Same language across 639-1/639-2 forms not covered by the map
+        // ('en' vs 'eng'): one is a prefix of the other.
+        return na.StartsWith(nb, StringComparison.OrdinalIgnoreCase)
+            || nb.StartsWith(na, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string Normalize(string code)
+    {
+        var trimmed = code.Trim();
+        return trimmed.Length == 2 && Iso639_1To2.TryGetValue(trimmed, out var mapped) ? mapped : trimmed;
     }
 }

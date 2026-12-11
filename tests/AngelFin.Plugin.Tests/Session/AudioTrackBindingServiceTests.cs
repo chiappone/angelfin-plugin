@@ -80,6 +80,41 @@ public class AudioTrackBindingServiceTests
     }
 
     [Fact]
+    public void Iso639_1FilterLanguage_Matches_639_2TrackLanguage()
+    {
+        // Deploy route emits 'en'; Jellyfin reports the track as 'eng'.
+        var decision = _service.Evaluate(Snapshot(0, new[] { "eng", "jpn" }), "en");
+
+        Assert.Equal(AudioBindingStatus.Ok, decision.Status);
+    }
+
+    [Fact]
+    public void Iso639_1TrackLanguage_Matches_639_2FilterLanguage()
+    {
+        var decision = _service.Evaluate(Snapshot(0, new[] { "en" }), "eng");
+
+        Assert.Equal(AudioBindingStatus.Ok, decision.Status);
+    }
+
+    [Fact]
+    public void MappedIsoFormPair_Binds()
+    {
+        // Swedish across 639-2 ('swe') and 639-1 ('sv') — mapped explicitly
+        // (unlike en/eng, most 639-1 codes are NOT prefixes of their 639-2 form).
+        var decision = _service.Evaluate(Snapshot(0, new[] { "swe" }), "sv");
+
+        Assert.Equal(AudioBindingStatus.Ok, decision.Status);
+    }
+
+    [Fact]
+    public void DifferentLanguages_AfterNormalization_ReturnDegrade()
+    {
+        var decision = _service.Evaluate(Snapshot(0, new[] { "eng", "jpn" }), "es");
+
+        Assert.Equal(AudioBindingStatus.DegradeLanguageMutesToReportOnly, decision.Status);
+    }
+
+    [Fact]
     public void NoDeclaredFilterLanguage_UnknownTrack_ReturnsDegrade()
     {
         var decision = _service.Evaluate(Snapshot(null, new[] { "ger" }), null);
