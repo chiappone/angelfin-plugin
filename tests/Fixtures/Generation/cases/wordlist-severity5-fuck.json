@@ -1,0 +1,28 @@
+{
+  "name": "wordlist-severity5-fuck",
+  "module": "wordlist",
+  "input": {
+    "cues": [
+      {
+        "start": 1000,
+        "end": 2000,
+        "text": "what the fuck"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "startMs": 880,
+      "endMs": 2120,
+      "recommendedAction": "mute",
+      "category": "language",
+      "subcategory": "profanity",
+      "severity": 5,
+      "label": "what the fuck",
+      "provenance": {
+        "source": "wordlist",
+        "reviewed": false
+      }
+    }
+  ]
+}

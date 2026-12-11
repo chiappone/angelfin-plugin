@@ -1,0 +1,12 @@
+{
+  "name": "html-tags-and-empty-cue-dropped",
+  "module": "subtitleParser",
+  "input": "1\n00:00:01,000 --> 00:00:02,000\n<i>Hello</i> world\n\n2\n00:00:03,000 --> 00:00:04,000\n<b></b>\n",
+  "expected": [
+    {
+      "start": 1000,
+      "end": 2000,
+      "text": "Hello world"
+    }
+  ]
+}

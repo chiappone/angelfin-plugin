@@ -1,0 +1,21 @@
+{
+  "name": "llm-clean-array-review-false",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "[{\"startMs\":1000,\"endMs\":4000,\"category\":\"violence\",\"subcategory\":\"gunfire\",\"severity\":4,\"label\":\"gunshots heard\",\"action\":\"skip\",\"review\":false}]"
+  },
+  "expected": {
+    "stripped": "[{\"startMs\":1000,\"endMs\":4000,\"category\":\"violence\",\"subcategory\":\"gunfire\",\"severity\":4,\"label\":\"gunshots heard\",\"action\":\"skip\",\"review\":false}]",
+    "candidates": [
+      {
+        "startMs": 1000,
+        "endMs": 4000,
+        "category": "violence",
+        "severity": 4,
+        "subcategory": "gunfire",
+        "label": "gunshots heard",
+        "action": "skip"
+      }
+    ]
+  }
+}

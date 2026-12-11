@@ -1,0 +1,21 @@
+{
+  "name": "llm-think-blocks-stripped",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "<think>The user wants {\"startMs\":1,\"endMs\":2,\"severity\":1} but that is a hypothetical.</think>\n[{\"startMs\":500,\"endMs\":900,\"category\":\"sexNudity\",\"severity\":3,\"label\":\"kissing\",\"action\":\"skip\",\"review\":true}]\n"
+  },
+  "expected": {
+    "stripped": "\n[{\"startMs\":500,\"endMs\":900,\"category\":\"sexNudity\",\"severity\":3,\"label\":\"kissing\",\"action\":\"skip\",\"review\":true}]\n",
+    "candidates": [
+      {
+        "startMs": 500,
+        "endMs": 900,
+        "category": "sexNudity",
+        "severity": 3,
+        "subcategory": null,
+        "label": "[REVIEW] kissing",
+        "action": "skip"
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "srt-fraction-ms-four-digits",
+  "module": "subtitleParser",
+  "input": "00:00:02.1234 --> 00:00:04.9999\nHi\n",
+  "expected": [
+    {
+      "start": 2123,
+      "end": 4999,
+      "text": "Hi"
+    }
+  ]
+}

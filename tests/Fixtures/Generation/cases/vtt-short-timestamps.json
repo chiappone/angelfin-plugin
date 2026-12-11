@@ -1,0 +1,17 @@
+{
+  "name": "vtt-short-timestamps",
+  "module": "subtitleParser",
+  "input": "WEBVTT\n\n01:02.500 --> 01:05.000\nShort form\n\n00:10.000 --> 00:12.750\nTwo\n",
+  "expected": [
+    {
+      "start": 62500,
+      "end": 65000,
+      "text": "Short form"
+    },
+    {
+      "start": 10000,
+      "end": 12750,
+      "text": "Two"
+    }
+  ]
+}

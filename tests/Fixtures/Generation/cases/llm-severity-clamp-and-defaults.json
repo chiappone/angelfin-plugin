@@ -1,0 +1,48 @@
+{
+  "name": "llm-severity-clamp-and-defaults",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "[{\"startMs\":1,\"endMs\":2,\"category\":\"violence\",\"severity\":9,\"label\":\"hit one\"},{\"startMs\":3,\"endMs\":4,\"category\":\"violence\",\"severity\":-2,\"label\":\"hit two\"},{\"startMs\":5,\"endMs\":6,\"category\":\"violence\",\"severity\":0,\"label\":\"hit three\"},{\"startMs\":7,\"endMs\":8,\"category\":\"violence\",\"label\":\"hit four\"}]"
+  },
+  "expected": {
+    "stripped": "[{\"startMs\":1,\"endMs\":2,\"category\":\"violence\",\"severity\":9,\"label\":\"hit one\"},{\"startMs\":3,\"endMs\":4,\"category\":\"violence\",\"severity\":-2,\"label\":\"hit two\"},{\"startMs\":5,\"endMs\":6,\"category\":\"violence\",\"severity\":0,\"label\":\"hit three\"},{\"startMs\":7,\"endMs\":8,\"category\":\"violence\",\"label\":\"hit four\"}]",
+    "candidates": [
+      {
+        "startMs": 1,
+        "endMs": 2,
+        "category": "violence",
+        "severity": 5,
+        "subcategory": null,
+        "label": "[REVIEW] hit one",
+        "action": null
+      },
+      {
+        "startMs": 3,
+        "endMs": 4,
+        "category": "violence",
+        "severity": 1,
+        "subcategory": null,
+        "label": "[REVIEW] hit two",
+        "action": null
+      },
+      {
+        "startMs": 5,
+        "endMs": 6,
+        "category": "violence",
+        "severity": 3,
+        "subcategory": null,
+        "label": "[REVIEW] hit three",
+        "action": null
+      },
+      {
+        "startMs": 7,
+        "endMs": 8,
+        "category": "violence",
+        "severity": 3,
+        "subcategory": null,
+        "label": "[REVIEW] hit four",
+        "action": null
+      }
+    ]
+  }
+}

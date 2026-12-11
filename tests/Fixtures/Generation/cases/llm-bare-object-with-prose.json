@@ -1,0 +1,21 @@
+{
+  "name": "llm-bare-object-with-prose",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "Classification:\n{\"startMs\":1500,\"endMs\":2500,\"category\":\"misc\",\"severity\":3,\"label\":\"phone call\"}\nDone."
+  },
+  "expected": {
+    "stripped": "Classification:\n{\"startMs\":1500,\"endMs\":2500,\"category\":\"misc\",\"severity\":3,\"label\":\"phone call\"}\nDone.",
+    "candidates": [
+      {
+        "startMs": 1500,
+        "endMs": 2500,
+        "category": "misc",
+        "severity": 3,
+        "subcategory": null,
+        "label": "[REVIEW] phone call",
+        "action": null
+      }
+    ]
+  }
+}

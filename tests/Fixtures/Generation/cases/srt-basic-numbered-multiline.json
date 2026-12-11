@@ -1,0 +1,17 @@
+{
+  "name": "srt-basic-numbered-multiline",
+  "module": "subtitleParser",
+  "input": "1\n00:00:01,000 --> 00:00:03,500\nHello there\n\n2\n00:00:04,000 --> 00:00:06,250\nSecond cue\nwith two lines\n",
+  "expected": [
+    {
+      "start": 1000,
+      "end": 3500,
+      "text": "Hello there"
+    },
+    {
+      "start": 4000,
+      "end": 6250,
+      "text": "Second cue with two lines"
+    }
+  ]
+}

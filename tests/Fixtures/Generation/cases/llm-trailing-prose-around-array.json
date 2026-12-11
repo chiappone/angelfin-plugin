@@ -1,0 +1,21 @@
+{
+  "name": "llm-trailing-prose-around-array",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "Sure! Here you go:\n[{\"startMs\":2000,\"endMs\":3000,\"category\":\"substances\",\"subcategory\":\"drinking\",\"severity\":2,\"label\":\"drinking\",\"action\":\"skip\",\"review\":false}]\nHope that helps!"
+  },
+  "expected": {
+    "stripped": "Sure! Here you go:\n[{\"startMs\":2000,\"endMs\":3000,\"category\":\"substances\",\"subcategory\":\"drinking\",\"severity\":2,\"label\":\"drinking\",\"action\":\"skip\",\"review\":false}]\nHope that helps!",
+    "candidates": [
+      {
+        "startMs": 2000,
+        "endMs": 3000,
+        "category": "substances",
+        "severity": 2,
+        "subcategory": "drinking",
+        "label": "drinking",
+        "action": "skip"
+      }
+    ]
+  }
+}

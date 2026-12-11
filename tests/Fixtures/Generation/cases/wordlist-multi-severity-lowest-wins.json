@@ -1,0 +1,28 @@
+{
+  "name": "wordlist-multi-severity-lowest-wins",
+  "module": "wordlist",
+  "input": {
+    "cues": [
+      {
+        "start": 1000,
+        "end": 2000,
+        "text": "damn it, fuck off"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "startMs": 880,
+      "endMs": 2120,
+      "recommendedAction": "mute",
+      "category": "language",
+      "subcategory": "profanity",
+      "severity": 2,
+      "label": "damn it, fuck off",
+      "provenance": {
+        "source": "wordlist",
+        "reviewed": false
+      }
+    }
+  ]
+}

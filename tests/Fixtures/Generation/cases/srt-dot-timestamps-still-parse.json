@@ -1,0 +1,12 @@
+{
+  "name": "srt-dot-timestamps-still-parse",
+  "module": "subtitleParser",
+  "input": "1\n00:00:01.500 --> 00:00:03.000\nHi\n",
+  "expected": [
+    {
+      "start": 1500,
+      "end": 3000,
+      "text": "Hi"
+    }
+  ]
+}

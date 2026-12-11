@@ -1,0 +1,21 @@
+{
+  "name": "llm-negative-start-missing-category",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "[{\"startMs\":-500,\"endMs\":800,\"severity\":2,\"label\":\"mumble\"}]"
+  },
+  "expected": {
+    "stripped": "[{\"startMs\":-500,\"endMs\":800,\"severity\":2,\"label\":\"mumble\"}]",
+    "candidates": [
+      {
+        "startMs": 0,
+        "endMs": 800,
+        "category": "misc",
+        "severity": 2,
+        "subcategory": null,
+        "label": "[REVIEW] mumble",
+        "action": null
+      }
+    ]
+  }
+}

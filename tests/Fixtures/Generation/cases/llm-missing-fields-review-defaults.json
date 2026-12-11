@@ -1,0 +1,23 @@
+{
+  "name": "llm-missing-fields-review-defaults",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "[{\"startMs\":700,\"endMs\":1200,\"category\":\"violence\",\"severity\":3}]"
+  },
+  "expected": {
+    "stripped": "[{\"startMs\":700,\"endMs\":1200,\"category\":\"violence\",\"severity\":3}]",
+    "candidates": [
+      {
+        "startMs": 700,
+        "endMs": 1200,
+        "category": "violence",
+        "severity": 3,
+        "subcategory": null,
+        "label": "[REVIEW] ",
+        "action": null
+      }
+    ]
+  },
+  "xfail": true,
+  "xfailReason": "PORT DIVERGENCE (reported to lead, PLG-100a): legacy llm.ts folds the review label as `review ? `[REVIEW] ${label}` : label` with `label = f.label || ''`, so a missing/empty label yields '[REVIEW] ' WITH a trailing space. The C# LlmResponseParser instead emits '[REVIEW]' (no trailing space) when the label is missing. Cosmetic only (downstream vision-confirm matches on startsWith('[REVIEW]')), but it is an exact-behavior mismatch vs the legacy TS. Remove this xfail marker once the C# side folds the empty label as '[REVIEW] '."
+}

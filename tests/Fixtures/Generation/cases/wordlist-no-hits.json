@@ -1,0 +1,14 @@
+{
+  "name": "wordlist-no-hits",
+  "module": "wordlist",
+  "input": {
+    "cues": [
+      {
+        "start": 0,
+        "end": 1000,
+        "text": "all clean here"
+      }
+    ]
+  },
+  "expected": []
+}

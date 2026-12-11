@@ -1,0 +1,91 @@
+{
+  "name": "scene-merge-cross-category-chain-break",
+  "module": "sceneMerge",
+  "input": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 5000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 3,
+        "label": "punch",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 10000,
+        "endMs": 15000,
+        "recommendedAction": "skip",
+        "category": "sexNudity",
+        "subcategory": "scene",
+        "severity": 2,
+        "label": "kiss",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 20000,
+        "endMs": 25000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 4,
+        "label": "slap",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      }
+    ]
+  },
+  "expected": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 5000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 3,
+        "label": "punch",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 10000,
+        "endMs": 15000,
+        "recommendedAction": "skip",
+        "category": "sexNudity",
+        "subcategory": "scene",
+        "severity": 2,
+        "label": "kiss",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 20000,
+        "endMs": 25000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 4,
+        "label": "slap",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      }
+    ],
+    "merged": 0
+  }
+}

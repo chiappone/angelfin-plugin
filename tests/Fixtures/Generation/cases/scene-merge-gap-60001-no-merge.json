@@ -1,0 +1,65 @@
+{
+  "name": "scene-merge-gap-60001-no-merge",
+  "module": "sceneMerge",
+  "input": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 10000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 3,
+        "label": "punch",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 70001,
+        "endMs": 80000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 2,
+        "label": "kick",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      }
+    ]
+  },
+  "expected": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 10000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 3,
+        "label": "punch",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 70001,
+        "endMs": 80000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 2,
+        "label": "kick",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      }
+    ],
+    "merged": 0
+  }
+}

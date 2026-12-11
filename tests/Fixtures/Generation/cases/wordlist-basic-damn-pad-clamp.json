@@ -1,0 +1,46 @@
+{
+  "name": "wordlist-basic-damn-pad-clamp",
+  "module": "wordlist",
+  "input": {
+    "cues": [
+      {
+        "start": 50,
+        "end": 1000,
+        "text": "damn it"
+      },
+      {
+        "start": 5000,
+        "end": 6000,
+        "text": "crap"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "startMs": 0,
+      "endMs": 1120,
+      "recommendedAction": "mute",
+      "category": "language",
+      "subcategory": "profanity",
+      "severity": 2,
+      "label": "damn it",
+      "provenance": {
+        "source": "wordlist",
+        "reviewed": false
+      }
+    },
+    {
+      "startMs": 4880,
+      "endMs": 6120,
+      "recommendedAction": "mute",
+      "category": "language",
+      "subcategory": "profanity",
+      "severity": 2,
+      "label": "crap",
+      "provenance": {
+        "source": "wordlist",
+        "reviewed": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "name": "wordlist-boundary-no-substring",
+  "module": "wordlist",
+  "input": {
+    "cues": [
+      {
+        "start": 0,
+        "end": 500,
+        "text": "I love this class"
+      },
+      {
+        "start": 1000,
+        "end": 1500,
+        "text": "you ass"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "startMs": 880,
+      "endMs": 1620,
+      "recommendedAction": "mute",
+      "category": "language",
+      "subcategory": "profanity",
+      "severity": 2,
+      "label": "you ass",
+      "provenance": {
+        "source": "wordlist",
+        "reviewed": false
+      }
+    }
+  ]
+}

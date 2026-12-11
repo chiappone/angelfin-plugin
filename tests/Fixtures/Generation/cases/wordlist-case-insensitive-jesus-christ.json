@@ -1,0 +1,46 @@
+{
+  "name": "wordlist-case-insensitive-jesus-christ",
+  "module": "wordlist",
+  "input": {
+    "cues": [
+      {
+        "start": 100,
+        "end": 900,
+        "text": "JESUS CHRIST"
+      },
+      {
+        "start": 2000,
+        "end": 3000,
+        "text": "Bullshit"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "startMs": 0,
+      "endMs": 1020,
+      "recommendedAction": "mute",
+      "category": "language",
+      "subcategory": "profanity",
+      "severity": 4,
+      "label": "JESUS CHRIST",
+      "provenance": {
+        "source": "wordlist",
+        "reviewed": false
+      }
+    },
+    {
+      "startMs": 1880,
+      "endMs": 3120,
+      "recommendedAction": "mute",
+      "category": "language",
+      "subcategory": "profanity",
+      "severity": 4,
+      "label": "Bullshit",
+      "provenance": {
+        "source": "wordlist",
+        "reviewed": false
+      }
+    }
+  ]
+}

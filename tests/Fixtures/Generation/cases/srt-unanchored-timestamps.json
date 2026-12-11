@@ -1,0 +1,12 @@
+{
+  "name": "srt-unanchored-timestamps",
+  "module": "subtitleParser",
+  "input": "timing [00:00:10,000] --> (00:00:12,500) noise\nText\n",
+  "expected": [
+    {
+      "start": 10000,
+      "end": 12500,
+      "text": "Text"
+    }
+  ]
+}

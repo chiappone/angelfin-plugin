@@ -1,0 +1,52 @@
+{
+  "name": "scene-merge-label-over-120-chars",
+  "module": "sceneMerge",
+  "input": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 1000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 2,
+        "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 2000,
+        "endMs": 3000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 5,
+        "label": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      }
+    ]
+  },
+  "expected": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 3000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 5,
+        "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (+1 cues)",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      }
+    ],
+    "merged": 1
+  }
+}

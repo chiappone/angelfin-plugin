@@ -1,0 +1,78 @@
+{
+  "name": "scene-merge-mute-never-merges",
+  "module": "sceneMerge",
+  "input": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 5000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 2,
+        "label": "punch",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 6000,
+        "endMs": 7000,
+        "recommendedAction": "mute",
+        "category": "language",
+        "subcategory": "profanity",
+        "severity": 2,
+        "label": "damn",
+        "provenance": {
+          "source": "wordlist",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 10000,
+        "endMs": 15000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 3,
+        "label": "kick",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      }
+    ]
+  },
+  "expected": {
+    "entries": [
+      {
+        "startMs": 0,
+        "endMs": 15000,
+        "recommendedAction": "skip",
+        "category": "violence",
+        "subcategory": "scene",
+        "severity": 3,
+        "label": "punch + kick",
+        "provenance": {
+          "source": "llm",
+          "reviewed": false
+        }
+      },
+      {
+        "startMs": 6000,
+        "endMs": 7000,
+        "recommendedAction": "mute",
+        "category": "language",
+        "subcategory": "profanity",
+        "severity": 2,
+        "label": "damn",
+        "provenance": {
+          "source": "wordlist",
+          "reviewed": false
+        }
+      }
+    ],
+    "merged": 1
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "srt-first-dot-only-replacement",
+  "module": "subtitleParser",
+  "input": "[00:00:01.5.5 --> 00:00:03.25.9]\nOdd dots\n",
+  "expected": [
+    {
+      "start": 1500,
+      "end": 3250,
+      "text": "Odd dots"
+    }
+  ]
+}

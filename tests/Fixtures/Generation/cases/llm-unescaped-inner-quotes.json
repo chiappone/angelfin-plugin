@@ -1,0 +1,21 @@
+{
+  "name": "llm-unescaped-inner-quotes",
+  "module": "llmResponseParser",
+  "input": {
+    "reply": "[{\"startMs\":500,\"endMs\":900,\"category\":\"language\",\"label\":\"said \"damn\" loudly\",\"severity\":3}]"
+  },
+  "expected": {
+    "stripped": "[{\"startMs\":500,\"endMs\":900,\"category\":\"language\",\"label\":\"said \"damn\" loudly\",\"severity\":3}]",
+    "candidates": [
+      {
+        "startMs": 500,
+        "endMs": 900,
+        "category": "language",
+        "severity": 3,
+        "subcategory": null,
+        "label": "[REVIEW] said ",
+        "action": null
+      }
+    ]
+  }
+}

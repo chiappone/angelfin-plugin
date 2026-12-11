@@ -1,0 +1,12 @@
+{
+  "name": "pure-digit-lines-filtered",
+  "module": "subtitleParser",
+  "input": "1\n00:00:01,000 --> 00:00:02,000\n5\nreal text\n\n2\n00:00:03,000 --> 00:00:04,000\n7\n",
+  "expected": [
+    {
+      "start": 1000,
+      "end": 2000,
+      "text": "real text"
+    }
+  ]
+}
