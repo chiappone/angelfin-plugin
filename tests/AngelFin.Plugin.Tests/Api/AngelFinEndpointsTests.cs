@@ -365,9 +365,11 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("details", settingsJs);
 
         // Merged Dashboard + Generate sections: the former standalone menu items
-        // are now nav sections of the settings page. The cards are fetched
-        // same-origin from /AngelFin and /AngelFin/generate at runtime, so the
-        // fragment carries the loading shells, not the cards.
+        // are now nav sections of the settings page. The Dashboard section is
+        // split into INNER TABS (overview / filters / bindings / community /
+        // activity) whose containers are filled by the JS module at runtime,
+        // so the fragment carries the tab bar and the loading shells, not the
+        // cards.
         Assert.Contains("data-section=\"dashboard\"", settings);
         Assert.Contains("id=\"afSec-dashboard\"", settings);
         Assert.Contains("id=\"afDashPills\"", settings);
@@ -380,6 +382,19 @@ public class AngelFinEndpointsTests : IDisposable
             < settings.IndexOf("data-section=\"connection\"", StringComparison.Ordinal),
             "dashboard nav entry must precede connection");
         Assert.Contains("data-section=\"dashboard\" class=\"active\"", settings);
+
+        // Dashboard inner tab bar: same nav-button idiom (inline SVG icons, no
+        // icon-font ligatures), one tab per sub-page.
+        Assert.Contains("id=\"afDashTabs\"", settings);
+        foreach (var tab in new[] { "overview", "filters", "bindings", "community", "activity" })
+        {
+            Assert.Contains($"data-tab=\"{tab}\"", settings);
+            Assert.Contains($"id=\"afTab-{tab}\"", settings);
+            Assert.Contains($"data-tab-panel=\"{tab}\"", settings);
+        }
+        Assert.Contains("data-tab=\"overview\" class=\"active\"", settings); // overview first/active by default
+        Assert.DoesNotContain("material-icons", settings, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("tab-icon\"><svg", settings); // tab icons are inline SVG
     }
 
     [Fact]
@@ -428,6 +443,19 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("viewshow", settingsJs);
         Assert.Contains("viewhide", settingsJs);
         Assert.Contains("stopPolling", settingsJs);
+
+        // Dashboard inner tabs: each /AngelFin card lands in its tab's
+        // container, lazy-loaded on first activation from one cached
+        // document; reactivating a tab shows the cached nodes.
+        Assert.Contains("AF_DASH_TABS", settingsJs);
+        Assert.Contains("/AngelFin", settingsJs); // the dashboard tab fetch source
+        Assert.Contains("selectDashTab", settingsJs);
+        Assert.Contains("renderDashTab", settingsJs);
+        Assert.Contains("bindDashTabs", settingsJs);
+        Assert.Contains("data-loaded", settingsJs);   // per-tab lazy-load marker
+        Assert.Contains("data-loading", settingsJs);  // in-flight guard
+        Assert.Contains("reloadDashTabs", settingsJs); // in-tab form posts re-render the tabs
+        Assert.Contains("dashTabOfCard", settingsJs);  // card → tab routing
     }
 
     [Fact]
@@ -449,6 +477,13 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains(".af-embed .gen-search", settings);
         Assert.Contains("#gen-search-results", settings);
         Assert.Contains("max-width: none !important", settings);
+
+        // Dashboard inner tab bar styles are scoped under the fragment root id
+        // (shell CSS wins specificity ties otherwise), and the Overview
+        // compact summary reuses the cards' own header markup.
+        Assert.Contains("#AngelFinSettingsPage #afDashTabs", settings);
+        Assert.Contains("#AngelFinSettingsPage .af-dash-tab", settings);
+        Assert.Contains("#AngelFinSettingsPage .af-dash-summary .card-hd", settings);
 
         // No doctype / inline script (injected-fragment rules), no Material
         // Icons ligatures or emoji — inline SVG only.

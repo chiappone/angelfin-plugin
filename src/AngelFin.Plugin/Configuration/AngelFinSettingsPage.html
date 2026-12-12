@@ -56,9 +56,45 @@
       <div id="afSections">
         <section id="afSec-dashboard" data-section="dashboard" class="active">
           <h3>Dashboard</h3>
-          <p class="section-desc">Status, filters, bindings, preferences, community and activity — live from the plugin</p>
-          <div id="afDashPills" class="af-dash-pills"></div>
-          <div id="afDashContent" class="af-embed"><span class="af-dash-loading">Loading dashboard cards…</span></div>
+          <p class="section-desc">Status, filters, bindings, community and activity — live from the plugin, split across inner tabs</p>
+          <div id="afDashTabs" class="af-dash-tabs" role="tablist">
+            <button type="button" data-tab="overview" class="active" role="tab" aria-selected="true">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
+              <span class="tab-label">Overview</span>
+            </button>
+            <button type="button" data-tab="filters" role="tab" aria-selected="false">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/></svg></span>
+              <span class="tab-label">Filters</span>
+            </button>
+            <button type="button" data-tab="bindings" role="tab" aria-selected="false">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
+              <span class="tab-label">Bindings</span>
+            </button>
+            <button type="button" data-tab="community" role="tab" aria-selected="false">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              <span class="tab-label">Community</span>
+            </button>
+            <button type="button" data-tab="activity" role="tab" aria-selected="false">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+              <span class="tab-label">Activity</span>
+            </button>
+          </div>
+          <div id="afTab-overview" data-tab-panel="overview" class="af-dash-tab active">
+            <div id="afDashPills" class="af-dash-pills"></div>
+            <div id="afDashContent" class="af-embed af-dash-summary"><span class="af-dash-loading">Loading dashboard summary…</span></div>
+          </div>
+          <div id="afTab-filters" data-tab-panel="filters" class="af-dash-tab">
+            <div id="afDashFilters" class="af-embed"><span class="af-dash-loading">Loading filters…</span></div>
+          </div>
+          <div id="afTab-bindings" data-tab-panel="bindings" class="af-dash-tab">
+            <div id="afDashBindings" class="af-embed"><span class="af-dash-loading">Loading bindings and preferences…</span></div>
+          </div>
+          <div id="afTab-community" data-tab-panel="community" class="af-dash-tab">
+            <div id="afDashCommunity" class="af-embed"><span class="af-dash-loading">Loading community…</span></div>
+          </div>
+          <div id="afTab-activity" data-tab-panel="activity" class="af-dash-tab">
+            <div id="afDashActivity" class="af-embed"><span class="af-dash-loading">Loading activity…</span></div>
+          </div>
         </section>
         <section id="afSec-connection" data-section="connection">
           <h3>Connection</h3>
@@ -436,6 +472,22 @@
 #AngelFinSettingsPage .af-dash-pills .status-pill.warn, #AngelFinSettingsPage .af-embed .status-pill.warn { color: #fde68a; border-color: rgba(253,230,138,.4); }
 #AngelFinSettingsPage .af-dash-pills .status-pill.err, #AngelFinSettingsPage .af-embed .status-pill.err { color: #ff7a7a; border-color: rgba(255,122,122,.45); }
 #AngelFinSettingsPage .status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+/* Dashboard inner tabs (sub-pages within the Dashboard section): same idiom
+   as the sidebar nav — inline SVG icons only, scoped under the fragment root
+   so shell CSS never wins a specificity tie. */
+#AngelFinSettingsPage #afDashTabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--af-border); margin-bottom: 14px; }
+#AngelFinSettingsPage #afDashTabs button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; color: var(--af-muted); cursor: pointer; border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; transition: background .15s, color .15s; }
+#AngelFinSettingsPage #afDashTabs button:hover { color: var(--af-text); background: rgba(255,255,255,.04); }
+#AngelFinSettingsPage #afDashTabs button.active { color: var(--af-accent-bright); border-bottom-color: var(--af-accent-bright); background: rgba(0,164,220,.08); }
+#AngelFinSettingsPage #afDashTabs .tab-icon { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; }
+#AngelFinSettingsPage #afDashTabs .tab-icon svg { width: 14px; height: 14px; }
+#AngelFinSettingsPage #afDashTabs .tab-label { line-height: 1; }
+#AngelFinSettingsPage .af-dash-tab { display: none; }
+#AngelFinSettingsPage .af-dash-tab.active { display: block; }
+/* Overview compact summary: the cards' own header rows (icon + title + count)
+   cloned as clickable chips — no new data sources. */
+#AngelFinSettingsPage .af-dash-summary .card-hd { border: 1px solid var(--af-border); border-radius: 8px; background: var(--af-panel-2); margin-bottom: 6px; cursor: pointer; }
+#AngelFinSettingsPage .af-dash-summary .card-hd:hover { border-color: var(--af-accent); }
 @media (max-width: 720px) { #AngelFinSettingsPage #afSettingsRoot { flex-direction: column; } #AngelFinSettingsPage #afSidebar { position: static; width: 100%; box-sizing: border-box; flex: none; } }
 </style>
 </div>

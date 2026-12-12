@@ -4,24 +4,46 @@
 //
 // The page hosts the plugin config form PLUS the former standalone Dashboard
 // and Generate Filters menu items, merged in as the "Dashboard" and "Generate
-// Filters" sections. The cards in those sections are LIVE SERVER-RENDERED
-// state (filters, bindings, preferences, generation queue, community,
-// activity) built by the plugin's MVC surface (GET /AngelFin and
-// GET /AngelFin/generate). Inline scripts never execute inside the Jellyfin
-// shell (config pages are injected into the DOM via innerHTML), so this
-// module fetches that same-origin HTML, strips its <script> blocks, injects
-// the status pills + cards into the sections, and wires every behavior here:
-// search picker, Generate, queue polling, and the plugin form posts
-// (bindings accept/reject, prefs/save, community fetch/publish/report) —
-// kept in-shell instead of navigating away.
+// Filters" sections. The Dashboard section is further split into INNER TABS
+// (overview / filters / bindings / community / activity) — see AF_DASH_TABS.
+// The cards are LIVE SERVER-RENDERED state (filters, bindings, preferences,
+// generation queue, community, activity) built by the plugin's MVC surface
+// (GET /AngelFin and GET /AngelFin/generate). Inline scripts never execute
+// inside the Jellyfin shell (config pages are injected into the DOM via
+// innerHTML), so this module fetches that same-origin HTML, strips its
+// <script> blocks, injects the status pills + cards into the tab containers,
+// and wires every behavior here: search picker, Generate, queue polling, and
+// the plugin form posts (bindings accept/reject, prefs/save, community
+// fetch/publish/report) — kept in-shell instead of navigating away.
 
 const AngelFinSettingsConfig = { pluginUniqueId: 'b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10' };
 
 // Same-origin surfaces the merged Dashboard / Generate sections render from.
+// The Dashboard section renders the /AngelFin cards into INNER TABS (lazy
+// per-tab containers, see AF_DASH_TABS); the Generate section keeps its
+// single embed — and it is the only one carrying a generation queue to poll.
 const AF_EMBED_SOURCES = [
-    { name: 'dashboard', url: '/AngelFin', contentId: 'afDashContent', pillsId: 'afDashPills' },
     { name: 'generate', url: '/AngelFin/generate', contentId: 'afGenContent', pillsId: null }
 ];
+
+// Dashboard inner tabs: each /AngelFin card lands in its tab's container,
+// lazy-loaded on first activation from ONE cached stripped document.
+const AF_DASH_URL = '/AngelFin';
+const AF_DASH_TABS = ['overview', 'filters', 'bindings', 'community', 'activity'];
+
+function dashTabOfCard(card) {
+    const h2 = card.querySelector('.card-hd h2');
+    if (!h2) return null;
+    const title = h2.textContent;
+    if (title.indexOf('Filters') === 0) return 'filters';
+    // Preferences ride with Bindings: both are per-user matching decisions.
+    if (title.indexOf('Bindings') === 0 || title.indexOf('Preferences') === 0) return 'bindings';
+    if (title.indexOf('Community') === 0) return 'community';
+    if (title.indexOf('Activity') === 0) return 'activity';
+    // The Generation card (picker + queue) lives in the dedicated Generate
+    // section — it is not repeated inside the Dashboard tabs.
+    return null;
+}
 
 // Generation jobs checkpoint to jobs.json asynchronously — poll the queue.
 const AF_QUEUE_POLL_MS = 15000;
@@ -55,6 +77,8 @@ export default function (view, params) {
             sec.style.display = '';
         });
         el('afSearchEmpty').style.display = 'none';
+        // The Dashboard section opens on its Overview inner tab every time.
+        if (name === 'dashboard') selectDashTab('overview');
     }
 
     function bindNav() {
@@ -810,8 +834,12 @@ export default function (view, params) {
 
     // Plugin form posts (bindings accept/reject, prefs/save, community
     // fetch/publish/report) submit via fetch and re-render in place so the
-    // user never leaves the Jellyfin shell.
+    // user never leaves the Jellyfin shell. Idempotent per scope: in-place
+    // re-renders reuse the same container element, so a repeated bindForms
+    // call must not stack duplicate submit listeners.
     function bindForms(scope, reload) {
+        if (!scope || scope.getAttribute('data-forms-bound') === '1') return;
+        scope.setAttribute('data-forms-bound', '1');
         scope.addEventListener('submit', function (ev) {
             const form = ev.target;
             if (!form || form.tagName !== 'FORM') return;
@@ -866,15 +894,145 @@ export default function (view, params) {
             .finally(function () { content.removeAttribute('data-loading'); });
     }
 
-    function startEmbeds() {
-        if (el('afDashContent') || el('afGenContent')) {
-            AF_EMBED_SOURCES.forEach(loadSection);
-            if (!pollTimer) pollTimer = setInterval(refreshQueues, AF_QUEUE_POLL_MS);
+    // ---- Dashboard inner tabs (lazy-loaded sub-pages) ----
+    // One stripped /AngelFin document per session; each tab renders its own
+    // cards on FIRST activation and shows the cached nodes afterwards.
+    let dashDoc = null;   // cached stripped /AngelFin document
+    let dashFetch = null; // in-flight /AngelFin fetch promise
+
+    function fetchDashDoc() {
+        if (dashDoc) return Promise.resolve(dashDoc);
+        if (!dashFetch) {
+            dashFetch = fetchDoc(AF_DASH_URL)
+                .then(function (doc) { dashDoc = doc; return doc; })
+                .finally(function () { dashFetch = null; });
         }
+        return dashFetch;
+    }
+
+    function dashEmbedOf(tab) {
+        const panel = el('afTab-' + tab);
+        return panel ? panel.querySelector('.af-embed') : null;
+    }
+
+    // Overview: the status pills plus a compact summary reusing the cards'
+    // own header rows (icon + title + count) — no new data sources. Clicking
+    // a summary row jumps to that tab (Generation → the Generate section).
+    function renderDashOverview(doc, content) {
+        const pills = el('afDashPills');
+        if (pills) {
+            pills.textContent = '';
+            doc.querySelectorAll('.topbar .status-pill').forEach(function (p) {
+                pills.appendChild(p.cloneNode(true));
+            });
+        }
+        content.textContent = '';
+        cardList(doc.querySelector('.content')).forEach(function (card) {
+            const hd = card.querySelector('.card-hd');
+            if (!hd) return;
+            const row = hd.cloneNode(true);
+            row.setAttribute('data-dash-tab', dashTabOfCard(card) || 'generate');
+            content.appendChild(row);
+        });
+    }
+
+    function renderDashCards(doc, content, tab) {
+        content.textContent = '';
+        cardList(doc.querySelector('.content')).forEach(function (card) {
+            if (dashTabOfCard(card) !== tab) return;
+            content.appendChild(card.cloneNode(true));
+        });
+        if (!content.firstElementChild) {
+            content.innerHTML = '<p class="af-dash-note">Nothing to show here yet.</p>';
+            return;
+        }
+        bindPicker(content);
+        bindForms(content, function () { reloadDashTabs(tab); });
+    }
+
+    function renderDashTab(tab) {
+        const content = dashEmbedOf(tab);
+        if (!content || !document.body.contains(content)) return Promise.resolve();
+        if (content.getAttribute('data-loaded') === '1') return Promise.resolve();
+        if (content.getAttribute('data-loading') === '1') return Promise.resolve();
+        content.setAttribute('data-loading', '1');
+        return fetchDashDoc()
+            .then(function (doc) {
+                if (!document.body.contains(content)) return;
+                if (tab === 'overview') renderDashOverview(doc, content);
+                else renderDashCards(doc, content, tab);
+                content.setAttribute('data-loaded', '1');
+            })
+            .catch(function (err) {
+                content.textContent = '';
+                showNote(content, 'Failed to load the AngelFin dashboard content: '
+                    + (err && err.message ? err.message : err));
+            })
+            .finally(function () { content.removeAttribute('data-loading'); });
+    }
+
+    // After an in-tab form post the server state changed: drop the cached
+    // document, unmark every tab, and re-render the active one now — the
+    // others reload lazily from the fresh document on reactivation.
+    function reloadDashTabs(activeTab) {
+        dashDoc = null;
+        AF_DASH_TABS.forEach(function (tab) {
+            const content = dashEmbedOf(tab);
+            if (content) content.removeAttribute('data-loaded');
+        });
+        renderDashTab(activeTab || 'overview');
+    }
+
+    function selectDashTab(name) {
+        const bar = el('afDashTabs');
+        if (!bar) return;
+        bar.querySelectorAll('button[data-tab]').forEach(function (btn) {
+            const active = btn.getAttribute('data-tab') === name;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        const section = el('afSec-dashboard');
+        if (section) {
+            section.querySelectorAll('[data-tab-panel]').forEach(function (panel) {
+                panel.classList.toggle('active', panel.getAttribute('data-tab-panel') === name);
+            });
+        }
+        renderDashTab(name);
+    }
+
+    function bindDashTabs() {
+        const bar = el('afDashTabs');
+        if (!bar) return;
+        bar.addEventListener('click', function (ev) {
+            const btn = ev.target.closest('button[data-tab]');
+            if (btn) selectDashTab(btn.getAttribute('data-tab'));
+        });
+        // Overview summary rows double as jump links to their tab.
+        const summary = el('afDashContent');
+        if (summary) summary.addEventListener('click', function (ev) {
+            const row = ev.target.closest('[data-dash-tab]');
+            if (!row) return;
+            const tab = row.getAttribute('data-dash-tab');
+            if (tab === 'generate') selectSection('generate');
+            else selectDashTab(tab);
+        });
+    }
+
+    function startEmbeds() {
+        const gen = el('afGenContent');
+        const dash = el('afDashTabs');
+        if (!gen && !dash) return;
+        if (gen) AF_EMBED_SOURCES.forEach(loadSection);
+        // The Dashboard opens on Overview; the other tabs lazy-load on first
+        // activation. The 15s queue poll keeps refreshing ONLY the Generate
+        // section's queue — the Dashboard tabs carry no generation card.
+        if (dash) renderDashTab('overview');
+        if (!pollTimer) pollTimer = setInterval(refreshQueues, AF_QUEUE_POLL_MS);
     }
 
     view.addEventListener('viewshow', function () {
         bindNav();
+        bindDashTabs();
         bindSearch();
         bindDirtyTracking();
         bindSave();
