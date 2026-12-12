@@ -10,6 +10,7 @@
     <EmbeddedResource Include="Configuration\AngelFinSettingsPage.html" />
     <EmbeddedResource Include="Configuration\AngelFinSettingsPage.js" />
     <EmbeddedResource Include="Configuration\AngelFinDashboardPage.html" />
+    <EmbeddedResource Include="Configuration\AngelFinGeneratePage.html" />
     <EmbeddedResource Include="Api\AngelFinDashboard.css" />
   </ItemGroup>
 

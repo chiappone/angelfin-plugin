@@ -48,6 +48,43 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
+    /// PLG-111: dedicated "Generate Filters" page — the explicit movie picker
+    /// (search + Generate + the generation job queue) as its own surface,
+    /// linked from Jellyfin's main menu via the redirect config page
+    /// AngelFinGeneratePage.html. Same chrome and stylesheet as the dashboard;
+    /// only the Generation card is rendered.
+    /// </summary>
+    [HttpGet("generate")]
+    public IActionResult Generate()
+    {
+        var html = new StringBuilder();
+        html.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AngelFin — Generate Filters</title>")
+            .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
+            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'>")
+            .Append("</head><body>");
+
+        var documents = LoadDocuments();
+        var filteringOn = (AngelFinRuntime.PreferencesStore?.ServerDefault.Mode ?? FilterMode.Enforce) == FilterMode.Enforce;
+        html.Append("<div class='topbar'>")
+            .Append("<span class='topbar-logo'><span class='logo-mark'></span>AngelFin</span>")
+            .Append("<span class='topbar-sep'></span>")
+            .Append("<span class='status-pill").Append(filteringOn ? " ok" : " warn")
+            .Append("'><span class='dot'></span>").Append(filteringOn ? "filtering: on" : "filtering: off").Append("</span>")
+            .Append("<span class='status-pill").Append(documents.Count > 0 ? " ok" : " warn")
+            .Append("'>filters: ").Append(documents.Count).Append("</span>")
+            .Append("<a class='settings-link' href='/AngelFin'>full dashboard</a>")
+            .Append("<a class='settings-link' href='/web/configurationpage?name=AngelFinSettings'>settings</a>")
+            .Append("</div>");
+
+        html.Append("<div class='content'>");
+        AppendGenerationSection(html);
+        html.Append("</div>")
+            .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
+            .Append("</body></html>");
+        return Content(html.ToString(), "text/html; charset=utf-8");
+    }
+
+    /// <summary>
     /// Settings-page Users section: Jellyfin user list as <c>[{id, name}]</c>.
     /// Empty when the user manager is unavailable (e.g. tests).
     /// </summary>

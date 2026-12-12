@@ -333,11 +333,19 @@ public class AngelFinPlugin :
         },
         new PluginPageInfo
         {
-            Name = "AngelFin",
+            Name = "AngelFinDashboard",
             DisplayName = "AngelFin Dashboard",
             EnableInMainMenu = true,
             MenuIcon = "filter_alt",
             EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinDashboardPage.html"
+        },
+        new PluginPageInfo
+        {
+            Name = "AngelFinGenerate",
+            DisplayName = "Generate Filters",
+            EnableInMainMenu = true,
+            MenuIcon = "movie_filter",
+            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinGeneratePage.html"
         }
     ];
 }

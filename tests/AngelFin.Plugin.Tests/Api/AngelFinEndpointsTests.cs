@@ -379,6 +379,40 @@ public class AngelFinEndpointsTests : IDisposable
         var assembly = typeof(AngelFinDashboardController).Assembly;
         Assert.NotNull(ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.html"));
         Assert.NotNull(ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinDashboardPage.html"));
+        Assert.NotNull(ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinGeneratePage.html"));
+
+        // PLG-111: the Generate Filters nav item redirects to the dedicated
+        // /AngelFin/generate MVC surface.
+        var generate = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinGeneratePage.html");
+        Assert.Contains("/AngelFin/generate", generate);
+        Assert.Contains("http-equiv=\"refresh\"", generate);
+    }
+
+    [Fact]
+    public void GeneratePage_RendersPickerGenerationCard()
+    {
+        // The picker only renders when a generation directory exists; point
+        // the runtime at a temp dir for this test and restore afterwards.
+        var prevDir = AngelFinRuntime.GenerationDirectory;
+        var tempDir = System.IO.Directory.CreateTempSubdirectory("af-gen-test").FullName;
+        AngelFinRuntime.GenerationDirectory = tempDir;
+        try
+        {
+            var controller = new AngelFinDashboardController
+            {
+                ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+            };
+            var result = controller.Generate();
+            var ok = Assert.IsType<ContentResult>(result);
+            Assert.Contains("gen-search-input", ok.Content);
+            Assert.Contains("Generate a filter for a movie", ok.Content);
+            Assert.Contains("<h2>Generation</h2>", ok.Content);
+        }
+        finally
+        {
+            AngelFinRuntime.GenerationDirectory = prevDir;
+            System.IO.Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     private static string ReadEmbedded(System.Reflection.Assembly assembly, string resourcePath)
