@@ -9,6 +9,7 @@ using AngelFin.Plugin.Generation.Runner;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Tasks;
 using Jellyfin.Data.Enums;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -277,6 +278,14 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
                 return BadRequest(new { error = "generation is disabled" });
             }
 
+            // Explicit pick = explicit run: kick the runner scheduled task now
+            // instead of waiting up to 15 minutes for its interval trigger. The
+            // task goes through its adapter (serialization gate, idle priority,
+            // progress registry) exactly as a scheduler-triggered run would.
+            // Fail-open: if the task manager can't queue it, the existing
+            // Startup/15-minute triggers still pick the job up.
+            KickRunner();
+
             return Ok(new { ok = true, created, jobId = job.JobId, status = job.Status.ToString() });
         }
         catch (Exception ex)
@@ -289,6 +298,25 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
 
     private GenerationJobQueue? ResolveJobQueue() =>
         HttpContext?.RequestServices.GetService(typeof(GenerationJobQueue)) as GenerationJobQueue;
+
+    /// <summary>
+    /// Queues the generation runner scheduled task via Jellyfin's task
+    /// manager so an explicitly enqueued job starts immediately. Never throws
+    /// — the interval trigger is the fallback.
+    /// </summary>
+    private void KickRunner()
+    {
+        try
+        {
+            var taskManager = HttpContext?.RequestServices
+                .GetService(typeof(ITaskManager)) as ITaskManager;
+            taskManager?.QueueScheduledTask<GenerationRunnerJellyfinTask>();
+        }
+        catch (Exception)
+        {
+            // Fail-open: the 15-minute interval trigger still drains the queue.
+        }
+    }
 
     /// <summary>Loaded filter documents (same source as the Filters card).</summary>
     private static List<FilterDocument> LoadFilterDocuments()
