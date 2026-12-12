@@ -47,23 +47,6 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
 
         services.TryAddSingleton<IGenerationPipeline, NotConfiguredGenerationPipeline>();
 
-        // PLG-110 (spec §6.1 step 2): playback-side generation trigger. Called
-        // by the enforcement coordinator when a playing item has no acceptable
-        // filter; gated on generation enable+consent, deduped via the queue,
-        // and fails open. Registered AFTER the pipeline registration so the
-        // fingerprint comes from the real pipeline (registrator order).
-        services.TryAddSingleton<Generation.Trigger.GenerationTriggerService>(sp => new Generation.Trigger.GenerationTriggerService(
-            sp.GetRequiredService<GenerationJobQueue>(),
-            sp.GetRequiredService<IGenerationPipeline>(),
-            sp.GetRequiredService<IGenerationConfigStore>(),
-            sp.GetRequiredService<ITimeProvider>(),
-            warn: msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
-                "AngelFin generation: {Message}", msg),
-            info: msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogInformation(
-                "AngelFin generation: {Message}", msg)));
-        services.TryAddSingleton<Generation.Trigger.IGenerationTrigger>(
-            sp => sp.GetRequiredService<Generation.Trigger.GenerationTriggerService>());
-
         services.AddSingleton(sp => new GenerationRunnerTask(
             sp.GetRequiredService<GenerationJobQueue>(),
             sp.GetRequiredService<IGenerationPipeline>(),
