@@ -351,6 +351,251 @@ export default function (view, params) {
         });
     }
 
+    // ---- Generation section (PLG-108) ----
+    // Generation settings are NOT PluginConfiguration: they live in
+    // data/angelfin/generation-config.json behind /AngelFin/generation-config
+    // and save through their own section save bar (Users-section pattern).
+    const AF_GEN_CATEGORIES = ['language', 'sexNudity', 'violence', 'substances', 'misc'];
+    const AF_GEN_CONFIG_KEY = {
+        GenerationEnabled: 'generationEnabled',
+        LlmEndpointUrl: 'llmEndpointUrl',
+        LlmModel: 'llmModel',
+        LlmModelAutoDetect: 'llmModelAutoDetect',
+        VisionConfirmEnabled: 'visionConfirmEnabled',
+        VisionSweepEnabled: 'visionSweepEnabled',
+        SubtitleFallbackEnabled: 'subtitleFallbackEnabled',
+        ExternalInferenceConsent: 'externalInferenceConsent'
+    };
+
+    // Plugin MVC JSON may serialize PascalCase — normalize like the Users section.
+    function genKey(obj, name) {
+        if (!obj) return undefined;
+        const pascal = name.charAt(0).toUpperCase() + name.slice(1);
+        return obj[name] !== undefined ? obj[name] : obj[pascal];
+    }
+
+    function genScopeId(cat) { return 'GenScope' + cat.charAt(0).toUpperCase() + cat.slice(1); }
+
+    function setGenStatus(msg, cls) {
+        const s = el('AfGenStatus');
+        if (!s) return;
+        s.textContent = msg;
+        s.className = cls || '';
+        if (cls === 'ok') setTimeout(function () { if (s.textContent === msg) { s.textContent = ''; s.className = ''; } }, 3000);
+    }
+
+    function setGenProbeStatus(msg, cls) {
+        const s = el('afGenProbeStatus');
+        if (!s) return;
+        s.textContent = msg;
+        s.className = 'af-test-status' + (cls ? ' ' + cls : '');
+    }
+
+    let genBaseline = null;     // snapshot after load/save — drives the section's Save button
+    let genServerReady = null;  // llmGenerationReady from the last server response
+
+    function genSnapshot() {
+        genBaseline = {};
+        Object.keys(AF_GEN_CONFIG_KEY).forEach(function (f) {
+            const input = el(f);
+            if (input) genBaseline[f] = input.type === 'checkbox' ? input.checked : input.value;
+        });
+        AF_GEN_CATEGORIES.forEach(function (cat) {
+            const input = el(genScopeId(cat));
+            genBaseline['scope:' + cat] = input ? input.checked : true;
+        });
+    }
+
+    function genDirtyNow() {
+        if (!genBaseline) return false;
+        return Object.keys(AF_GEN_CONFIG_KEY).some(function (f) {
+            const input = el(f);
+            if (!input || !(f in genBaseline)) return false;
+            return input.type === 'checkbox' ? input.checked !== genBaseline[f] : input.value !== genBaseline[f];
+        }) || AF_GEN_CATEGORIES.some(function (cat) {
+            const input = el(genScopeId(cat));
+            return input ? input.checked !== genBaseline['scope:' + cat] : false;
+        });
+    }
+
+    function genMarkDirty() {
+        const btn = el('afGenSaveBtn');
+        if (btn) btn.disabled = !genDirtyNow();
+    }
+
+    // Ready/not-ready mirrors the server's LlmGenerationReady (enabled + endpoint);
+    // the saved-state server value wins while the form is unmodified.
+    function refreshGenReady() {
+        const box = el('afGenReady');
+        if (!box) return;
+        const enabled = el('GenerationEnabled').checked;
+        const consent = el('ExternalInferenceConsent').checked;
+        const endpoint = el('LlmEndpointUrl').value.trim();
+        const model = el('LlmModel').value.trim();
+        let cls = '', msg;
+        if (!enabled) {
+            msg = 'Generation is off — nothing is sent to any LLM endpoint.';
+        } else if (!consent) {
+            cls = 'err';
+            msg = 'Not ready — grant external-inference consent below before enabling generation.';
+        } else if (!endpoint) {
+            cls = 'err';
+            msg = 'Not ready — configure an LLM endpoint URL (or turn generation off).';
+        } else {
+            cls = 'ok';
+            msg = 'Ready — drafts will be generated via ' + endpoint +
+                (el('LlmModelAutoDetect').checked
+                    ? ' with model auto-detection' + (model ? ' (fallback: ' + model + ')' : '')
+                    : ' using ' + model) + '.';
+        }
+        if (genServerReady !== null && !genDirtyNow()) {
+            if (genServerReady && cls !== 'ok') { cls = 'ok'; msg = 'Ready — the saved generation settings are active.'; }
+            else if (!genServerReady && cls === 'ok') { cls = ''; msg = 'Generation is on, but the saved settings are not ready — review and save.'; }
+        }
+        box.textContent = msg;
+        box.className = 'af-gen-ready' + (cls ? ' ' + cls : '');
+    }
+
+    function renderGenModels(models, selected) {
+        const wrap = el('afGenModels');
+        if (!wrap) return;
+        wrap.textContent = '';
+        (models || []).forEach(function (id) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'af-gen-model-btn' + (id === selected ? ' selected' : '');
+            btn.textContent = id;
+            btn.addEventListener('click', function () {
+                const modelInput = el('LlmModel');
+                if (modelInput) modelInput.value = id;
+                const auto = el('LlmModelAutoDetect');
+                if (auto) auto.checked = false; // a picked model must survive job-start auto-detection
+                wrap.querySelectorAll('.af-gen-model-btn').forEach(function (b) { b.classList.toggle('selected', b === btn); });
+                genMarkDirty();
+                refreshGenReady();
+            });
+            wrap.appendChild(btn);
+        });
+    }
+
+    function probeGenModels() {
+        const btn = el('afGenProbeBtn');
+        if (!btn || btn.disabled) return;
+        const endpoint = el('LlmEndpointUrl').value.trim();
+        if (!endpoint) {
+            setGenProbeStatus('Enter an LLM endpoint URL first.', 'err');
+            return;
+        }
+        btn.disabled = true;
+        setGenProbeStatus('Detecting…', '');
+        window.fetch('/AngelFin/generation-config/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ baseUrl: endpoint })
+        }).then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+        }).then(function (result) {
+            const http = result.statusCode ? ' (HTTP ' + result.statusCode + ')' : '';
+            setGenProbeStatus((result.ok ? '✓ ' : '✗ ') + (result.detail || '') + http, result.ok ? 'ok' : 'err');
+            renderGenModels(result.models, result.selectedModel);
+            if (result.ok && result.selectedModel && el('LlmModelAutoDetect').checked && !el('LlmModel').value.trim()) {
+                el('LlmModel').value = result.selectedModel;
+                genMarkDirty();
+                refreshGenReady();
+            }
+        }).catch(function (err) {
+            setGenProbeStatus('Detect request failed: ' + (err && err.message ? err.message : err), 'err');
+        }).finally(function () {
+            btn.disabled = false;
+        });
+    }
+
+    function loadGeneration() {
+        if (!window.fetch) return;
+        window.fetch('/AngelFin/generation-config', { headers: { 'Accept': 'application/json' } })
+            .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+            .then(function (config) {
+                Object.keys(AF_GEN_CONFIG_KEY).forEach(function (f) {
+                    const input = el(f);
+                    if (!input) return;
+                    const value = genKey(config, AF_GEN_CONFIG_KEY[f]);
+                    if (input.type === 'checkbox') { input.checked = !!value; }
+                    else { input.value = value !== undefined && value !== null ? value : ''; }
+                });
+                const scope = genKey(config, 'categoryScope') || {};
+                AF_GEN_CATEGORIES.forEach(function (cat) {
+                    const input = el(genScopeId(cat));
+                    if (input) input.checked = scope[cat] !== undefined ? !!scope[cat] : true;
+                });
+                genServerReady = !!genKey(config, 'llmGenerationReady');
+                genSnapshot();
+                genMarkDirty();
+                refreshGenReady();
+            })
+            .catch(function () {
+                setGenStatus('Failed to load generation settings.', 'err');
+            });
+    }
+
+    function saveGeneration() {
+        const btn = el('afGenSaveBtn');
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        setGenStatus('Saving generation settings…', '');
+        const scope = {};
+        AF_GEN_CATEGORIES.forEach(function (cat) {
+            const input = el(genScopeId(cat));
+            scope[cat] = !!(input && input.checked);
+        });
+        window.fetch('/AngelFin/generation-config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({
+                generationEnabled: el('GenerationEnabled').checked,
+                externalInferenceConsent: el('ExternalInferenceConsent').checked,
+                llmEndpointUrl: el('LlmEndpointUrl').value.trim(),
+                llmModel: el('LlmModel').value.trim(),
+                llmModelAutoDetect: el('LlmModelAutoDetect').checked,
+                visionConfirmEnabled: el('VisionConfirmEnabled').checked,
+                visionSweepEnabled: el('VisionSweepEnabled').checked,
+                subtitleFallbackEnabled: el('SubtitleFallbackEnabled').checked,
+                categoryScope: scope
+            })
+        }).then(function (res) {
+            return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+        }).then(function (r) {
+            if (!r.ok) {
+                throw new Error(r.body && r.body.error ? r.body.error : 'Save failed (HTTP error).');
+            }
+            genServerReady = !!genKey(r.body, 'llmGenerationReady');
+            genSnapshot();
+            genMarkDirty();
+            refreshGenReady();
+            setGenStatus('Saved.', 'ok');
+        }, function (err) {
+            btn.disabled = false;
+            setGenStatus('Save failed: ' + (err && err.message ? err.message : err), 'err');
+        });
+    }
+
+    function bindGeneration() {
+        const section = el('afSec-generation');
+        if (!section) return;
+        // Generation inputs sit inside AfCfgForm — keep Enter from triggering the main save.
+        section.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' && ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) ev.preventDefault();
+        });
+        section.querySelectorAll('input[type="checkbox"], input[type="text"]').forEach(function (input) {
+            input.addEventListener('input', function () { genMarkDirty(); refreshGenReady(); });
+            input.addEventListener('change', function () { genMarkDirty(); refreshGenReady(); });
+        });
+        const probeBtn = el('afGenProbeBtn');
+        if (probeBtn) probeBtn.addEventListener('click', probeGenModels);
+        const saveBtn = el('afGenSaveBtn');
+        if (saveBtn) saveBtn.addEventListener('click', saveGeneration);
+    }
+
     view.addEventListener('viewshow', function () {
         bindNav();
         bindSearch();
@@ -358,8 +603,10 @@ export default function (view, params) {
         bindSave();
         bindUsers();
         bindConnectionTests();
+        bindGeneration();
         selectSection('connection');
         loadConfig();
         loadUsers();
+        loadGeneration();
     });
 }

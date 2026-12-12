@@ -39,7 +39,10 @@ public class AngelFinPlugin :
         MediaBrowser.Model.Serialization.IXmlSerializer xmlSerializer,
         ISessionManager sessionManager,
         ILoggerFactory loggerFactory,
-        ILogger<AngelFinPlugin> logger)
+        ILogger<AngelFinPlugin> logger,
+        // PLG-110: playback-side generation trigger (registered by
+        // AddAngelFinGenerationRunner; optional default keeps the ctor safe).
+        Generation.Trigger.IGenerationTrigger? generationTrigger = null)
         : base(applicationPaths, xmlSerializer)
     {
         _logger = logger;
@@ -175,7 +178,8 @@ public class AngelFinPlugin :
                 timeProvider: null,
                 bindingStore: bindingStore,
                 claimRegistry: ConfigureClaims(logger),
-                userPreferencesStore: preferencesStore);
+                userPreferencesStore: preferencesStore,
+                generationTrigger: generationTrigger);
 
             coordinator.Start();
             _coordinator = coordinator;

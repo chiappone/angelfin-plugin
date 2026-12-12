@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Trigger;
 using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Planning;
@@ -58,6 +59,16 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     /// <summary>PLG-030: per-user preference resolution (null = server-wide preferences only).</summary>
     private readonly IUserPreferencesStore? _userPrefs;
 
+    /// <summary>
+    /// PLG-110 (spec §6.1 step 2): playback-side generation trigger (null = not
+    /// wired — triggering disabled). Offered a job when a playing item has no
+    /// acceptable filter; all gating/dedupe/fail-open lives inside the trigger.
+    /// </summary>
+    private readonly IGenerationTrigger? _generationTrigger;
+
+    /// <summary>PLG-110: one trigger attempt per session+item (progress events for a no-filter session would otherwise call it every report). Guarded by <see cref="_lock"/>.</summary>
+    private readonly Dictionary<string, Guid> _generationTriggerAttempted = new(StringComparer.Ordinal);
+
     /// <summary>Stop within this window after a plugin seek, followed by a restart from ~0, is the Fire TV seek-failure signature (BUG 2).</summary>
     private static readonly TimeSpan SeekFailureWindow = TimeSpan.FromSeconds(15);
 
@@ -74,7 +85,8 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         ITimeProvider? timeProvider = null,
         IBindingStore? bindingStore = null,
         SessionClaimRegistry? claimRegistry = null,
-        IUserPreferencesStore? userPreferencesStore = null)
+        IUserPreferencesStore? userPreferencesStore = null,
+        IGenerationTrigger? generationTrigger = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _filterLoader = filterLoader ?? throw new ArgumentNullException(nameof(filterLoader));
@@ -84,6 +96,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         _bindings = bindingStore;
         _claims = claimRegistry ?? new SessionClaimRegistry();
         _userPrefs = userPreferencesStore;
+        _generationTrigger = generationTrigger;
 
         // PLG-031 (spec §4): mode support. Mode filtering happens at the
         // adapter boundary — the engines stay pure and evaluate identically
@@ -131,6 +144,13 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
         // PLG-061: we no longer own this session — release the watcher claim.
         _claims.Release(sessionId);
+
+        // PLG-110: a stop → restart of the same item must be able to re-attempt
+        // the generation trigger (the queue's dedupe/cooldown makes it cheap).
+        lock (_lock)
+        {
+            _generationTriggerAttempted.Remove(sessionId);
+        }
     }
 
     /// <summary>Resolved enforcement mode (diagnostics/tests).</summary>
@@ -394,6 +414,12 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             var match = ResolveMatch(snapshot);
             if (match is null)
             {
+                // PLG-110 (spec §6.1 step 2): no acceptable filter for the
+                // playing movie — offer a generation job. The trigger gates on
+                // enable/consent, dedupes and fails open; this call must never
+                // affect enforcement. Invoked under _lock: it is bounded to one
+                // attempt per session+item (see _generationTriggerAttempted).
+                TriggerGenerationForUncoveredLocked(snapshot, reset);
                 return null;
             }
 
@@ -523,6 +549,78 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     {
         _sessions.Remove(sessionId, out var state);
         return state;
+    }
+
+    /// <summary>
+    /// PLG-110 (spec §6.1 step 2): when a playing movie has no acceptable
+    /// filter and generation is enabled+consented, queue a local generation
+    /// job (item id, edition information, requested categories) with the
+    /// pipeline configuration fingerprint. One attempt per session+item so
+    /// progress events for a no-filter session do not hammer the trigger;
+    /// repeated PlaybackStarts of the same item are still offered (the
+    /// trigger's dedupe/cooldown makes them no-ops, and a stop → restart
+    /// clears the per-session mark via teardown).
+    /// MUST be called while holding <see cref="_lock"/>. Fail-open: the
+    /// trigger never throws, and any unexpected failure is caught here —
+    /// playback enforcement is never affected by generation triggering.
+    /// </summary>
+    private void TriggerGenerationForUncoveredLocked(SessionSnapshot snapshot, bool reset)
+    {
+        if (_generationTrigger is null)
+        {
+            return;
+        }
+
+        if (!reset
+            && _generationTriggerAttempted.TryGetValue(snapshot.SessionId, out var attemptedItem)
+            && attemptedItem == snapshot.ItemId)
+        {
+            return; // already attempted for this item on this session
+        }
+
+        _generationTriggerAttempted[snapshot.SessionId] = snapshot.ItemId;
+
+        try
+        {
+            var categories = new[] { "language", "sexNudity", "violence", "substances", "misc" }
+                .Where(_prefs.Categories.IsEnabled)
+                .ToArray();
+            if (categories.Length == 0)
+            {
+                return; // nothing the user wants filtered — nothing to generate
+            }
+
+            // Edition information: deterministic string (it feeds the job's
+            // dedupe key) describing the local edition of the media source.
+            var editionParts = new List<string>();
+            if (snapshot.RuntimeMs is long runtimeMs)
+            {
+                editionParts.Add($"runtimeMs={runtimeMs}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(snapshot.MediaSourceId))
+            {
+                editionParts.Add($"mediaSourceId={snapshot.MediaSourceId}");
+            }
+
+            var enqueued = _generationTrigger.TryEnqueueForUncoveredItem(
+                snapshot.ItemId.ToString("N"),
+                editionParts.Count > 0 ? string.Join(";", editionParts) : null,
+                categories);
+
+            if (enqueued)
+            {
+                _logger.LogInformation(
+                    "AngelFin no acceptable filter for item {ItemId} — generation job queued (spec §6.1)",
+                    snapshot.ItemId);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "AngelFin generation trigger failed for item {ItemId} — playback unaffected",
+                snapshot.ItemId);
+        }
     }
 
     /// <summary>BUG 2: note that a plugin seek was just issued on this session (failure-signature tracking).</summary>
