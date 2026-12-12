@@ -33,10 +33,6 @@
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/><path d="M19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9z"/></svg></span>
         <span><span class="nav-label">Generation</span><span class="nav-sub">LLM-assisted drafts</span></span>
       </button>
-      <button type="button" data-section="generate">
-        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M2 8h20"/><path d="M7 4v4"/><path d="M12 4v4"/><path d="M17 4v4"/><path d="M10 12l5 3-5 3z" fill="currentColor" stroke="none"/></svg></span>
-        <span><span class="nav-label">Generate Filters</span><span class="nav-sub">Pick a movie, queue a filter draft</span></span>
-      </button>
       <button type="button" data-section="users">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
         <span><span class="nav-label">Users</span><span class="nav-sub">Per-user enforcement</span></span>
@@ -78,6 +74,10 @@
               <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
               <span class="tab-label">Activity</span>
             </button>
+            <button type="button" data-tab="generation" role="tab" aria-selected="false">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M2 8h20"/><path d="M7 4v4"/><path d="M12 4v4"/><path d="M17 4v4"/><path d="M10 12l5 3-5 3z" fill="currentColor" stroke="none"/></svg></span>
+              <span class="tab-label">Generation</span>
+            </button>
           </div>
           <div id="afTab-overview" data-tab-panel="overview" class="af-dash-tab active">
             <div id="afDashPills" class="af-dash-pills"></div>
@@ -94,6 +94,9 @@
           </div>
           <div id="afTab-activity" data-tab-panel="activity" class="af-dash-tab">
             <div id="afDashActivity" class="af-embed"><span class="af-dash-loading">Loading activity…</span></div>
+          </div>
+          <div id="afTab-generation" data-tab-panel="generation" class="af-dash-tab">
+            <div id="afGenEmbed" class="af-embed"><span class="af-dash-loading">Loading generation — movie picker and job queue…</span></div>
           </div>
         </section>
         <section id="afSec-connection" data-section="connection">
@@ -225,27 +228,6 @@
           <div id="afGenSaveBar">
             <span id="AfGenStatus"></span>
             <button type="button" id="afGenSaveBtn" disabled>Save generation settings</button>
-          </div>
-        </section>
-        <section id="afSec-generate" data-section="generate">
-          <h3>Generate Filters</h3>
-          <p class="section-desc">Pick a movie, queue a filter draft, watch the job queue</p>
-          <div id="afGenHead" class="af-gen-head"></div>
-          <div id="afGenTabs" class="af-dash-tabs" role="tablist">
-            <button type="button" data-tab="pick" class="active" role="tab" aria-selected="true">
-              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
-              <span class="tab-label">Pick a Movie</span>
-            </button>
-            <button type="button" data-tab="queue" role="tab" aria-selected="false">
-              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span>
-              <span class="tab-label">Job Queue</span>
-            </button>
-          </div>
-          <div id="afGenTab-pick" data-tab-panel="pick" class="af-dash-tab active">
-            <div id="afGenContent" class="af-embed"><span class="af-dash-loading">Loading the movie picker…</span></div>
-          </div>
-          <div id="afGenTab-queue" data-tab-panel="queue" class="af-dash-tab">
-            <div id="afGenQueue" class="af-embed"><span class="af-dash-loading">Loading the job queue…</span></div>
           </div>
         </section>
         <section id="afSec-users" data-section="users">
@@ -491,17 +473,13 @@
 /* Dashboard inner tabs (sub-pages within the Dashboard section): same idiom
    as the sidebar nav — inline SVG icons only, scoped under the fragment root
    so shell CSS never wins a specificity tie. */
-#AngelFinSettingsPage #afDashTabs, #AngelFinSettingsPage #afGenTabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--af-border); margin-bottom: 14px; }
-#AngelFinSettingsPage #afDashTabs button, #AngelFinSettingsPage #afGenTabs button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; color: var(--af-muted); cursor: pointer; border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; transition: background .15s, color .15s; }
-#AngelFinSettingsPage #afDashTabs button:hover, #AngelFinSettingsPage #afGenTabs button:hover { color: var(--af-text); background: rgba(255,255,255,.04); }
-#AngelFinSettingsPage #afDashTabs button.active, #AngelFinSettingsPage #afGenTabs button.active { color: var(--af-accent-bright); border-bottom-color: var(--af-accent-bright); background: rgba(0,164,220,.08); }
-#AngelFinSettingsPage #afDashTabs .tab-icon, #AngelFinSettingsPage #afGenTabs .tab-icon { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; }
-#AngelFinSettingsPage #afDashTabs .tab-icon svg, #AngelFinSettingsPage #afGenTabs .tab-icon svg { width: 14px; height: 14px; }
-#AngelFinSettingsPage #afDashTabs .tab-label, #AngelFinSettingsPage #afGenTabs .tab-label { line-height: 1; }
-/* Generate section: the generation card's header (title + live job count)
-   cloned above the tab bar so both tabs share it. */
-#AngelFinSettingsPage #afGenHead { margin-bottom: 10px; }
-#AngelFinSettingsPage #afGenHead .card-hd { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--af-border); border-radius: 8px; background: var(--af-panel-2); }
+#AngelFinSettingsPage #afDashTabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--af-border); margin-bottom: 14px; }
+#AngelFinSettingsPage #afDashTabs button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; color: var(--af-muted); cursor: pointer; border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; transition: background .15s, color .15s; }
+#AngelFinSettingsPage #afDashTabs button:hover { color: var(--af-text); background: rgba(255,255,255,.04); }
+#AngelFinSettingsPage #afDashTabs button.active { color: var(--af-accent-bright); border-bottom-color: var(--af-accent-bright); background: rgba(0,164,220,.08); }
+#AngelFinSettingsPage #afDashTabs .tab-icon { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; }
+#AngelFinSettingsPage #afDashTabs .tab-icon svg { width: 14px; height: 14px; }
+#AngelFinSettingsPage #afDashTabs .tab-label { line-height: 1; }
 #AngelFinSettingsPage .af-dash-tab { display: none; }
 #AngelFinSettingsPage .af-dash-tab.active { display: block; }
 /* Overview compact summary: the cards' own header rows (icon + title + count)
