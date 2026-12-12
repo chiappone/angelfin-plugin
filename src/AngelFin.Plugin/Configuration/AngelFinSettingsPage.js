@@ -20,11 +20,11 @@ const AngelFinSettingsConfig = { pluginUniqueId: 'b7f2c2f8-9d84-4a3e-8f6c-1e5a0d
 
 // Same-origin surfaces the merged Dashboard / Generate sections render from.
 // The Dashboard section renders the /AngelFin cards into INNER TABS (lazy
-// per-tab containers, see AF_DASH_TABS); the Generate section keeps its
-// single embed — and it is the only one carrying a generation queue to poll.
-const AF_EMBED_SOURCES = [
-    { name: 'generate', url: '/AngelFin/generate', contentId: 'afGenContent', pillsId: null }
-];
+// per-tab containers, see AF_DASH_TABS); the Generate section renders the
+// /AngelFin/generate generation card into ITS OWN inner tabs — Pick a Movie
+// (picker) and Job Queue (queue table) — split by splitGenerationCard().
+const AF_GEN_URL = '/AngelFin/generate';
+const AF_GEN_TABS = ['pick', 'queue'];
 
 // Dashboard inner tabs: each /AngelFin card lands in its tab's container,
 // lazy-loaded on first activation from ONE cached stripped document.
@@ -706,41 +706,62 @@ export default function (view, params) {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     }
 
-    // Queue polling refreshes ONLY each generation card's queue part so an
-    // in-flight search / results in the picker survive the refresh.
-    function refreshQueues() {
-        AF_EMBED_SOURCES.forEach(function (source) {
-            const content = el(source.contentId);
-            if (!content || !document.body.contains(content)) return;
-            fetchDoc(source.url).then(function (doc) {
-                if (!document.body.contains(content)) return;
-                const liveCard = generationCardOf(cardList(content));
-                const freshCard = generationCardOf(cardList(doc.querySelector('.content')));
-                if (!liveCard || !freshCard) return;
-                const liveBody = liveCard.querySelector('.card-bd');
-                const freshBody = freshCard.querySelector('.card-bd');
-                if (!liveBody || !freshBody) return;
-                const liveResults = liveBody.querySelector('#gen-search-results');
-                const freshResults = freshBody.querySelector('#gen-search-results');
-                if (!liveResults || !freshResults) {
-                    // No picker in the fresh render (e.g. generation not
-                    // configured): replace the body wholesale.
-                    liveBody.parentNode.replaceChild(freshBody.cloneNode(true), liveBody);
+    // Split the /AngelFin/generate generation card into its two tab parts:
+    // everything up to and including the picker's results div belongs to the
+    // "Pick a Movie" tab; the queue table, the "no jobs yet" note and the
+    // community footer belong to the "Job Queue" tab.
+    function splitGenerationCard(card) {
+        const bd = card.querySelector('.card-bd');
+        const pick = [];
+        const queue = [];
+        let inQueue = false;
+        if (bd) {
+            Array.prototype.forEach.call(bd.children, function (node) {
+                if (node.id === 'gen-search-results') {
+                    pick.push(node);
+                    inQueue = true;
                     return;
                 }
-                const liveCount = liveCard.querySelector('.card-hd .count');
-                const freshCount = freshCard.querySelector('.card-hd .count');
-                if (liveCount && freshCount) liveCount.textContent = freshCount.textContent;
-                // Replace everything after the picker (queue table, notes) with the
-                // fresh render; keep the live picker and its search results.
-                while (liveResults.nextSibling) liveBody.removeChild(liveResults.nextSibling);
-                let n = freshResults.nextSibling;
-                while (n) {
-                    liveBody.appendChild(n.cloneNode(true));
-                    n = n.nextSibling;
+                (inQueue ? queue : pick).push(node);
+            });
+        }
+        return { head: card.querySelector('.card-hd'), pick: pick, queue: queue };
+    }
+
+    function generationCardInDoc(doc) {
+        return generationCardOf(cardList(doc.querySelector('.content')));
+    }
+
+    // Queue polling refreshes the generation card's header count and the
+    // Job Queue tab's queue part so an in-flight search / results in the
+    // picker survive the refresh.
+    function refreshQueues() {
+        const head = el('afGenHead');
+        const queue = el('afGenQueue');
+        const headLive = head && document.body.contains(head);
+        const queueLive = queue && document.body.contains(queue);
+        if (!headLive && !queueLive) return;
+        fetchDoc('/AngelFin/generate').then(function (doc) {
+            const card = generationCardInDoc(doc);
+            if (!card) return;
+            if (headLive && document.body.contains(head)) {
+                const hd = card.querySelector('.card-hd');
+                if (hd) {
+                    head.textContent = '';
+                    head.appendChild(hd.cloneNode(true));
                 }
-            }).catch(function () { /* transient — the next tick retries */ });
-        });
+            }
+            if (!queueLive || !document.body.contains(queue)
+                || queue.getAttribute('data-loaded') !== '1') return;
+            const parts = splitGenerationCard(card);
+            queue.textContent = '';
+            if (!parts.queue.length) {
+                queue.innerHTML = '<p class="af-dash-note">Nothing to show here yet.</p>';
+                return;
+            }
+            parts.queue.forEach(function (n) { queue.appendChild(n.cloneNode(true)); });
+            bindForms(queue, function () { reloadGenTabs('queue'); });
+        }).catch(function () { /* transient — the next tick retries */ });
     }
 
     // ---- Generation movie picker (the /AngelFin inline script's behavior) ----
@@ -859,39 +880,109 @@ export default function (view, params) {
         });
     }
 
-    function loadSection(source) {
-        const content = el(source.contentId);
-        const pills = source.pillsId ? el(source.pillsId) : null;
-        if (!content || !document.body.contains(content)) return;
-        if (content.getAttribute('data-loading') === '1') return;
-        content.setAttribute('data-loading', '1');
+    // ---- Generate Filters inner tabs (Pick a Movie | Job Queue) ----
+    // One stripped /AngelFin/generate document per session; the generation
+    // card's body is split by splitGenerationCard() and each tab renders its
+    // part on FIRST activation, showing cached nodes afterwards. The card's
+    // header (title + live job count) is cloned above the tab bar so both
+    // tabs share it.
+    let genDoc = null;   // cached stripped /AngelFin/generate document
+    let genFetch = null; // in-flight /AngelFin/generate fetch promise
 
-        function render(doc) {
-            // Only the status pills move over — the standalone topbar's logo
-            // and nav links are redundant inside the settings page chrome.
-            if (pills) {
-                pills.textContent = '';
-                doc.querySelectorAll('.topbar .status-pill').forEach(function (p) {
-                    pills.appendChild(p.cloneNode(true));
-                });
-            }
-            content.textContent = '';
-            cardList(doc.querySelector('.content')).forEach(function (c) {
-                content.appendChild(c.cloneNode(true));
-            });
-            clearNote(content);
-            bindPicker(content);
-            bindForms(content, function () { loadSection(source); });
+    function fetchGenDoc() {
+        if (genDoc) return Promise.resolve(genDoc);
+        if (!genFetch) {
+            genFetch = fetchDoc(AF_GEN_URL)
+                .then(function (doc) { genDoc = doc; return doc; })
+                .finally(function () { genFetch = null; });
         }
+        return genFetch;
+    }
 
-        fetchDoc(source.url)
-            .then(render)
+    function genEmbedOf(tab) {
+        const panel = el('afGenTab-' + tab);
+        return panel ? panel.querySelector('.af-embed') : null;
+    }
+
+    function renderGenHead(doc) {
+        const head = el('afGenHead');
+        if (!head || !document.body.contains(head)) return;
+        const card = generationCardInDoc(doc);
+        const hd = card && card.querySelector('.card-hd');
+        head.textContent = '';
+        if (hd) head.appendChild(hd.cloneNode(true));
+    }
+
+    function renderGenTab(tab) {
+        const content = genEmbedOf(tab);
+        if (!content || !document.body.contains(content)) return Promise.resolve();
+        if (content.getAttribute('data-loaded') === '1') return Promise.resolve();
+        if (content.getAttribute('data-loading') === '1') return Promise.resolve();
+        content.setAttribute('data-loading', '1');
+        return fetchGenDoc()
+            .then(function (doc) {
+                if (!document.body.contains(content)) return;
+                const card = generationCardInDoc(doc);
+                content.textContent = '';
+                if (!card) {
+                    showNote(content, 'Generation card not found — is generation configured?');
+                } else {
+                    renderGenHead(doc);
+                    const parts = splitGenerationCard(card);
+                    const target = tab === 'queue' ? parts.queue : parts.pick;
+                    if (!target.length) {
+                        content.innerHTML = '<p class="af-dash-note">Nothing to show here yet.</p>';
+                    } else {
+                        target.forEach(function (n) { content.appendChild(n.cloneNode(true)); });
+                    }
+                    if (tab === 'pick') bindPicker(content);
+                }
+                content.setAttribute('data-loaded', '1');
+            })
             .catch(function (err) {
                 content.textContent = '';
-                showNote(content, 'Failed to load the AngelFin dashboard content: '
+                showNote(content, 'Failed to load the generation content: '
                     + (err && err.message ? err.message : err));
             })
             .finally(function () { content.removeAttribute('data-loading'); });
+    }
+
+    // After an in-tab form post the server state changed: drop the cached
+    // document, unmark both tabs, and re-render the active one now — the
+    // other reloads lazily from the fresh document on reactivation.
+    function reloadGenTabs(activeTab) {
+        genDoc = null;
+        AF_GEN_TABS.forEach(function (tab) {
+            const content = genEmbedOf(tab);
+            if (content) content.removeAttribute('data-loaded');
+        });
+        renderGenTab(activeTab || 'pick');
+    }
+
+    function selectGenTab(name) {
+        const bar = el('afGenTabs');
+        if (!bar) return;
+        bar.querySelectorAll('button[data-tab]').forEach(function (btn) {
+            const active = btn.getAttribute('data-tab') === name;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        const section = el('afSec-generate');
+        if (section) {
+            section.querySelectorAll('[data-tab-panel]').forEach(function (panel) {
+                panel.classList.toggle('active', panel.getAttribute('data-tab-panel') === name);
+            });
+        }
+        renderGenTab(name);
+    }
+
+    function bindGenTabs() {
+        const bar = el('afGenTabs');
+        if (!bar) return;
+        bar.addEventListener('click', function (ev) {
+            const btn = ev.target.closest('button[data-tab]');
+            if (btn) selectGenTab(btn.getAttribute('data-tab'));
+        });
     }
 
     // ---- Dashboard inner tabs (lazy-loaded sub-pages) ----
@@ -1019,13 +1110,16 @@ export default function (view, params) {
     }
 
     function startEmbeds() {
-        const gen = el('afGenContent');
+        const gen = el('afGenTabs');
         const dash = el('afDashTabs');
         if (!gen && !dash) return;
-        if (gen) AF_EMBED_SOURCES.forEach(loadSection);
+        // The Generate section opens on Pick a Movie; the Job Queue tab
+        // lazy-loads on first activation. The 15s poll refreshes the card
+        // header count and the Job Queue tab's queue part — the picker and
+        // its in-flight search results are never touched by the poll.
+        if (gen) renderGenTab('pick');
         // The Dashboard opens on Overview; the other tabs lazy-load on first
-        // activation. The 15s queue poll keeps refreshing ONLY the Generate
-        // section's queue — the Dashboard tabs carry no generation card.
+        // activation and carry no generation card.
         if (dash) renderDashTab('overview');
         if (!pollTimer) pollTimer = setInterval(refreshQueues, AF_QUEUE_POLL_MS);
     }
@@ -1033,6 +1127,7 @@ export default function (view, params) {
     view.addEventListener('viewshow', function () {
         bindNav();
         bindDashTabs();
+        bindGenTabs();
         bindSearch();
         bindDirtyTracking();
         bindSave();

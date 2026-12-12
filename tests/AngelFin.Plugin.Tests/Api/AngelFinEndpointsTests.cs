@@ -377,6 +377,7 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("data-section=\"generate\"", settings);
         Assert.Contains("id=\"afSec-generate\"", settings);
         Assert.Contains("id=\"afGenContent\"", settings);
+        Assert.Contains("id=\"afGenQueue\"", settings);
         // Dashboard section is FIRST in the nav and active by default.
         Assert.True(settings.IndexOf("data-section=\"dashboard\"", StringComparison.Ordinal)
             < settings.IndexOf("data-section=\"connection\"", StringComparison.Ordinal),
@@ -392,6 +393,17 @@ public class AngelFinEndpointsTests : IDisposable
             Assert.Contains($"id=\"afTab-{tab}\"", settings);
             Assert.Contains($"data-tab-panel=\"{tab}\"", settings);
         }
+
+        // Generate Filters section: matching inner tab bar (Pick a Movie |
+        // Job Queue), with the generation card's header cloned above the bar.
+        Assert.Contains("id=\"afGenTabs\"", settings);
+        Assert.Contains("id=\"afGenHead\"", settings);
+        Assert.Contains("data-tab=\"pick\"", settings);
+        Assert.Contains("data-tab=\"queue\"", settings);
+        Assert.Contains("id=\"afGenTab-pick\"", settings);
+        Assert.Contains("id=\"afGenTab-queue\"", settings);
+        Assert.Contains("data-tab-panel=\"pick\"", settings);
+        Assert.Contains("data-tab-panel=\"queue\"", settings);
         Assert.Contains("data-tab=\"overview\" class=\"active\"", settings); // overview first/active by default
         Assert.DoesNotContain("material-icons", settings, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("tab-icon\"><svg", settings); // tab icons are inline SVG
@@ -456,6 +468,19 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("data-loading", settingsJs);  // in-flight guard
         Assert.Contains("reloadDashTabs", settingsJs); // in-tab form posts re-render the tabs
         Assert.Contains("dashTabOfCard", settingsJs);  // card → tab routing
+
+        // Generate Filters inner tabs: the /AngelFin/generate generation card
+        // is split into Pick a Movie (picker) and Job Queue (queue table),
+        // lazy-loaded from one cached document; the queue poll refreshes the
+        // header count + queue part and never touches the picker.
+        Assert.Contains("AF_GEN_TABS", settingsJs);
+        Assert.Contains("/AngelFin/generate", settingsJs); // the generate tab fetch source
+        Assert.Contains("selectGenTab", settingsJs);
+        Assert.Contains("renderGenTab", settingsJs);
+        Assert.Contains("bindGenTabs", settingsJs);
+        Assert.Contains("splitGenerationCard", settingsJs); // picker/queue body split
+        Assert.Contains("reloadGenTabs", settingsJs);       // in-tab form posts re-render
+        Assert.Contains("afGenHead", settingsJs);           // shared card header clone
     }
 
     [Fact]
