@@ -3,14 +3,32 @@
 <head>
 <meta charset="utf-8">
 <title>AngelFin Generate Filters</title>
-<!-- Jellyfin main-menu nav item (EnableInMainMenu) lands here; the live
-     Generate Filters UI is served by the plugin's MVC surface at /AngelFin/generate. -->
+<!-- Direct hits: navigate immediately. In-shell hits are handled by the
+     data-role="page" div + jQuery script below (Jellyfin 12 injects config
+     pages into the view and only runs scripts it appends via jQuery). -->
 <meta http-equiv="refresh" content="0;url=/AngelFin/generate">
 </head>
 <body>
-<p style="font-family:system-ui,sans-serif;color:#8a8d9a">
-  Opening Generate Filters… <a href="/AngelFin/generate">continue</a>
-</p>
-<script>location.replace('/AngelFin/generate');</script>
+<div data-role="page" class="page" id="angelFinGeneratePage">
+  <div class="content-primary" style="padding:1.5em">
+    <h2 style="margin-top:0">AngelFin — Generate Filters</h2>
+    <p>The Generate Filters page (movie search + Generate) runs as its own
+       page outside the Jellyfin shell. Opening it now…</p>
+    <p>
+      <a class="raised button" href="/AngelFin/generate"
+         style="display:inline-block;margin:.25em .5em .25em 0;padding:.6em 1.2em;background:#00a4dc;color:#fff;border-radius:.3em;text-decoration:none">
+         Open Generate Filters</a>
+      <a class="raised button" href="/AngelFin"
+         style="display:inline-block;margin:.25em 0;padding:.6em 1.2em;background:transparent;color:#00a4dc;border:1px solid #00a4dc;border-radius:.3em;text-decoration:none">
+         Open AngelFin Dashboard</a>
+    </p>
+    <p style="color:#aaa">If nothing happens, use the links above.</p>
+  </div>
+</div>
+<script>
+if (window.jQuery) {
+  jQuery(function () { location.replace('/AngelFin/generate'); });
+}
+</script>
 </body>
 </html>
