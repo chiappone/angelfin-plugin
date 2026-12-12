@@ -1,4 +1,30 @@
+// AngelFin Settings — plugin configuration-page behavior module
+// (data-controller="__plugin/angelfinsettingsjs", registered in Plugin.cs
+// GetPages() as the "angelfinsettingsjs" page).
+//
+// The page hosts the plugin config form PLUS the former standalone Dashboard
+// and Generate Filters menu items, merged in as the "Dashboard" and "Generate
+// Filters" sections. The cards in those sections are LIVE SERVER-RENDERED
+// state (filters, bindings, preferences, generation queue, community,
+// activity) built by the plugin's MVC surface (GET /AngelFin and
+// GET /AngelFin/generate). Inline scripts never execute inside the Jellyfin
+// shell (config pages are injected into the DOM via innerHTML), so this
+// module fetches that same-origin HTML, strips its <script> blocks, injects
+// the status pills + cards into the sections, and wires every behavior here:
+// search picker, Generate, queue polling, and the plugin form posts
+// (bindings accept/reject, prefs/save, community fetch/publish/report) —
+// kept in-shell instead of navigating away.
+
 const AngelFinSettingsConfig = { pluginUniqueId: 'b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10' };
+
+// Same-origin surfaces the merged Dashboard / Generate sections render from.
+const AF_EMBED_SOURCES = [
+    { name: 'dashboard', url: '/AngelFin', contentId: 'afDashContent', pillsId: 'afDashPills' },
+    { name: 'generate', url: '/AngelFin/generate', contentId: 'afGenContent', pillsId: null }
+];
+
+// Generation jobs checkpoint to jobs.json asynchronously — poll the queue.
+const AF_QUEUE_POLL_MS = 15000;
 
 export default function (view, params) {
     const fields = ['StudioBaseUrl', 'RegistryBaseUrl', 'DeviceToken', 'DeviceTokenScope', 'EnablePlaybackEnforcement',
@@ -114,7 +140,13 @@ export default function (view, params) {
     }
 
     function bindSave() {
-        el('AfCfgForm').addEventListener('submit', function (ev) {
+        const form = el('AfCfgForm');
+        if (!form) return;
+        form.addEventListener('submit', function (ev) {
+            // The merged Dashboard/Generate sections inject plugin MVC forms
+            // (bindings accept/reject, prefs/save, community) inside this
+            // form; their submit events bubble here — only handle OUR form.
+            if (ev.target !== form) return;
             ev.preventDefault();
             setStatus('Saving…', '');
             window.ApiClient.getPluginConfiguration(AngelFinSettingsConfig.pluginUniqueId).then(function (config) {
@@ -596,6 +628,251 @@ export default function (view, params) {
         if (saveBtn) saveBtn.addEventListener('click', saveGeneration);
     }
 
+    // ---- Merged Dashboard / Generate sections (former standalone menu items) ----
+    // The cards are fetched same-origin from /AngelFin and /AngelFin/generate;
+    // the plugin MVC API endpoints (generation-search, generation-jobs,
+    // prefs/save, users, community, bindings) drive the behaviors directly.
+    function fetchDoc(url) {
+        return window.fetch(url, { headers: { 'Accept': 'text/html' } })
+            .then(function (res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.text();
+            })
+            .then(function (text) {
+                const doc = new DOMParser().parseFromString(text, 'text/html');
+                // Scripts injected via innerHTML never execute — strip them;
+                // their behaviors live in this module.
+                doc.querySelectorAll('script').forEach(function (s) { s.remove(); });
+                return doc;
+            });
+    }
+
+    function cardList(root) {
+        if (!root) return [];
+        return Array.prototype.slice.call(root.querySelectorAll('.card'));
+    }
+
+    function generationCardOf(cards) {
+        for (let i = 0; i < cards.length; i++) {
+            const h2 = cards[i].querySelector('.card-hd h2');
+            if (h2 && h2.textContent.indexOf('Generation') !== -1) return cards[i];
+        }
+        return null;
+    }
+
+    function showNote(container, msg) {
+        if (!container) return;
+        let note = container.querySelector('.af-dash-note');
+        if (!note) {
+            note = document.createElement('p');
+            note.className = 'af-dash-note';
+            container.insertBefore(note, container.firstChild);
+        }
+        note.textContent = msg;
+    }
+
+    function clearNote(container) {
+        const note = container && container.querySelector('.af-dash-note');
+        if (note) note.remove();
+    }
+
+    let pollTimer = null;
+
+    function stopPolling() {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    }
+
+    // Queue polling refreshes ONLY each generation card's queue part so an
+    // in-flight search / results in the picker survive the refresh.
+    function refreshQueues() {
+        AF_EMBED_SOURCES.forEach(function (source) {
+            const content = el(source.contentId);
+            if (!content || !document.body.contains(content)) return;
+            fetchDoc(source.url).then(function (doc) {
+                if (!document.body.contains(content)) return;
+                const liveCard = generationCardOf(cardList(content));
+                const freshCard = generationCardOf(cardList(doc.querySelector('.content')));
+                if (!liveCard || !freshCard) return;
+                const liveBody = liveCard.querySelector('.card-bd');
+                const freshBody = freshCard.querySelector('.card-bd');
+                if (!liveBody || !freshBody) return;
+                const liveResults = liveBody.querySelector('#gen-search-results');
+                const freshResults = freshBody.querySelector('#gen-search-results');
+                if (!liveResults || !freshResults) {
+                    // No picker in the fresh render (e.g. generation not
+                    // configured): replace the body wholesale.
+                    liveBody.parentNode.replaceChild(freshBody.cloneNode(true), liveBody);
+                    return;
+                }
+                const liveCount = liveCard.querySelector('.card-hd .count');
+                const freshCount = freshCard.querySelector('.card-hd .count');
+                if (liveCount && freshCount) liveCount.textContent = freshCount.textContent;
+                // Replace everything after the picker (queue table, notes) with the
+                // fresh render; keep the live picker and its search results.
+                while (liveResults.nextSibling) liveBody.removeChild(liveResults.nextSibling);
+                let n = freshResults.nextSibling;
+                while (n) {
+                    liveBody.appendChild(n.cloneNode(true));
+                    n = n.nextSibling;
+                }
+            }).catch(function () { /* transient — the next tick retries */ });
+        });
+    }
+
+    // ---- Generation movie picker (the /AngelFin inline script's behavior) ----
+    function bindPicker(scope) {
+        const input = scope.querySelector('#gen-search-input');
+        const btn = scope.querySelector('#gen-search-btn');
+        const statusEl = scope.querySelector('#gen-search-status');
+        const results = scope.querySelector('#gen-search-results');
+        if (!input || !btn || !statusEl || !results) return; // section without the picker
+
+        function esc(s) {
+            const d = document.createElement('div');
+            d.textContent = s === null || s === undefined ? '' : String(s);
+            return d.innerHTML;
+        }
+
+        function pill(label, cls) {
+            return "<span class='status-pill " + cls + "'><span class='dot'></span>" + esc(label) + "</span>";
+        }
+
+        function jobCell(job) {
+            if (!job) { return "<span class='muted'>no job</span>"; }
+            const cls = { completed: 'ok', running: 'ok', queued: 'warn', cancelled: 'err', failed: 'err' }[job.status] || 'warn';
+            return pill(job.status, cls);
+        }
+
+        function render(items) {
+            if (!items.length) {
+                results.innerHTML = "<p class='muted'>No movies matched.</p>";
+                return;
+            }
+            let html = "<table><tr><th>Title</th><th>Year</th><th>Filter</th><th>Latest job</th><th></th></tr>";
+            items.forEach(function (it) {
+                html += "<tr><td>" + esc(it.name) + "</td><td class='mono'>" + esc(it.year === null || it.year === undefined ? '-' : it.year) + "</td>"
+                    + "<td>" + (it.hasFilter ? pill('filter loaded', 'ok') : "<span class='muted'>no filter</span>") + "</td>"
+                    + "<td>" + jobCell(it.job) + "</td>"
+                    + "<td><button class='btn btn-p gen-generate' type='button' data-item-id='" + esc(it.itemId) + "'>Generate</button></td></tr>";
+            });
+            results.innerHTML = html + "</table>";
+            Array.prototype.forEach.call(results.querySelectorAll('.gen-generate'), function (b) {
+                b.addEventListener('click', function () { generate(b.getAttribute('data-item-id')); });
+            });
+        }
+
+        function search() {
+            statusEl.textContent = 'Searching…';
+            window.fetch('/AngelFin/generation-search?limit=20&q=' + encodeURIComponent(input.value.trim()))
+                .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+                .then(function (res) {
+                    if (!res.ok) {
+                        statusEl.textContent = (res.body && res.body.error) || 'Search failed.';
+                        results.innerHTML = '';
+                        return;
+                    }
+                    statusEl.textContent = '';
+                    render(res.body.items || []);
+                })
+                .catch(function () { statusEl.textContent = 'Search failed.'; });
+        }
+
+        function generate(itemId) {
+            statusEl.textContent = 'Queueing generation…';
+            window.fetch('/AngelFin/generation-jobs', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ itemId: itemId })
+            })
+                .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+                .then(function (res) {
+                    if (!res.ok) {
+                        statusEl.textContent = (res.body && res.body.error) || 'Queueing failed.';
+                        return;
+                    }
+                    if (res.body.created) {
+                        statusEl.textContent = 'Generation job queued — refreshing…';
+                        // In-shell refresh of the queue table (standalone page
+                        // reloads here; that would exit the Jellyfin shell).
+                        setTimeout(refreshQueues, 800);
+                    } else {
+                        statusEl.textContent = 'Already ' + (res.body.status || 'queued') + ' — duplicate request, nothing new queued.';
+                    }
+                })
+                .catch(function () { statusEl.textContent = 'Queueing failed.'; });
+        }
+
+        btn.addEventListener('click', search);
+        input.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); search(); }
+        });
+    }
+
+    // Plugin form posts (bindings accept/reject, prefs/save, community
+    // fetch/publish/report) submit via fetch and re-render in place so the
+    // user never leaves the Jellyfin shell.
+    function bindForms(scope, reload) {
+        scope.addEventListener('submit', function (ev) {
+            const form = ev.target;
+            if (!form || form.tagName !== 'FORM') return;
+            const action = form.getAttribute('action') || '';
+            if (action.indexOf('/AngelFin/') !== 0) return;
+            ev.preventDefault();
+            clearNote(scope);
+            window.fetch(action, { method: 'POST', body: new FormData(form) })
+                .then(function (res) {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.text();
+                })
+                .then(function () { reload(); })
+                .catch(function (err) {
+                    showNote(scope, 'Request failed: ' + (err && err.message ? err.message : err));
+                });
+        });
+    }
+
+    function loadSection(source) {
+        const content = el(source.contentId);
+        const pills = source.pillsId ? el(source.pillsId) : null;
+        if (!content || !document.body.contains(content)) return;
+        if (content.getAttribute('data-loading') === '1') return;
+        content.setAttribute('data-loading', '1');
+
+        function render(doc) {
+            // Only the status pills move over — the standalone topbar's logo
+            // and nav links are redundant inside the settings page chrome.
+            if (pills) {
+                pills.textContent = '';
+                doc.querySelectorAll('.topbar .status-pill').forEach(function (p) {
+                    pills.appendChild(p.cloneNode(true));
+                });
+            }
+            content.textContent = '';
+            cardList(doc.querySelector('.content')).forEach(function (c) {
+                content.appendChild(c.cloneNode(true));
+            });
+            clearNote(content);
+            bindPicker(content);
+            bindForms(content, function () { loadSection(source); });
+        }
+
+        fetchDoc(source.url)
+            .then(render)
+            .catch(function (err) {
+                content.textContent = '';
+                showNote(content, 'Failed to load the AngelFin dashboard content: '
+                    + (err && err.message ? err.message : err));
+            })
+            .finally(function () { content.removeAttribute('data-loading'); });
+    }
+
+    function startEmbeds() {
+        if (el('afDashContent') || el('afGenContent')) {
+            AF_EMBED_SOURCES.forEach(loadSection);
+            if (!pollTimer) pollTimer = setInterval(refreshQueues, AF_QUEUE_POLL_MS);
+        }
+    }
+
     view.addEventListener('viewshow', function () {
         bindNav();
         bindSearch();
@@ -604,9 +881,14 @@ export default function (view, params) {
         bindUsers();
         bindConnectionTests();
         bindGeneration();
-        selectSection('connection');
+        startEmbeds();
+        selectSection('dashboard');
         loadConfig();
         loadUsers();
         loadGeneration();
+    });
+
+    view.addEventListener('viewhide', function () {
+        stopPolling();
     });
 }

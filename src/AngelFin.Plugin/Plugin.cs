@@ -307,12 +307,13 @@ public class AngelFinPlugin :
     public PlaybackEnforcementCoordinator? Coordinator => _coordinator;
 
     /// <summary>
-    /// Jellyfin Dashboard integration: the "AngelFin Settings" page is the
-    /// standard plugin configuration form (Dashboard → Plugins → AngelFin),
-    /// and the "AngelFin Dashboard" / "Generate Filters" pages are
-    /// Dashboard-sidebar nav items (EnableInMainMenu) that render in-shell
-    /// configuration-page fragments populated live from the plugin's MVC
-    /// management UI (<c>/AngelFin</c>, <c>/AngelFin/generate</c>).
+    /// Jellyfin Dashboard integration: a single "AngelFin Settings" page —
+    /// the standard plugin configuration form (Dashboard → Plugins → AngelFin,
+    /// also a Dashboard-sidebar nav item). The former AngelFin Dashboard and
+    /// Generate Filters menu items were merged into the settings page as the
+    /// "Dashboard" and "Generate" sections, which populate themselves live
+    /// from the plugin's MVC management UI (<c>/AngelFin</c>,
+    /// <c>/AngelFin/generate</c> — routes and API endpoints unchanged).
     /// </summary>
     public IEnumerable<PluginPageInfo> GetPages() =>
     [
@@ -326,37 +327,13 @@ public class AngelFinPlugin :
         },
         // The settings page's behavior lives in a separate JS module loaded via
         // data-controller="__plugin/angelfinsettingsjs" (OpenSubtitles convention).
+        // It also carries the merged Dashboard/Generate sections' behavior
+        // (card fetch, movie picker, queue polling, plugin form posts).
         new PluginPageInfo
         {
             Name = "angelfinsettingsjs",
             DisplayName = "AngelFin Settings JS",
             EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinSettingsPage.js"
-        },
-        new PluginPageInfo
-        {
-            Name = "AngelFinDashboard",
-            DisplayName = "AngelFin Dashboard",
-            EnableInMainMenu = true,
-            MenuIcon = "filter_alt",
-            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinDashboardPage.html"
-        },
-        // The dashboard + Generate Filters fragments share ONE behavior module
-        // via data-controller="__plugin/angelfindashboardjs" (OpenSubtitles
-        // convention). Both menu items land directly on their fragments — no
-        // redirect stubs (inline scripts never execute in the injected page).
-        new PluginPageInfo
-        {
-            Name = "AngelFinDashboardjs",
-            DisplayName = "AngelFin Dashboard JS",
-            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinDashboardPage.js"
-        },
-        new PluginPageInfo
-        {
-            Name = "AngelFinGenerate",
-            DisplayName = "Generate Filters",
-            EnableInMainMenu = true,
-            MenuIcon = "movie_filter",
-            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinGeneratePage.html"
         }
     ];
 }

@@ -305,7 +305,6 @@ public class AngelFinEndpointsTests : IDisposable
         var assembly = typeof(AngelFinDashboardController).Assembly;
         var settings = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.html");
         var settingsJs = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
-        var dashboard = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinDashboardPage.html");
 
         // Every PluginConfiguration property is represented on the settings page.
         foreach (var field in new[]
@@ -365,88 +364,98 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("data-u-mode", settingsJs);
         Assert.Contains("details", settingsJs);
 
-        // The dashboard config page must be a FRAGMENT, not a redirect stub and
-        // not a full document: Jellyfin 12 injects configuration pages into the
-        // shell DOM (inline scripts never execute there), so behavior lives in
-        // the shared __plugin/angelfindashboardjs module and the cards are
-        // fetched same-origin from /AngelFin at runtime.
-        Assert.DoesNotContain("http-equiv=\"refresh\"", dashboard, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("location.replace(", dashboard, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("<!doctype", dashboard, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("<script", dashboard, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("id=\"AngelFinDashboardPage\"", dashboard);
-        Assert.Contains("data-role=\"page\"", dashboard);
-        Assert.Contains("pluginConfigurationPage", dashboard);
-        Assert.Contains("data-controller=\"__plugin/angelfindashboardjs\"", dashboard);
-        Assert.Contains("<style", dashboard);
-        Assert.Contains("afDashContent", dashboard);
+        // Merged Dashboard + Generate sections: the former standalone menu items
+        // are now nav sections of the settings page. The cards are fetched
+        // same-origin from /AngelFin and /AngelFin/generate at runtime, so the
+        // fragment carries the loading shells, not the cards.
+        Assert.Contains("data-section=\"dashboard\"", settings);
+        Assert.Contains("id=\"afSec-dashboard\"", settings);
+        Assert.Contains("id=\"afDashPills\"", settings);
+        Assert.Contains("id=\"afDashContent\"", settings);
+        Assert.Contains("data-section=\"generate\"", settings);
+        Assert.Contains("id=\"afSec-generate\"", settings);
+        Assert.Contains("id=\"afGenContent\"", settings);
+        // Dashboard section is FIRST in the nav and active by default.
+        Assert.True(settings.IndexOf("data-section=\"dashboard\"", StringComparison.Ordinal)
+            < settings.IndexOf("data-section=\"connection\"", StringComparison.Ordinal),
+            "dashboard nav entry must precede connection");
+        Assert.Contains("data-section=\"dashboard\" class=\"active\"", settings);
     }
 
     [Fact]
-    public void GetPages_RegistersDashboardNav_AndSettingsPage()
+    public void GetPages_RegistersSettingsPageOnly_AfterDashboardMerge()
     {
-        // Instance-free check via the declared pages: AngelFinPlugin.GetPages is
-        // instance-level, so assert through a lightweight construction shim —
-        // instead, verify the embedded resources the pages point at exist.
+        // GetPages is instance-level but touches no instance state; build the
+        // type without running its constructor (which needs server services).
+        var plugin = (AngelFinPlugin)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(AngelFinPlugin));
+        var pages = plugin.GetPages().ToList();
+
+        // User decision (menu consolidation): exactly ONE menu page — AngelFin
+        // Settings — plus its behavior module. The AngelFin Dashboard,
+        // Generate Filters and their shared JS entries are gone.
+        Assert.Equal(2, pages.Count());
+        Assert.Equal(
+            new[] { "AngelFinSettings", "angelfinsettingsjs" },
+            pages.Select(p => p.Name).ToArray());
+        var settingsPage = pages.Single(p => p.Name == "AngelFinSettings");
+        Assert.True(settingsPage.EnableInMainMenu);
+        Assert.Equal(typeof(AngelFinPlugin).Namespace + ".Configuration.AngelFinSettingsPage.html",
+            settingsPage.EmbeddedResourcePath);
+        Assert.DoesNotContain(pages, p => p.Name == "AngelFinDashboard");
+        Assert.DoesNotContain(pages, p => p.Name == "AngelFinDashboardjs");
+        Assert.DoesNotContain(pages, p => p.Name == "AngelFinGenerate");
+
         var assembly = typeof(AngelFinDashboardController).Assembly;
         Assert.NotNull(ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.html"));
-        Assert.NotNull(ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinDashboardPage.html"));
-        Assert.NotNull(ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinGeneratePage.html"));
+        Assert.NotNull(ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.js"));
 
-        // PLG-111: the Generate Filters page renders in-shell as a fragment
-        // (same data-controller module as the dashboard) — no redirect stub.
-        var generate = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinGeneratePage.html");
-        Assert.Contains("id=\"AngelFinGeneratePage\"", generate);
-        Assert.Contains("data-controller=\"__plugin/angelfindashboardjs\"", generate);
-        Assert.DoesNotContain("<!doctype", generate, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("<script", generate, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("http-equiv=\"refresh\"", generate, StringComparison.OrdinalIgnoreCase);
+        // The retired fragments and their controller module are gone entirely.
+        Assert.Null(assembly.GetManifestResourceStream("AngelFin.Plugin.Configuration.AngelFinDashboardPage.html"));
+        Assert.Null(assembly.GetManifestResourceStream("AngelFin.Plugin.Configuration.AngelFinGeneratePage.html"));
+        Assert.Null(assembly.GetManifestResourceStream("AngelFin.Plugin.Configuration.AngelFinDashboardPage.js"));
 
-        // The fragments' behavior lives in the shared JS module (registered in
-        // GetPages() as "AngelFinDashboardjs"): search picker + Generate wiring,
-        // queue polling, plugin form posts, and the /AngelFin source fetch.
-        var dashboardJs = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinDashboardPage.js");
-        Assert.Contains("export default function", dashboardJs);
-        Assert.Contains("gen-search-input", dashboardJs);
-        Assert.Contains("/AngelFin/generation-search", dashboardJs);
-        Assert.Contains("/AngelFin/generation-jobs", dashboardJs);
-        Assert.Contains("/AngelFin/generate", dashboardJs);
-        Assert.Contains("viewshow", dashboardJs);
-        Assert.Contains("viewhide", dashboardJs);
+        // The settings JS module absorbed the dashboard controller's behavior:
+        // card fetch + strip, movie picker wiring, queue polling, plugin form
+        // posts, and lifecycle cleanup.
+        var settingsJs = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
+        Assert.Contains("export default function", settingsJs);
+        Assert.Contains("gen-search-input", settingsJs);
+        Assert.Contains("/AngelFin/generation-search", settingsJs);
+        Assert.Contains("/AngelFin/generation-jobs", settingsJs);
+        Assert.Contains("/AngelFin/generate", settingsJs);
+        Assert.Contains("AF_QUEUE_POLL_MS", settingsJs);
+        Assert.Contains("viewshow", settingsJs);
+        Assert.Contains("viewhide", settingsJs);
+        Assert.Contains("stopPolling", settingsJs);
     }
 
     [Fact]
-    public void DashboardConfigPages_AreShellFragments_WithRescopedCss()
+    public void SettingsFragment_CarriesMergedDashboardCss_RescopedToSettingsPalette()
     {
-        // Mirrors the settings-page fragment test: both dashboard surfaces must
-        // be injection-safe fragments whose CSS is rescoped under their
-        // fragment root id (shell CSS wins ties) with the shell's global form
-        // max-width cap overridden.
+        // The merged dashboard/generate card markup arrives from /AngelFin at
+        // runtime; the settings fragment must style it natively: rescoped
+        // selectors under the fragment root id, the settings palette tokens,
+        // and the shell's form max-width cap override — no dashboard-shell
+        // surface tokens left behind.
         var assembly = typeof(AngelFinDashboardController).Assembly;
-        foreach (var (resource, rootId) in new[]
-                 {
-                     ("AngelFin.Plugin.Configuration.AngelFinDashboardPage.html", "AngelFinDashboardPage"),
-                     ("AngelFin.Plugin.Configuration.AngelFinGeneratePage.html", "AngelFinGeneratePage")
-                 })
-        {
-            var html = ReadEmbedded(assembly, resource);
-            Assert.Contains($"id=\"{rootId}\"", html);
-            Assert.Contains("data-role=\"page\"", html);
-            Assert.Contains("class=\"page type-interior pluginConfigurationPage\"", html);
-            Assert.Contains("data-controller=\"__plugin/angelfindashboardjs\"", html);
-            Assert.Contains("<style", html);
+        var settings = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.html");
 
-            // Rescoped CSS: every rule lives under the fragment root id and the
-            // shell's form width cap is overridden.
-            Assert.Contains($"#{rootId} form", html);
-            Assert.Contains("max-width: none !important", html);
-            Assert.Contains($"#{rootId} .card", html);
-            Assert.Contains($"#{rootId} .status-pill", html);
+        Assert.Contains(".af-embed .card", settings);
+        Assert.Contains(".af-embed .card-hd", settings);
+        Assert.Contains(".af-embed .status-pill", settings);
+        Assert.Contains(".af-dash-pills", settings);
+        Assert.Contains(".af-embed .btn-danger", settings);
+        Assert.Contains(".af-embed .gen-search", settings);
+        Assert.Contains("#gen-search-results", settings);
+        Assert.Contains("max-width: none !important", settings);
 
-            // No Material Icons ligatures or emoji — inline SVG only.
-            Assert.DoesNotContain("class=\"material-icons\"", html, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("🔍", html);
-        }
+        // No doctype / inline script (injected-fragment rules), no Material
+        // Icons ligatures or emoji — inline SVG only.
+        Assert.DoesNotContain("<!doctype", settings, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<script", settings, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("class=\"material-icons\"", settings, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("🔍", settings);
     }
 
     [Fact]

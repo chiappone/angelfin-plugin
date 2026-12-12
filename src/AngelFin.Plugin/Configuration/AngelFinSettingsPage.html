@@ -9,7 +9,11 @@
       </div>
     </div>
     <nav id="afNav">
-      <button type="button" data-section="connection" class="active">
+      <button type="button" data-section="dashboard" class="active">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
+        <span><span class="nav-label">Dashboard</span><span class="nav-sub">Status, filters, bindings, community</span></span>
+      </button>
+      <button type="button" data-section="connection">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10"/><path d="M22 12 18 8l-4 4 4 4z" fill="currentColor" stroke="none"/><path d="M12 12 2 22"/><path d="M15 9l3 3"/></svg></span>
         <span><span class="nav-label">Connection</span><span class="nav-sub">Studio &amp; registry endpoints</span></span>
       </button>
@@ -29,6 +33,10 @@
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/><path d="M19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9z"/></svg></span>
         <span><span class="nav-label">Generation</span><span class="nav-sub">LLM-assisted drafts</span></span>
       </button>
+      <button type="button" data-section="generate">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M2 8h20"/><path d="M7 4v4"/><path d="M12 4v4"/><path d="M17 4v4"/><path d="M10 12l5 3-5 3z" fill="currentColor" stroke="none"/></svg></span>
+        <span><span class="nav-label">Generate Filters</span><span class="nav-sub">Pick a movie, queue a filter draft</span></span>
+      </button>
       <button type="button" data-section="users">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
         <span><span class="nav-label">Users</span><span class="nav-sub">Per-user enforcement</span></span>
@@ -46,7 +54,13 @@
     </div>
     <form id="AfCfgForm">
       <div id="afSections">
-        <section id="afSec-connection" data-section="connection" class="active">
+        <section id="afSec-dashboard" data-section="dashboard" class="active">
+          <h3>Dashboard</h3>
+          <p class="section-desc">Status, filters, bindings, preferences, community and activity — live from the plugin</p>
+          <div id="afDashPills" class="af-dash-pills"></div>
+          <div id="afDashContent" class="af-embed"><span class="af-dash-loading">Loading dashboard cards…</span></div>
+        </section>
+        <section id="afSec-connection" data-section="connection">
           <h3>Connection</h3>
           <p class="section-desc">Where the plugin finds the Community registry and local authoring</p>
           <div class="field-row">
@@ -176,6 +190,11 @@
             <span id="AfGenStatus"></span>
             <button type="button" id="afGenSaveBtn" disabled>Save generation settings</button>
           </div>
+        </section>
+        <section id="afSec-generate" data-section="generate">
+          <h3>Generate Filters</h3>
+          <p class="section-desc">Pick a movie, queue a filter draft, watch the job queue</p>
+          <div id="afGenContent" class="af-embed"><span class="af-dash-loading">Loading the generation queue…</span></div>
         </section>
         <section id="afSec-users" data-section="users">
           <h3>Users</h3>
@@ -364,6 +383,59 @@
 #AngelFinSettingsPage #afGenSaveBtn { background: var(--af-accent-bright); color: #04121a; font-weight: 700; border: none; border-radius: 8px; padding: 8px 22px; font-size: 13.5px; cursor: pointer; }
 #AngelFinSettingsPage #afGenSaveBtn:hover:not(:disabled) { filter: brightness(1.1); }
 #AngelFinSettingsPage #afGenSaveBtn:disabled { opacity: .45; cursor: default; }
+/* ---- Merged Dashboard / Generate sections (PLG-111 consolidation) ----
+   Cards are fetched same-origin from /AngelFin and /AngelFin/generate and
+   injected into .af-embed containers. Styles are re-scoped to the settings
+   palette (panel/border/accent tokens above) instead of the standalone
+   dashboard's darker surface, so the merged sections look native here. */
+#AngelFinSettingsPage .af-dash-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 13px; }
+#AngelFinSettingsPage .af-dash-pills:empty { display: none; }
+#AngelFinSettingsPage .af-dash-loading { color: var(--af-muted); font-size: 12.5px; padding: 4px 0; }
+#AngelFinSettingsPage .af-embed .af-dash-note { margin: 0 0 8px; color: var(--af-muted); font-size: 12px; }
+#AngelFinSettingsPage .af-embed h3 { margin: 12px 0 8px; font-size: 13.5px; font-weight: 700; color: var(--af-text); }
+#AngelFinSettingsPage .af-embed .card { border: 1px solid var(--af-border); border-radius: 8px; background: var(--af-panel-2); overflow: hidden; margin-bottom: 12px; }
+#AngelFinSettingsPage .af-embed .card:last-child { margin-bottom: 0; }
+#AngelFinSettingsPage .af-embed .card-hd { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: rgba(255,255,255,.03); border-bottom: 1px solid var(--af-border); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--af-muted); }
+#AngelFinSettingsPage .af-embed .card-hd h2 { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .5px; color: var(--af-muted); text-transform: uppercase; }
+#AngelFinSettingsPage .af-embed .card-hd .icon { width: 15px; height: 15px; flex-shrink: 0; stroke: var(--af-accent); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#AngelFinSettingsPage .af-embed .card-hd .count { margin-left: auto; font-weight: 700; color: var(--af-text); font-size: 11px; }
+#AngelFinSettingsPage .af-embed .card-bd { padding: 10px 12px; }
+#AngelFinSettingsPage .af-embed code, #AngelFinSettingsPage .af-embed .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+#AngelFinSettingsPage .af-embed table { border-collapse: collapse; width: 100%; margin: 0; }
+#AngelFinSettingsPage .af-embed th { background: rgba(0,0,0,.25); border: 1px solid var(--af-border); padding: 6px 9px; text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .4px; color: var(--af-muted); font-weight: 700; }
+#AngelFinSettingsPage .af-embed td { border: 1px solid var(--af-border); padding: 6px 9px; font-size: 12px; vertical-align: top; }
+#AngelFinSettingsPage .af-embed tr:hover td { background: rgba(255,255,255,.02); }
+#AngelFinSettingsPage .af-embed form.inline { display: inline-flex; gap: 6px; align-items: center; }
+#AngelFinSettingsPage .af-embed form.inline-wrap { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#AngelFinSettingsPage .af-embed fieldset { border: 1px solid var(--af-border); border-radius: 8px; margin: 0 0 10px; padding: 9px 11px; }
+#AngelFinSettingsPage .af-embed fieldset legend { font-size: 11px; font-weight: 700; color: var(--af-muted); text-transform: uppercase; letter-spacing: .4px; padding: 0 5px; }
+#AngelFinSettingsPage .af-embed label.check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--af-muted); cursor: pointer; margin-right: 10px; }
+#AngelFinSettingsPage .af-embed .flabel { font-size: 11px; color: var(--af-muted); margin-right: 4px; }
+#AngelFinSettingsPage .af-embed .muted { color: var(--af-muted); font-size: 11px; }
+#AngelFinSettingsPage .af-embed .cov { display: inline-flex; margin-right: 6px; }
+#AngelFinSettingsPage .af-embed .report-cell { white-space: nowrap; }
+#AngelFinSettingsPage .af-embed .report-form select { font-size: 11px; padding: 2px 6px; }
+#AngelFinSettingsPage .af-embed .report-form .btn { font-size: 11px; padding: 3px 9px; }
+/* Compact embedded inputs: the settings-wide full-width input rules above are
+   too heavy inside card tables — auto width with the same dark skin. */
+#AngelFinSettingsPage .af-embed input[type="text"], #AngelFinSettingsPage .af-embed input[type="number"], #AngelFinSettingsPage .af-embed select { width: auto; max-width: none; }
+#AngelFinSettingsPage .af-embed .gen-search { display: flex; gap: 6px; align-items: center; margin: 4px 0 6px; }
+#AngelFinSettingsPage .af-embed .gen-search input[type="text"] { flex: 1 1 220px; min-width: 220px; }
+#AngelFinSettingsPage .af-embed #gen-search-results { margin-top: 8px; }
+#AngelFinSettingsPage .af-embed #gen-search-results table { margin-top: 2px; }
+#AngelFinSettingsPage .af-embed #gen-search-results .btn { font-size: 11px; padding: 3px 10px; }
+#AngelFinSettingsPage .af-embed .btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; white-space: nowrap; }
+#AngelFinSettingsPage .af-embed .btn-p { background: var(--af-accent-bright); color: #04121a; }
+#AngelFinSettingsPage .af-embed .btn-p:hover { filter: brightness(1.12); }
+#AngelFinSettingsPage .af-embed .btn-s { background: transparent; border: 1px solid var(--af-border); color: var(--af-text); }
+#AngelFinSettingsPage .af-embed .btn-s:hover { border-color: var(--af-accent); color: var(--af-accent); }
+#AngelFinSettingsPage .af-embed .btn-danger { background: transparent; border: 1px solid rgba(255,122,122,.45); color: #ff7a7a; }
+#AngelFinSettingsPage .af-embed .btn-danger:hover { background: rgba(255,122,122,.12); }
+#AngelFinSettingsPage .af-dash-pills .status-pill, #AngelFinSettingsPage .af-embed .status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--af-border); color: var(--af-muted); background: rgba(255,255,255,.03); white-space: nowrap; }
+#AngelFinSettingsPage .af-dash-pills .status-pill.ok, #AngelFinSettingsPage .af-embed .status-pill.ok { color: #4fd88f; border-color: rgba(79,216,143,.4); }
+#AngelFinSettingsPage .af-dash-pills .status-pill.warn, #AngelFinSettingsPage .af-embed .status-pill.warn { color: #fde68a; border-color: rgba(253,230,138,.4); }
+#AngelFinSettingsPage .af-dash-pills .status-pill.err, #AngelFinSettingsPage .af-embed .status-pill.err { color: #ff7a7a; border-color: rgba(255,122,122,.45); }
+#AngelFinSettingsPage .status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 @media (max-width: 720px) { #AngelFinSettingsPage #afSettingsRoot { flex-direction: column; } #AngelFinSettingsPage #afSidebar { position: static; width: 100%; box-sizing: border-box; flex: none; } }
 </style>
 </div>
