@@ -309,9 +309,10 @@ public class AngelFinPlugin :
     /// <summary>
     /// Jellyfin Dashboard integration: the "AngelFin Settings" page is the
     /// standard plugin configuration form (Dashboard → Plugins → AngelFin),
-    /// and the "AngelFin Dashboard" page is the Dashboard-sidebar nav item
-    /// (EnableInMainMenu) that redirects into the plugin's management UI at
-    /// <c>/AngelFin</c>.
+    /// and the "AngelFin Dashboard" / "Generate Filters" pages are
+    /// Dashboard-sidebar nav items (EnableInMainMenu) that render in-shell
+    /// configuration-page fragments populated live from the plugin's MVC
+    /// management UI (<c>/AngelFin</c>, <c>/AngelFin/generate</c>).
     /// </summary>
     public IEnumerable<PluginPageInfo> GetPages() =>
     [
@@ -338,6 +339,16 @@ public class AngelFinPlugin :
             EnableInMainMenu = true,
             MenuIcon = "filter_alt",
             EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinDashboardPage.html"
+        },
+        // The dashboard + Generate Filters fragments share ONE behavior module
+        // via data-controller="__plugin/angelfindashboardjs" (OpenSubtitles
+        // convention). Both menu items land directly on their fragments — no
+        // redirect stubs (inline scripts never execute in the injected page).
+        new PluginPageInfo
+        {
+            Name = "AngelFinDashboardjs",
+            DisplayName = "AngelFin Dashboard JS",
+            EmbeddedResourcePath = GetType().Namespace + ".Configuration.AngelFinDashboardPage.js"
         },
         new PluginPageInfo
         {
