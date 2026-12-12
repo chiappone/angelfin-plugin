@@ -545,9 +545,13 @@ public sealed class AngelFinDashboardController : ControllerBase
 
         html.Append("<span class='count'>").Append(jobs.Count).Append("</span></div><div class='card-bd'>");
 
+        // PLG-111: explicit movie picker — the only way jobs are queued
+        // (playback never enqueues; the auto-queue was removed by design).
+        AppendGenerationPicker(html);
+
         if (jobs.Count == 0)
         {
-            html.Append("<p class='muted'>No generation jobs yet. Jobs are queued automatically when filtering needs a filter this library cannot supply.</p></div></div>");
+            html.Append("<p class='muted'>No generation jobs yet. Search for a movie above and press Generate to queue a filter.</p></div></div>");
             return;
         }
 
@@ -593,6 +597,113 @@ public sealed class AngelFinDashboardController : ControllerBase
         html.Append("</table>");
         AppendCommunityNotes(html);
         html.Append("</div></div>");
+    }
+
+    /// <summary>
+    /// PLG-111: movie picker inside the Generation card — title search box
+    /// plus a results table (title, year, filter badge, latest job pill,
+    /// Generate button per row). The Generate button POSTs JSON to
+    /// <c>/AngelFin/generation-jobs</c>; success reloads the page so the queue
+    /// table below picks the job up. Errors show inline. Inline script is
+    /// fine here: the /AngelFin dashboard is a standalone full document, not
+    /// a Jellyfin config-page fragment.
+    /// </summary>
+    private static void AppendGenerationPicker(StringBuilder html)
+    {
+        html.Append("<h3>Generate a filter for a movie</h3>")
+            .Append("<div class='gen-search'>")
+            .Append("<input type='text' id='gen-search-input' placeholder='search movies by title…' aria-label='movie title search'/>")
+            .Append("<button class='btn btn-s' id='gen-search-btn' type='button'>Search</button>")
+            .Append("</div>")
+            .Append("<div id='gen-search-status' class='muted' role='status'></div>")
+            .Append("<div id='gen-search-results'></div>")
+            .Append(@"<script>
+(function () {
+  var input = document.getElementById('gen-search-input');
+  var btn = document.getElementById('gen-search-btn');
+  var statusEl = document.getElementById('gen-search-status');
+  var results = document.getElementById('gen-search-results');
+  if (!input || !btn || !statusEl || !results) { return; }
+
+  function esc(s) {
+    var d = document.createElement('div');
+    d.textContent = s === null || s === undefined ? '' : String(s);
+    return d.innerHTML;
+  }
+
+  function pill(label, cls) {
+    return ""<span class='status-pill "" + cls + ""'><span class='dot'></span>"" + esc(label) + ""</span>"";
+  }
+
+  function jobCell(job) {
+    if (!job) { return ""<span class='muted'>no job</span>""; }
+    var cls = { completed: 'ok', running: 'ok', queued: 'warn', cancelled: 'err', failed: 'err' }[job.status] || 'warn';
+    return pill(job.status, cls);
+  }
+
+  function render(items) {
+    if (!items.length) {
+      results.innerHTML = ""<p class='muted'>No movies matched.</p>"";
+      return;
+    }
+    var html = ""<table><tr><th>Title</th><th>Year</th><th>Filter</th><th>Latest job</th><th></th></tr>"";
+    items.forEach(function (it) {
+      html += ""<tr><td>"" + esc(it.name) + ""</td><td class='mono'>"" + esc(it.year === null || it.year === undefined ? '-' : it.year) + ""</td>""
+        + ""<td>"" + (it.hasFilter ? pill('filter loaded', 'ok') : ""<span class='muted'>no filter</span>"") + ""</td>""
+        + ""<td>"" + jobCell(it.job) + ""</td>""
+        + ""<td><button class='btn btn-p gen-generate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Generate</button></td></tr>"";
+    });
+    results.innerHTML = html + ""</table>"";
+    Array.prototype.forEach.call(results.querySelectorAll('.gen-generate'), function (b) {
+      b.addEventListener('click', function () { generate(b.getAttribute('data-item-id')); });
+    });
+  }
+
+  function search() {
+    statusEl.textContent = 'Searching…';
+    fetch('/AngelFin/generation-search?limit=20&q=' + encodeURIComponent(input.value.trim()))
+      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+      .then(function (res) {
+        if (!res.ok) {
+          statusEl.textContent = (res.body && res.body.error) || 'Search failed.';
+          results.innerHTML = '';
+          return;
+        }
+        statusEl.textContent = '';
+        render(res.body.items || []);
+      })
+      .catch(function () { statusEl.textContent = 'Search failed.'; });
+  }
+
+  function generate(itemId) {
+    statusEl.textContent = 'Queueing generation…';
+    fetch('/AngelFin/generation-jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId: itemId })
+    })
+      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+      .then(function (res) {
+        if (!res.ok) {
+          statusEl.textContent = (res.body && res.body.error) || 'Queueing failed.';
+          return;
+        }
+        if (res.body.created) {
+          statusEl.textContent = 'Generation job queued — refreshing…';
+          setTimeout(function () { window.location.reload(); }, 800);
+        } else {
+          statusEl.textContent = 'Already ' + (res.body.status || 'queued') + ' — duplicate request, nothing new queued.';
+        }
+      })
+      .catch(function () { statusEl.textContent = 'Queueing failed.'; });
+  }
+
+  btn.addEventListener('click', search);
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); search(); }
+  });
+})();
+</script>");
     }
 
     /// <summary>

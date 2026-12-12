@@ -68,3 +68,10 @@ footer.foot{padding:10px 14px;text-align:center;font-size:10.5px;color:var(--e-d
 .report-cell{white-space:nowrap}
 .report-form select{font-size:11px;padding:2px 6px}
 .report-form .btn{font-size:11px;padding:3px 9px}
+
+/* Generation movie picker (PLG-111) */
+.gen-search{display:flex;gap:6px;align-items:center;margin:4px 0 6px}
+.gen-search input[type=text]{min-width:280px}
+#gen-search-results{margin-top:8px}
+#gen-search-results table{margin-top:2px}
+#gen-search-results .btn{font-size:11px;padding:3px 10px}
