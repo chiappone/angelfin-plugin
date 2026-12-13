@@ -63,7 +63,13 @@ public sealed class AngelFinServiceRegistrator : IPluginServiceRegistrator
                 sp.GetRequiredService<IServerApplicationPaths>().DataPath,
                 "angelfin",
                 "generation"),
-            sp => Plugin(applicationHost)?.CreateCommunityDraftClientFactory());
+            sp => Plugin(applicationHost)?.CreateCommunityDraftClientFactory(),
+            // Local auto-deploy: completed drafts are written into the same
+            // filter data directory Plugin.cs sets on AngelFinRuntime.
+            sp => Path.Combine(
+                sp.GetRequiredService<IServerApplicationPaths>().DataPath,
+                "angelfin",
+                "filters"));
     }
 
     private static AngelFinPlugin? Plugin(IServerApplicationHost applicationHost) =>

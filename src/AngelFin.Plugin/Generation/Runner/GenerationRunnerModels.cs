@@ -91,7 +91,22 @@ public sealed record GenerationJob(
     string? CommunityIngestError = null,
 
     /// <summary>Community ingest: when the draft was successfully ingested (UTC).</summary>
-    DateTimeOffset? CommunityIngestedUtc = null);
+    DateTimeOffset? CommunityIngestedUtc = null,
+
+    /// <summary>
+    /// Local auto-deploy: filterId of the filter document written into the
+    /// plugin's filter data directory when the job completed (the draft is
+    /// published locally as a filter). Null when no deploy was attempted,
+    /// e.g. local deploy is unavailable for the job.
+    /// </summary>
+    string? LocalFilterId = null,
+
+    /// <summary>
+    /// Local auto-deploy: non-null when the local deployment was attempted but
+    /// failed — the generation job itself still completes (deploy never fails
+    /// a job).
+    /// </summary>
+    string? LocalDeployError = null);
 
 /// <summary>One stage of the generation pipeline, as described by the pipeline itself.</summary>
 public sealed record GenerationStageDescriptor(string StageId, string DisplayName);

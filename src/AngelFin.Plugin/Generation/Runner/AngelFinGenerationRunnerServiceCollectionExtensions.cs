@@ -22,12 +22,17 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
     /// <summary>
     /// Registers the generation runner. <paramref name="generationDirectory"/>
     /// resolves the plugin's generation data directory
-    /// (<c>&lt;dataPath&gt;/angelfin/generation</c> in production).
+    /// (<c>&lt;dataPath&gt;/angelfin/generation</c> in production);
+    /// <paramref name="filterDataDirectory"/> optionally resolves the plugin's
+    /// filter data directory (<c>&lt;dataPath&gt;/angelfin/filters</c>) — when
+    /// supplied (and non-null for a job), completed drafts are automatically
+    /// deployed there as local filter documents. Null skips local deployment.
     /// </summary>
     public static IServiceCollection AddAngelFinGenerationRunner(
         this IServiceCollection services,
         Func<IServiceProvider, string> generationDirectory,
-        Func<IServiceProvider, Func<ICommunityDraftClient?>?>? communityClientFactory = null)
+        Func<IServiceProvider, Func<ICommunityDraftClient?>?>? communityClientFactory = null,
+        Func<IServiceProvider, string?>? filterDataDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(generationDirectory);
@@ -56,7 +61,8 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
             generationDirectory(sp),
             sp.GetRequiredService<ILogger<GenerationRunnerTask>>(),
             communityClientFactory?.Invoke(sp),
-            sp.GetRequiredService<IGenerationItemProvisioner>()));
+            sp.GetRequiredService<IGenerationItemProvisioner>(),
+            filterDataDirectory?.Invoke(sp)));
         services.AddAngelFinScheduledTask<GenerationRunnerTask>();
 
         return services;

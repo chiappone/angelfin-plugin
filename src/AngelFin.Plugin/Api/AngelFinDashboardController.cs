@@ -637,11 +637,26 @@ public sealed class AngelFinDashboardController : ControllerBase
                     ? $"<span class='status-pill ok'><span class='dot'></span>ingested</span> <span class='mono'>{WebUtility.HtmlEncode(job.CommunityDraftId.Length > 14 ? job.CommunityDraftId[..14] + "…" : job.CommunityDraftId)}</span>"
                     : "<span class='muted'>local-only</span>";
 
+            // Local auto-deploy: the filterId of the filter document written
+            // into the filter data directory on completion (small mono line
+            // under the title), plus a warn pill when the deploy failed.
+            var titleCell = WebUtility.HtmlEncode(ItemTitle(job.ItemId));
+            if (!string.IsNullOrEmpty(job.LocalFilterId))
+            {
+                titleCell += $"<br><span class='mono muted'>{WebUtility.HtmlEncode(job.LocalFilterId)}</span>";
+            }
+
+            var statusCell = $"<span class='status-pill {pillClass}'><span class='dot'></span>{pillLabel}</span>";
+            if (!string.IsNullOrEmpty(job.LocalDeployError))
+            {
+                statusCell += $" <span class='status-pill warn' title='{WebUtility.HtmlEncode(job.LocalDeployError)}'><span class='dot'></span>deploy failed</span>";
+            }
+
             html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(job.JobId.Length > 12 ? job.JobId[..12] + "…" : job.JobId))
-                .Append("</td><td class='title'>").Append(WebUtility.HtmlEncode(ItemTitle(job.ItemId)))
+                .Append("</td><td class='title'>").Append(titleCell)
                 .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.ItemId))
-                .Append("</td><td><span class='status-pill ").Append(pillClass).Append("'><span class='dot'></span>")
-                .Append(pillLabel).Append("</span></td><td class='mono'>").Append(stageCell)
+                .Append("</td><td>").Append(statusCell)
+                .Append("</td><td class='mono'>").Append(stageCell)
                 .Append("</td><td>").Append(communityCell)
                 .Append("</td><td class='mono'>").Append((job.UpdatedUtc ?? job.CreatedUtc).ToString("yyyy-MM-dd HH:mm:ss"))
                 .Append("</td></tr>");

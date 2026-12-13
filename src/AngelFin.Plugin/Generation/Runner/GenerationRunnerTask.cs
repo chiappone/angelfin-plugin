@@ -61,6 +61,15 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     private readonly Func<ICommunityDraftClient?>? _communityClientFactory;
     private readonly IGenerationItemProvisioner? _itemProvisioner;
 
+    /// <summary>
+    /// Local auto-deploy: the plugin's filter data directory
+    /// (<c>&lt;dataPath&gt;/angelfin/filters</c>) or null when unknown — a null
+    /// directory skips local deployment entirely (draft stays in the job
+    /// directory only).
+    /// </summary>
+    private readonly string? _filterDataDirectory;
+    private readonly GenerationDraftDeployer _deployer;
+
     public GenerationRunnerTask(
         GenerationJobQueue queue,
         IGenerationPipeline pipeline,
@@ -70,7 +79,8 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         string dataDirectory,
         ILogger<GenerationRunnerTask> logger,
         Func<ICommunityDraftClient?>? communityClientFactory = null,
-        IGenerationItemProvisioner? itemProvisioner = null)
+        IGenerationItemProvisioner? itemProvisioner = null,
+        string? filterDataDirectory = null)
     {
         _queue = queue ?? throw new ArgumentNullException(nameof(queue));
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
@@ -81,6 +91,8 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _communityClientFactory = communityClientFactory;
         _itemProvisioner = itemProvisioner;
+        _filterDataDirectory = filterDataDirectory;
+        _deployer = new GenerationDraftDeployer(logger);
     }
 
     public string Name => "Run AngelFin generation jobs";
@@ -278,6 +290,12 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                     job.JobId,
                     outcome.DraftPath);
 
+                // Local auto-deploy: publish the finished draft into the
+                // plugin's filter data directory so it appears in the Filters
+                // list immediately. Never fails the job — failures are logged
+                // and recorded on the job record.
+                DeployDraftLocally(current, outcome.DraftPath);
+
                 // PLG-105: Community ingest of the finished draft. Never fails
                 // the job — failures are logged and recorded on the job record;
                 // local-only mode (registry not configured / no consent) makes
@@ -285,6 +303,51 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 await IngestDraftToCommunityAsync(current, config, outcome.DraftPath, cancellationToken)
                     .ConfigureAwait(false);
             }
+        }
+    }
+
+    /// <summary>
+    /// Local auto-deploy of the finished draft: writes it into the plugin's
+    /// filter data directory as a filter document (validated through the same
+    /// schema-v1 parser the Community fetch uses) so the filter appears in the
+    /// Filters list immediately. Deploy failure never fails the completed job —
+    /// it is logged and recorded in <see cref="GenerationJob.LocalDeployError"/>;
+    /// success records <see cref="GenerationJob.LocalFilterId"/>. No filter data
+    /// directory configured → deployment is skipped silently (local-only jobs
+    /// without a filter directory behave exactly as before).
+    /// </summary>
+    private void DeployDraftLocally(GenerationJob job, string draftPath)
+    {
+        if (_filterDataDirectory is null)
+        {
+            _logger.LogInformation(
+                "AngelFin generation job {Job}: draft NOT deployed locally — no filter data directory configured.",
+                job.JobId);
+            return;
+        }
+
+        var outcome = _deployer.Deploy(draftPath, _filterDataDirectory);
+        if (outcome.Ok && outcome.FilterId is not null)
+        {
+            _queue.Update(job with
+            {
+                LocalFilterId = outcome.FilterId,
+                LocalDeployError = null
+            });
+            _logger.LogInformation(
+                "AngelFin generation job {Job}: draft deployed locally as filter {FilterId} ({File}).",
+                job.JobId,
+                outcome.FilterId,
+                outcome.FileName);
+        }
+        else
+        {
+            var detail = outcome.Error ?? "local deployment failed";
+            _queue.Update(job with { LocalDeployError = detail });
+            _logger.LogWarning(
+                "AngelFin generation job {Job}: local filter deployment failed ({Detail}); job stays completed and the draft remains on disk.",
+                job.JobId,
+                detail);
         }
     }
 
