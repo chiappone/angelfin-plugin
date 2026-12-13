@@ -580,6 +580,21 @@ public sealed class AngelFinDashboardController : ControllerBase
             warn: _ => { });
         var jobs = queue.Jobs;
 
+        // Resolve each job's item title from the library so the queue shows
+        // the movie/show name (falling back to the raw id when the item has
+        // since been removed from the library).
+        var libraryManager = HttpContext?.RequestServices?.GetService(typeof(ILibraryManager)) as ILibraryManager;
+        string ItemTitle(string itemId)
+        {
+            if (libraryManager is not null
+                && Guid.TryParseExact(itemId, "N", out var guid))
+            {
+                var name = libraryManager.GetItemById(guid)?.Name;
+                if (!string.IsNullOrWhiteSpace(name)) return name;
+            }
+            return itemId;
+        }
+
         html.Append("<span class='count'>").Append(jobs.Count).Append("</span></div><div class='card-bd'>");
 
         // PLG-111: explicit movie picker — the only way jobs are queued
@@ -592,7 +607,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             return;
         }
 
-        html.Append("<table><tr><th>Job</th><th>Item</th><th>Status</th><th>Stages</th><th>Community</th><th>Updated (UTC)</th></tr>");
+        html.Append("<table><tr><th>Job</th><th>Title</th><th>Item</th><th>Status</th><th>Stages</th><th>Community</th><th>Updated (UTC)</th></tr>");
         foreach (var job in jobs.OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc))
         {
             var completed = job.Stages.Count(s => s.Status == GenerationStageStatus.Completed);
@@ -623,6 +638,7 @@ public sealed class AngelFinDashboardController : ControllerBase
                     : "<span class='muted'>local-only</span>";
 
             html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(job.JobId.Length > 12 ? job.JobId[..12] + "…" : job.JobId))
+                .Append("</td><td class='title'>").Append(WebUtility.HtmlEncode(ItemTitle(job.ItemId)))
                 .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.ItemId))
                 .Append("</td><td><span class='status-pill ").Append(pillClass).Append("'><span class='dot'></span>")
                 .Append(pillLabel).Append("</span></td><td class='mono'>").Append(stageCell)
