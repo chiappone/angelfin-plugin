@@ -324,7 +324,8 @@ public sealed class AngelFinDashboardController : ControllerBase
         else
         {
             var bindings = LoadAllBindings();
-            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th></tr>");
+            var publishable = CommunityConfigured() ? ListPublishableDrafts() : [];
+            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Publish</th></tr>");
             foreach (var doc in documents)
             {
                 var binding = bindings.FirstOrDefault(b => string.Equals(b.FilterId, doc.FilterId, StringComparison.Ordinal));
@@ -341,6 +342,9 @@ public sealed class AngelFinDashboardController : ControllerBase
                     $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
 
                 var publication = publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
+                var publishableJob = publishable.FirstOrDefault(j =>
+                    string.Equals(j.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
+                    string.Equals(j.CommunityFilterId, doc.FilterId, StringComparison.Ordinal));
 
                 html.Append("<tr>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
@@ -352,6 +356,7 @@ public sealed class AngelFinDashboardController : ControllerBase
                         binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"))).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
                     .Append("<td>").Append(PublicationCell(publication)).Append("</td>")
+                    .Append("<td>").Append(PublishCell(publishableJob)).Append("</td>")
                     .Append("</tr>");
             }
 
@@ -359,7 +364,6 @@ public sealed class AngelFinDashboardController : ControllerBase
         }
 
         AppendUnloadedPublications(html, documents, publications);
-        AppendPublishDrafts(html);
         html.Append("</div></div>");
     }
 
@@ -774,47 +778,28 @@ public sealed class AngelFinDashboardController : ControllerBase
 </script>");
     }
 
+    /// <summary>True when a Community registry client is configured (URL + credentials).</summary>
+    private static bool CommunityConfigured() => AngelFinRuntime.CommunityDraftClientFactory?.Invoke() is not null;
+
     /// <summary>
-    /// PLG-105 disclosure notes folded into the Filters section (PLG-053):
-    /// publishing a completed local generation draft to Community, rendered
-    /// inside the Filters section (the Community tab was removed; publish is
-    /// now a Filters-tab action). Explicit approval step, publish-scoped
-    /// token, machine-generated submissions land PENDING_REVIEW server-side.
+    /// The Filters-table Publish cell: an inline publish form for a row whose
+    /// filter came from a completed generation draft (matched via the job's
+    /// LocalFilterId/CommunityFilterId). Publishing asks for explicit approval
+    /// before anything is sent; machine-generated submissions land
+    /// PENDING_REVIEW on the Community registry.
     /// </summary>
-    private void AppendPublishDrafts(StringBuilder html)
+    private static string PublishCell(GenerationJob? job)
     {
-        var clientFactory = AngelFinRuntime.CommunityDraftClientFactory;
-        if (clientFactory?.Invoke() is null)
+        if (job is null)
         {
-            html.Append("<h3 style='margin-top:14px'>Publish a local draft</h3>")
-                .Append("<p class='muted'>Community registry not configured — local-only mode. Set the Community URL and credentials in Settings → Connection to publish drafts.</p>");
-            return;
+            return "<span class='muted'>—</span>";
         }
 
-        var publishable = ListPublishableDrafts();
-        html.Append("<h3 style='margin-top:14px'>Publish a local draft</h3>");
-        if (publishable.Count == 0)
-        {
-            html.Append("<p class='muted'>No completed generation drafts available to publish.</p>");
-        }
-        else
-        {
-            html.Append("<table><tr><th>Job</th><th>Item</th><th>Draft</th><th>Publish as</th><th></th></tr>");
-            foreach (var job in publishable)
-            {
-                html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(job.JobId.Length > 12 ? job.JobId[..12] + "…" : job.JobId))
-                    .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.ItemId))
-                    .Append("</td><td class='mono'>").Append(WebUtility.HtmlEncode(job.DraftPath ?? "-"))
-                    .Append("</td><td><form class='inline' method='post' action='/AngelFin/community/publish'>")
-                    .Append("<input type='hidden' name='jobId' value='").Append(WebUtility.HtmlEncode(job.JobId)).Append("'/>")
-                    .Append("<select name='mode'><option value='new'>new filter chain</option><option value='revision'>new revision of…</option></select> ")
-                    .Append("<input type='text' name='filterId' placeholder='filter id (revisions)'/> ")
-                    .Append("<button class='btn btn-p' type='submit'>Publish…</button></form></td><td></td></tr>");
-            }
-
-            html.Append("</table>")
-                .Append("<p class='muted'>Publishing asks for explicit approval before anything is sent. Machine-generated submissions land PENDING_REVIEW on the Community registry.</p>");
-        }
+        return "<form class='inline' method='post' action='/AngelFin/community/publish'>"
+            + "<input type='hidden' name='jobId' value='" + WebUtility.HtmlEncode(job.JobId) + "'/>"
+            + "<select name='mode'><option value='new'>new chain</option><option value='revision'>revision of…</option></select> "
+            + "<input type='text' name='filterId' placeholder='filter id (revision)'/> "
+            + "<button class='btn btn-p' type='submit'>Publish…</button></form>";
     }
 
     /// <summary>PLG-105 disclosure notes (local-only default, consent-gated ingest).</summary>
