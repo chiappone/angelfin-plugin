@@ -45,7 +45,8 @@ public sealed class SubtitleAcquisitionServiceTests
     private sealed class StubSubtitlecatClient(
         IReadOnlyList<SubtitlecatResult> results,
         Dictionary<string, string> detailPages,
-        Dictionary<string, string> downloads) : ISubtitlecatClient
+        Dictionary<string, string> downloads,
+        Dictionary<string, IReadOnlyList<SubtitlecatResult>>? resultsByQuery = null) : ISubtitlecatClient
     {
         public List<string> SearchedTitles { get; } = [];
         public List<string> RequestedDetailUrls { get; } = [];
@@ -53,7 +54,7 @@ public sealed class SubtitleAcquisitionServiceTests
         public Task<IReadOnlyList<SubtitlecatResult>> SearchAsync(string title, CancellationToken cancellationToken = default)
         {
             SearchedTitles.Add(title);
-            return Task.FromResult(results);
+            return Task.FromResult(resultsByQuery?.GetValueOrDefault(title) ?? results);
         }
 
         public Task<IReadOnlyList<SubtitlecatLanguage>> GetLanguagesAsync(string detailUrl, CancellationToken cancellationToken = default)
@@ -202,6 +203,64 @@ public sealed class SubtitleAcquisitionServiceTests
 
         Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
         Assert.Empty(client.SearchedTitles);
+    }
+
+    [Fact]
+    public async Task YearKnown_SearchesTitleYearFirst_ThenBareTitle()
+    {
+        // Live finding 2026-12-14 ("Deadpool"): a bare one-word title query
+        // returns franchise junk; the year-qualified query surfaces real
+        // releases. Pass 1 (title+year) must be tried before pass 2 (title),
+        // and a candidate that failed in pass 1 is not refetched in pass 2.
+        var fallback = new Dictionary<string, IReadOnlyList<SubtitlecatResult>>
+        {
+            ["Movie"] =
+            [
+                new SubtitlecatResult("1", "Movie 1999 720p BluRay", "https://subtitlecat.com/subs/1/a.html", "English", 5),
+                new SubtitlecatResult("2", "Movie (unqualified release)", "https://subtitlecat.com/subs/2/b.html", "English", 3),
+            ],
+            ["Movie 1999"] =
+            [
+                new SubtitlecatResult("1", "Movie 1999 720p BluRay", "https://subtitlecat.com/subs/1/a.html", "English", 5),
+            ],
+        };
+        var detailPages = new Dictionary<string, string>
+        {
+            ["https://subtitlecat.com/subs/1/a.html"] = DetailPageFor("1"),
+            ["https://subtitlecat.com/subs/2/b.html"] = DetailPageFor("2"),
+        };
+        var downloads = new Dictionary<string, string>
+        {
+            [DownloadUrlFor("1")] = ArabicSrt, // the shared candidate is unusable
+            [DownloadUrlFor("2")] = GoodEnglishSrt,
+        };
+        var client = new StubSubtitlecatClient([], detailPages, downloads, fallback);
+
+        var result = await new SubtitleAcquisitionService(null, client)
+            .AcquireAsync(new SubtitleAcquisitionRequest("Movie", Year: 1999));
+
+        Assert.Equal(["Movie 1999", "Movie"], client.SearchedTitles);
+        // The pass-1 candidate that failed (Arabic text) was NOT refetched in pass 2.
+        Assert.Equal(["https://subtitlecat.com/subs/1/a.html", "https://subtitlecat.com/subs/2/b.html"],
+            client.RequestedDetailUrls);
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+    }
+
+    [Fact]
+    public async Task YearKnown_Pass1Success_NeverRunsBareTitleQuery()
+    {
+        var client = Builder()
+            .Result("1", "Movie.1999.1080p.BluRay.x264", "https://subtitlecat.com/subs/1/a.html", sourceLang: "English")
+            .DetailPage("https://subtitlecat.com/subs/1/a.html", DetailPageFor("1"))
+            .Download(DownloadUrlFor("1"), GoodEnglishSrt)
+            .Build();
+
+        var result = await new SubtitleAcquisitionService(null, client)
+            .AcquireAsync(new SubtitleAcquisitionRequest("Movie", Year: 1999));
+
+        Assert.Equal(["Movie 1999"], client.SearchedTitles);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
     }
 
     [Fact]

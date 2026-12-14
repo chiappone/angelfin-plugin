@@ -54,11 +54,47 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             return SubtitleAcquisitionResult.Empty;
         }
 
-        // 2. subtitlecat fallback.
-        var results = await _subtitlecat.SearchAsync(request.Title, cancellationToken).ConfigureAwait(false);
+        // 2. subtitlecat fallback. Search "title year" FIRST when the item's
+        // year is known — subtitlecat's fuzzy ranking on a bare title returns
+        // franchise junk that merely shares a token (live finding 2026-12-14:
+        // "Deadpool" surfaced a teaser, a YouTube short and a parody; the real
+        // 2016 releases only appear when the year is in the query). The
+        // unqualified title stays as a second pass for releases named without
+        // the year. Candidates that already failed are not retried in pass 2.
+        var triedDetailUrls = new HashSet<string>(StringComparer.Ordinal);
+        var queries = request.Year is { } year
+            ? (IReadOnlyList<string>)[$"{request.Title} {year}", request.Title]
+            : (IReadOnlyList<string>)[request.Title];
+
+        foreach (var query in queries.Distinct(StringComparer.Ordinal))
+        {
+            var acquired = await AcquireFromSubtitlecatAsync(query, request, triedDetailUrls, cancellationToken)
+                .ConfigureAwait(false);
+            if (acquired is not null)
+            {
+                return acquired;
+            }
+        }
+
+        _log?.Invoke($"[subtitlecat] No subtitles found for \"{request.Title}\" in {request.PreferredLanguage}");
+        return SubtitleAcquisitionResult.Empty;
+    }
+
+    /// <summary>
+    /// One subtitlecat pass: search <paramref name="query"/>, gate and rank the
+    /// results, then fetch the first candidate that passes. Returns null when
+    /// nothing qualified (caller falls through to the next query).
+    /// </summary>
+    private async Task<SubtitleAcquisitionResult?> AcquireFromSubtitlecatAsync(
+        string query,
+        SubtitleAcquisitionRequest request,
+        ISet<string> triedDetailUrls,
+        CancellationToken cancellationToken)
+    {
+        var results = await _subtitlecat!.SearchAsync(query, cancellationToken).ConfigureAwait(false);
         if (results.Count == 0)
         {
-            return SubtitleAcquisitionResult.Empty;
+            return null;
         }
 
         // Rank by title relevance first (see TitleMatchGate.Score), then the
@@ -73,8 +109,8 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             .ToList();
         if (sorted.Count == 0)
         {
-            _log?.Invoke($"[subtitlecat] No title-matching candidates for \"{request.Title}\"");
-            return SubtitleAcquisitionResult.Empty;
+            _log?.Invoke($"[subtitlecat] No title-matching candidates for \"{query}\"");
+            return null;
         }
 
         foreach (var result in sorted.Take(_options.MaxSubtitlecatResults))
@@ -95,6 +131,11 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             {
                 _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": conflicting year or TV-episode name for \"{request.Title}\" ({request.Year}) — trying next result");
                 continue;
+            }
+
+            if (!triedDetailUrls.Add(result.Url))
+            {
+                continue; // already fetched and failed in an earlier pass
             }
 
             _log?.Invoke($"[subtitlecat] Trying: \"{result.Name}\" (source={result.SourceLang}, langs={result.LangCount})");
@@ -118,8 +159,7 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             return new SubtitleAcquisitionResult(text, SubtitleAcquisitionSource.Subtitlecat, SubtitlecatDetailUrl: result.Url);
         }
 
-        _log?.Invoke($"[subtitlecat] No subtitles found for \"{request.Title}\" in {request.PreferredLanguage}");
-        return SubtitleAcquisitionResult.Empty;
+        return null;
     }
 
     private async Task<string?> FetchFromDetailPageAsync(string detailUrl, string preferredLanguage, CancellationToken cancellationToken)
