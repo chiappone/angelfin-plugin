@@ -346,7 +346,7 @@ public sealed class AngelFinDashboardController : ControllerBase
                     .Append("<td>").Append(WebUtility.HtmlEncode(
                         binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"))).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
-                    .Append("<td>").Append(PublicationCell(publication, communityId)).Append("</td>")
+                    .Append("<td>").Append(PublicationCell(publication, communityId, job?.CommunityIngestError)).Append("</td>")
                     .Append("</tr>");
             }
 
@@ -358,11 +358,14 @@ public sealed class AngelFinDashboardController : ControllerBase
 
     /// <summary>
     /// PLG-053: the "Published" cell of the Filters table — the registry's
-    /// publication identity (revision id + status pill + ETag) when known, or
-    /// the registry chain id recorded on the generation job (legacy rows
-    /// without a publication-store record), or a muted "not published".
+    /// publication identity (revision id + ETag) with a plain "published"
+    /// pill when known, the registry chain id recorded on the generation job
+    /// (legacy rows without a publication-store record), a "publish failed"
+    /// pill when the job recorded an ingest error, or a muted "not published".
+    /// Review state (PENDING_REVIEW/APPROVED) is intentionally NOT shown —
+    /// the community site owns review status (user decision 2026-12-14).
     /// </summary>
-    private static string PublicationCell(CommunityPublication? publication, string? communityId)
+    private static string PublicationCell(CommunityPublication? publication, string? communityId, string? publishError)
     {
         if (publication is not null)
         {
@@ -370,27 +373,23 @@ public sealed class AngelFinDashboardController : ControllerBase
             var etag = string.IsNullOrEmpty(publication.ETag)
                 ? string.Empty
                 : $" <span class='muted mono'>{WebUtility.HtmlEncode(publication.ETag)}</span>";
-            return $"{revision} {PublicationStatusPill(publication.Status)}{etag}";
+            return $"{revision} <span class='status-pill ok'>published</span>{etag}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(publishError))
+        {
+            return $"<span class='status-pill err' title='{WebUtility.HtmlEncode(publishError)}'><span class='dot'></span>publish failed</span>";
         }
 
         if (!string.IsNullOrWhiteSpace(communityId))
         {
             // Registry chain id known (job record) but no store entry — still
             // disclose it rather than claiming "not published".
-            return $"<span class='mono'>{WebUtility.HtmlEncode(communityId)}</span> <span class='status-pill'>published</span>";
+            return $"<span class='mono'>{WebUtility.HtmlEncode(communityId)}</span> <span class='status-pill ok'>published</span>";
         }
 
         return "<span class='muted'>not published</span>";
     }
-
-    /// <summary>PLG-053: status pill for a publication state (ok/warn/err).</summary>
-    private static string PublicationStatusPill(string? status) => status?.Trim().ToUpperInvariant() switch
-    {
-        "APPROVED" => "<span class='status-pill ok'>APPROVED</span>",
-        "PENDING_REVIEW" => "<span class='status-pill warn'>PENDING_REVIEW</span>",
-        null or "" or "-" => "<span class='status-pill'>unknown</span>",
-        _ => $"<span class='status-pill err'>{WebUtility.HtmlEncode(status)}</span>"
-    };
 
     /// <summary>PLG-053: persisted publication identities (empty when unavailable/corrupt).</summary>
     private static List<CommunityPublication> TryGetPublications()
@@ -550,8 +549,10 @@ public sealed class AngelFinDashboardController : ControllerBase
                 _ => ("warn", job.Status.ToString())
             };
 
-            // Community auto-publish outcome recorded by the runner. Legacy
-            // jobs persisted before the flow change still carry only the old
+            // Community auto-publish outcome recorded by the runner. The pill
+            // is binary (published / publish failed) — review state lives on
+            // the community site (user decision 2026-12-14). Legacy jobs
+            // persisted before the flow change still carry only the old
             // CommunityDraftId — shown as "ingested" for those rows.
             string communityCell;
             if (job.CommunityIngestError is not null)
@@ -560,13 +561,9 @@ public sealed class AngelFinDashboardController : ControllerBase
             }
             else if (job.CommunityFilterId is not null)
             {
-                var communityPillClass = string.Equals(job.CommunityStatus, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase)
-                    ? "warn"
-                    : "ok";
-                var communityPillLabel = WebUtility.HtmlEncode(job.CommunityStatus ?? "published");
                 var communityId = job.CommunityRevisionId ?? job.CommunityFilterId;
                 var communityIdCell = communityId.Length > 14 ? communityId[..14] + "…" : communityId;
-                communityCell = $"<span class='status-pill {communityPillClass}'><span class='dot'></span>{communityPillLabel}</span> <span class='mono'>{WebUtility.HtmlEncode(communityIdCell)}</span>";
+                communityCell = $"<span class='status-pill ok'><span class='dot'></span>published</span> <span class='mono'>{WebUtility.HtmlEncode(communityIdCell)}</span>";
             }
             else if (job.CommunityDraftId is not null)
             {

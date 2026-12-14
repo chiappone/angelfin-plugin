@@ -11,9 +11,10 @@ namespace AngelFin.Plugin.Tests.Api;
 
 /// <summary>
 /// PLG-053: the dashboard Filters section surfaces the locally persisted
-/// Community publication identities — published revision id + ETag + status,
-/// including PENDING_REVIEW for machine-generated submissions, across
-/// restarts (server-rendered in the Filters card).
+/// Community publication identities — published revision id + ETag, across
+/// restarts (server-rendered in the Filters card). The pill is binary
+/// (published / publish failed); review state is NOT shown (user decision
+/// 2026-12-14).
 /// </summary>
 public sealed class AngelFinDashboardPublicationTests : IDisposable
 {
@@ -47,7 +48,7 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
         new(Path.Combine(Path.GetTempPath(), "angelfin-dashboard-pub-tests", Guid.NewGuid().ToString("N")));
 
     [Fact]
-    public void FiltersSection_ShowsPublishedRevisionEtagAndStatus()
+    public void FiltersSection_ShowsPublishedRevisionEtag_BinaryPill()
     {
         var store = NewStore();
         store.Record(new CommunityPublication(
@@ -59,7 +60,8 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
         Assert.Contains("Published", html);
         Assert.Contains("rev-7", html);
         Assert.Contains("W/&quot;r7&quot;", html);
-        Assert.Contains("PENDING_REVIEW", html);
+        Assert.Contains(">published<", html);
+        Assert.DoesNotContain("PENDING_REVIEW", html);
     }
 
     [Fact]
@@ -94,8 +96,42 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
             var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
 
             Assert.Contains("rev-9", html);
-            Assert.Contains("PENDING_REVIEW", html);
+            Assert.Contains(">published<", html);
             Assert.DoesNotContain(">not published<", html);
+        }
+        finally
+        {
+            AngelFinRuntime.GenerationDirectory = null;
+        }
+    }
+
+    [Fact]
+    public void FiltersSection_JobWithIngestError_ShowsPublishFailed()
+    {
+        var genDir = Path.Combine(_dir, "generation-failed");
+        Directory.CreateDirectory(genDir);
+        AngelFinRuntime.GenerationDirectory = genDir;
+        try
+        {
+            var draftPath = Path.Combine(_dir, "draft-failed.json");
+            File.WriteAllText(draftPath, """{"schemaVersion":1,"work":{"title":"Movie","year":2021},"entries":[]}""");
+            var store = new AngelFin.Plugin.Generation.Config.GenerationConfigStore(genDir);
+            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+            var queue = new AngelFin.Plugin.Generation.Runner.GenerationJobQueue(genDir, store, new Generation.Runner.FakeTimeProvider(), _ => { });
+            var enqueued = queue.Enqueue(new AngelFin.Plugin.Generation.Runner.GenerationJobRequest("item1", null, ["language"]), "fp");
+            var job = enqueued.Job;
+            queue.Update(job! with
+            {
+                Status = AngelFin.Plugin.Generation.Runner.GenerationJobStatus.Completed,
+                DraftPath = draftPath,
+                CommunityIngestError = "registry returned 400"
+            });
+            AngelFinRuntime.CommunityPublicationStore = NewStore(); // empty
+
+            var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
+
+            Assert.Contains(">publish failed<", html);
+            Assert.Contains("registry returned 400", html);
         }
         finally
         {
