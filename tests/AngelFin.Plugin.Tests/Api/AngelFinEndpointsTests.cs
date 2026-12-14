@@ -366,8 +366,8 @@ public class AngelFinEndpointsTests : IDisposable
 
         // Merged Dashboard + Generate sections: the former standalone menu items
         // are now nav sections of the settings page. The Dashboard section is
-        // split into INNER TABS (overview / filters / bindings / community /
-        // activity) whose containers are filled by the JS module at runtime,
+        // split into INNER TABS (overview / filters / bindings / activity /
+        // generation) whose containers are filled by the JS module at runtime,
         // so the fragment carries the tab bar and the loading shells, not the
         // cards.
         Assert.Contains("data-section=\"dashboard\"", settings);
@@ -386,7 +386,7 @@ public class AngelFinEndpointsTests : IDisposable
         // Dashboard inner tab bar: same nav-button idiom (inline SVG icons, no
         // icon-font ligatures), one tab per sub-page.
         Assert.Contains("id=\"afDashTabs\"", settings);
-        foreach (var tab in new[] { "overview", "filters", "bindings", "community", "activity", "generation" })
+        foreach (var tab in new[] { "overview", "filters", "bindings", "activity", "generation" })
         {
             Assert.Contains($"data-tab=\"{tab}\"", settings);
             Assert.Contains($"id=\"afTab-{tab}\"", settings);

@@ -11,7 +11,7 @@
     <nav id="afNav">
       <button type="button" data-section="dashboard" class="active">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
-        <span><span class="nav-label">Dashboard</span><span class="nav-sub">Status, filters, bindings, community</span></span>
+        <span><span class="nav-label">Dashboard</span><span class="nav-sub">Status, filters, bindings, activity</span></span>
       </button>
       <button type="button" data-section="connection">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10"/><path d="M22 12 18 8l-4 4 4 4z" fill="currentColor" stroke="none"/><path d="M12 12 2 22"/><path d="M15 9l3 3"/></svg></span>
@@ -52,7 +52,7 @@
       <div id="afSections">
         <section id="afSec-dashboard" data-section="dashboard" class="active">
           <h3>Dashboard</h3>
-          <p class="section-desc">Status, filters, bindings, community and activity — live from the plugin, split across inner tabs</p>
+          <p class="section-desc">Status, filters, bindings and activity — live from the plugin, split across inner tabs</p>
           <div id="afDashTabs" class="af-dash-tabs" role="tablist">
             <button type="button" data-tab="overview" class="active" role="tab" aria-selected="true">
               <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
@@ -70,10 +70,6 @@
               <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M2 8h20"/><path d="M7 4v4"/><path d="M12 4v4"/><path d="M17 4v4"/><path d="M10 12l5 3-5 3z" fill="currentColor" stroke="none"/></svg></span>
               <span class="tab-label">Generation</span>
             </button>
-            <button type="button" data-tab="community" role="tab" aria-selected="false">
-              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
-              <span class="tab-label">Community</span>
-            </button>
             <button type="button" data-tab="activity" role="tab" aria-selected="false">
               <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
               <span class="tab-label">Activity</span>
@@ -88,9 +84,6 @@
           </div>
           <div id="afTab-bindings" data-tab-panel="bindings" class="af-dash-tab">
             <div id="afDashBindings" class="af-embed"><span class="af-dash-loading">Loading bindings and preferences…</span></div>
-          </div>
-          <div id="afTab-community" data-tab-panel="community" class="af-dash-tab">
-            <div id="afDashCommunity" class="af-embed"><span class="af-dash-loading">Loading community…</span></div>
           </div>
           <div id="afTab-activity" data-tab-panel="activity" class="af-dash-tab">
             <div id="afDashActivity" class="af-embed"><span class="af-dash-loading">Loading activity…</span></div>

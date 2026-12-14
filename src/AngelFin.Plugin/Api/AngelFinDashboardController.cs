@@ -299,7 +299,6 @@ public sealed class AngelFinDashboardController : ControllerBase
         AppendBindingsSection(html);
         AppendPreferencesSection(html, serverUserIds);
         AppendGenerationSection(html);
-        AppendCommunitySection(html);
         AppendActivitySection(html);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
@@ -360,6 +359,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         }
 
         AppendUnloadedPublications(html, documents, publications);
+        AppendPublishDrafts(html);
         html.Append("</div></div>");
     }
 
@@ -775,36 +775,22 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// PLG-105: Community registry card — deploy approved Community revisions
-    /// into the local filter path and publish local drafts back to Community
-    /// (explicit approval step; machine-generated submissions land
-    /// PENDING_REVIEW server-side). Local-only mode (no registry URL/token)
-    /// shows the disclosed default and no outbound action is possible.
+    /// PLG-105 disclosure notes folded into the Filters section (PLG-053):
+    /// publishing a completed local generation draft to Community, rendered
+    /// inside the Filters section (the Community tab was removed; publish is
+    /// now a Filters-tab action). Explicit approval step, publish-scoped
+    /// token, machine-generated submissions land PENDING_REVIEW server-side.
     /// </summary>
-    private void AppendCommunitySection(StringBuilder html)
+    private void AppendPublishDrafts(StringBuilder html)
     {
-        html.Append("<div class='card'><div class='card-hd'>")
-            .Append(LinkIconSvg())
-            .Append("<h2>Community</h2></div><div class='card-bd'>");
-
         var clientFactory = AngelFinRuntime.CommunityDraftClientFactory;
-        var configured = clientFactory?.Invoke() is not null;
-        if (!configured)
+        if (clientFactory?.Invoke() is null)
         {
-            html.Append("<p class='muted'>Community registry not configured — local-only mode. The plugin makes no Community requests.</p>");
-            AppendCommunityNotes(html);
-            html.Append("</div></div>");
+            html.Append("<h3 style='margin-top:14px'>Publish a local draft</h3>")
+                .Append("<p class='muted'>Community registry not configured — local-only mode. Set the Community URL and credentials in Settings → Connection to publish drafts.</p>");
             return;
         }
 
-        // Deploy: fetch the approved latest revision of a Community filter and
-        // feed it into the same filter-load path as any delivered document.
-        html.Append("<h3>Deploy an approved Community filter</h3>")
-            .Append("<form class='inline' method='post' action='/AngelFin/community/fetch'>")
-            .Append("<span class='flabel'>filter id:</span><input type='text' name='filterId' placeholder='flt_…' required/> ")
-            .Append("<button class='btn btn-p' type='submit'>Fetch &amp; deploy</button></form>");
-
-        // Publish: completed local drafts with an explicit approval step.
         var publishable = ListPublishableDrafts();
         html.Append("<h3 style='margin-top:14px'>Publish a local draft</h3>");
         if (publishable.Count == 0)
@@ -829,9 +815,6 @@ public sealed class AngelFinDashboardController : ControllerBase
             html.Append("</table>")
                 .Append("<p class='muted'>Publishing asks for explicit approval before anything is sent. Machine-generated submissions land PENDING_REVIEW on the Community registry.</p>");
         }
-
-        AppendCommunityNotes(html);
-        html.Append("</div></div>");
     }
 
     /// <summary>PLG-105 disclosure notes (local-only default, consent-gated ingest).</summary>

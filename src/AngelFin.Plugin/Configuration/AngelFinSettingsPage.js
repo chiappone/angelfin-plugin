@@ -28,7 +28,7 @@ const AF_GEN_URL = '/AngelFin/generate';
 // Dashboard inner tabs: each /AngelFin card lands in its tab's container,
 // lazy-loaded on first activation from ONE cached stripped document.
 const AF_DASH_URL = '/AngelFin';
-const AF_DASH_TABS = ['overview', 'filters', 'bindings', 'community', 'activity', 'generation'];
+const AF_DASH_TABS = ['overview', 'filters', 'bindings', 'activity', 'generation'];
 
 function dashTabOfCard(card) {
     const h2 = card.querySelector('.card-hd h2');
@@ -37,7 +37,6 @@ function dashTabOfCard(card) {
     if (title.indexOf('Filters') === 0) return 'filters';
     // Preferences ride with Bindings: both are per-user matching decisions.
     if (title.indexOf('Bindings') === 0 || title.indexOf('Preferences') === 0) return 'bindings';
-    if (title.indexOf('Community') === 0) return 'community';
     if (title.indexOf('Activity') === 0) return 'activity';
     // The Generation card (movie picker + job queue) is its own tab.
     if (title.indexOf('Generation') === 0) return 'generation';
