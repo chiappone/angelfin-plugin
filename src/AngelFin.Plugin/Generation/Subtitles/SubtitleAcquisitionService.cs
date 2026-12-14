@@ -73,10 +73,17 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             // downloading — subtitlecat's search is fuzzy and a wrong-title
             // match is an English file that passes the language gate while
             // the classifiers silently work on another movie's dialogue
-            // (live finding 2026-12-14: "Fight Club" got Fantasy Island).
+            // (live finding 2026-12-14: "Fight Club" got Fantasy Island, then
+            // "Female Fight Club 2016" on the retry).
             if (!TitleMatchGate.Matches(request.Title, result.Name))
             {
                 _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": title does not match \"{request.Title}\" — trying next result");
+                continue;
+            }
+
+            if (!TitleMatchGate.MatchesYear(result.Name, request.Year))
+            {
+                _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": conflicting year or TV-episode name for \"{request.Title}\" ({request.Year}) — trying next result");
                 continue;
             }
 

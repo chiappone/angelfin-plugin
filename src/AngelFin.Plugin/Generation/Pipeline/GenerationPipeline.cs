@@ -144,7 +144,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
     {
         var item = RequireItem(context);
         var result = await _subtitles.AcquireAsync(
-            new SubtitleAcquisitionRequest(item.Title), ct).ConfigureAwait(false);
+            new SubtitleAcquisitionRequest(item.Title, Year: item.Year), ct).ConfigureAwait(false);
 
         if (!result.HasText)
         {

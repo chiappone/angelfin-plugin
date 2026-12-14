@@ -20,7 +20,10 @@ public enum SubtitleAcquisitionSource
 public sealed record EmbeddedSubtitleExtraction(string Text, int? TrackIndex);
 
 /// <summary>Input for <see cref="ISubtitleAcquisitionService"/>.</summary>
-public sealed record SubtitleAcquisitionRequest(string Title, string PreferredLanguage = "english");
+public sealed record SubtitleAcquisitionRequest(
+    string Title,
+    string PreferredLanguage = "english",
+    int? Year = null);
 
 /// <summary>Outcome of subtitle acquisition: text plus provenance, or <see cref="SubtitleAcquisitionSource.None"/>.</summary>
 public sealed record SubtitleAcquisitionResult(

@@ -41,6 +41,45 @@ public static class TitleMatchGate
         return requestTokens.All(nameTokens.Contains);
     }
 
+    /// <summary>
+    /// Second-stage check on the candidate name once the item's year is
+    /// known: a conflicting release year in the name ("Female Fight Club
+    /// 2016" vs Fight Club 1999 — live finding) or a TV-episode marker
+    /// (S01E10) disqualifies the candidate. Names without a year or episode
+    /// marker pass this check (the token gate still applies).
+    /// </summary>
+    public static bool MatchesYear(string? candidateName, int? itemYear)
+    {
+        if (string.IsNullOrWhiteSpace(candidateName))
+        {
+            return false;
+        }
+
+        // TV-episode release names (S01E10, 1x02, "Season 1 Episode 10")
+        // are never movie subtitles; generation only targets movies.
+        if (EpisodeMarker().IsMatch(candidateName))
+        {
+            return false;
+        }
+
+        if (itemYear is null)
+        {
+            return true; // nothing to conflict with
+        }
+
+        var nameYear = YearMarker().Match(candidateName);
+        return !nameYear.Success
+            || nameYear.Groups[1].Value.Equals(itemYear.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    /// <summary>First 4-digit year 1900–2099 in the name.</summary>
+    private static System.Text.RegularExpressions.Regex YearMarker() =>
+        new(@"(?:^|\D)(19\d{2}|20\d{2})(?:\D|$)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>TV episode markers: S01E10, 1x02 (word-bounded), "Season 1".</summary>
+    private static System.Text.RegularExpressions.Regex EpisodeMarker() =>
+        new(@"\b[sS]\d{1,2}[\s.\-_]?[eE]\d{1,3}\b|\b\d{1,2}[xX]\d{1,3}\b|\b[sS]eason\s+\d{1,2}\b", System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private static IEnumerable<string> Tokens(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))

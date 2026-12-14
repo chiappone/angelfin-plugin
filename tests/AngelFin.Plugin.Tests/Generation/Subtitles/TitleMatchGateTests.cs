@@ -43,4 +43,28 @@ public sealed class TitleMatchGateTests
         // "It" — no token ≥ 3 chars; a gate would reject everything.
         Assert.True(TitleMatchGate.Matches("It", "some other movie"));
     }
+
+    [Theory]
+    [InlineData("Female.Fight.Squad.A.K.A.Female.Fight.Club.2016.720p", 1999)] // conflicting year (live finding)
+    [InlineData("Schooled S01E10 Theres No Fighting in Fight Club 1080p", 1999)] // TV episode
+    [InlineData("Fight Club S02E05", 1999)]
+    public void YearOrEpisodeConflicts_Fail(string name, int year)
+    {
+        Assert.False(TitleMatchGate.MatchesYear(name, year));
+    }
+
+    [Theory]
+    [InlineData("Fight Club 1999 720p bluray", 1999)]
+    [InlineData("Fight Club 720p bluray", 1999)] // no year in name — no conflict
+    public void MatchingYearOrNoYear_Passes(string name, int year)
+    {
+        Assert.True(TitleMatchGate.MatchesYear(name, year));
+    }
+
+    [Fact]
+    public void UnknownItemYear_NonEpisodeNames_Pass()
+    {
+        Assert.True(TitleMatchGate.MatchesYear("Fight Club 1999", null));
+        Assert.False(TitleMatchGate.MatchesYear("Show S01E01", null)); // episode marker still fails
+    }
 }
