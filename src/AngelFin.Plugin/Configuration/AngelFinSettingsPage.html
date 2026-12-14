@@ -15,7 +15,7 @@
       </button>
       <button type="button" data-section="connection">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10"/><path d="M22 12 18 8l-4 4 4 4z" fill="currentColor" stroke="none"/><path d="M12 12 2 22"/><path d="M15 9l3 3"/></svg></span>
-        <span><span class="nav-label">Connection</span><span class="nav-sub">Studio &amp; registry endpoints</span></span>
+        <span><span class="nav-label">Connection</span><span class="nav-sub">Registry &amp; token endpoints</span></span>
       </button>
       <button type="button" data-section="enforcement">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
@@ -101,13 +101,7 @@
         </section>
         <section id="afSec-connection" data-section="connection">
           <h3>Connection</h3>
-          <p class="section-desc">Where the plugin finds the Community registry and local authoring</p>
-          <div class="field-row">
-            <label for="StudioBaseUrl">AngelFin Studio base URL</label>
-            <input type="text" id="StudioBaseUrl" placeholder="https://studio.example.com">
-            <div class="field-hint">Authoring instance that publishes filter documents.</div>
-            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="studio" data-test-input="StudioBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-studio"></span></div>
-          </div>
+          <p class="section-desc">Where the plugin finds the Community registry</p>
           <div class="field-row">
             <label for="RegistryBaseUrl">Community registry base URL</label>
             <input type="text" id="RegistryBaseUrl" placeholder="https://registry.example.com">

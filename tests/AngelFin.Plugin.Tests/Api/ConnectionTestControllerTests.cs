@@ -24,19 +24,6 @@ public sealed class ConnectionProbeTests
     private static HttpConnectionProbe ProbeWith(FakeProbeHandler handler) => new(new HttpClient(handler));
 
     [Fact]
-    public async Task Studio_ProbesRoot_ReportsOk()
-    {
-        var handler = new FakeProbeHandler();
-        var probe = ProbeWith(handler);
-
-        var result = await probe.ProbeAsync(ConnectionTarget.Studio, "https://studio.example.com/", "");
-
-        Assert.True(result.Ok);
-        Assert.Equal(200, result.StatusCode);
-        Assert.Equal("https://studio.example.com/", handler.LastRequest!.RequestUri!.ToString());
-    }
-
-    [Fact]
     public async Task Registry_SendsBearerToken_WhenCredentialPresent()
     {
         var handler = new FakeProbeHandler();
@@ -115,7 +102,7 @@ public sealed class ConnectionProbeTests
         };
         var probe = new HttpConnectionProbe(new HttpClient(handler));
 
-        var result = await probe.ProbeAsync(ConnectionTarget.Studio, baseUrl, "");
+        var result = await probe.ProbeAsync(ConnectionTarget.Registry, baseUrl, "");
 
         Assert.False(result.Ok);
         Assert.Null(result.StatusCode);
@@ -131,7 +118,7 @@ public sealed class ConnectionProbeTests
         };
         var probe = ProbeWith(handler);
 
-        var result = await probe.ProbeAsync(ConnectionTarget.Studio, "http://127.0.0.1:1", "");
+        var result = await probe.ProbeAsync(ConnectionTarget.Registry, "http://127.0.0.1:1", "");
 
         Assert.False(result.Ok);
         Assert.Contains("Connection failed", result.Detail);
@@ -160,7 +147,7 @@ public sealed class ConnectionTestControllerTests
         public ConnectionTarget? SeenTarget;
         public string? SeenBaseUrl;
         public string? SeenCredential;
-        public ConnectionTestResult Result { get; set; } = new() { Target = "Studio", Ok = true, StatusCode = 200, Detail = "HTTP 200 OK." };
+        public ConnectionTestResult Result { get; set; } = new() { Target = "Registry", Ok = true, StatusCode = 200, Detail = "HTTP 200 OK." };
 
         public Task<ConnectionTestResult> ProbeAsync(ConnectionTarget target, string baseUrl, string credential, CancellationToken ct = default)
         {
@@ -186,10 +173,9 @@ public sealed class ConnectionTestControllerTests
     }
 
     [Theory]
-    [InlineData("studio")]
     [InlineData("registry")]
     [InlineData("jellyfinApi")]
-    public async Task TestCore_AcceptsAllThreeTargets(string target)
+    public async Task TestCore_AcceptsAllTargets(string target)
     {
         var probe = new StubProbe();
         var controller = new AngelFinConnectionTestController();
@@ -216,7 +202,7 @@ public sealed class ConnectionTestControllerTests
         var probe = new StubProbe();
         var controller = new AngelFinConnectionTestController();
 
-        var result = await controller.TestCore(new ConnectionTestRequest { Target = "studio", BaseUrl = "" }, probe);
+        var result = await controller.TestCore(new ConnectionTestRequest { Target = "registry", BaseUrl = "" }, probe);
 
         Assert.False(result.Ok);
         Assert.Null(probe.SeenTarget);

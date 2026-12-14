@@ -73,8 +73,7 @@ public class AngelFinPlugin :
         Api.AngelFinRuntime.PublishTokenResolver = ResolvePublishToken;
 
         logger.LogInformation(
-            "AngelFin plugin initialized. studioBaseUrl={StudioBaseUrl} registryBaseUrl={RegistryBaseUrl} deviceToken={HasToken}",
-            Configuration.StudioBaseUrl,
+            "AngelFin plugin initialized. registryBaseUrl={RegistryBaseUrl} deviceToken={HasToken}",
             Configuration.RegistryBaseUrl,
             !string.IsNullOrWhiteSpace(Configuration.DeviceToken));
 
@@ -346,10 +345,7 @@ public class AngelFinPlugin :
 /// </summary>
 public class PluginConfiguration : BasePluginConfiguration
 {
-    /// <summary>Base URL of the local AngelFin Studio instance (authoring).</summary>
-    public string StudioBaseUrl { get; set; } = string.Empty;
-
-    /// <summary>Base URL of the AngelFin Community registry (placeholder in v1 skeleton).</summary>
+    /// <summary>Base URL of the AngelFin Community registry.</summary>
     public string RegistryBaseUrl { get; set; } = string.Empty;
 
     /// <summary>Scoped device token for registry authentication (PLG-051).</summary>

@@ -8,14 +8,11 @@ namespace AngelFin.Plugin.Api;
 /// <summary>Remote endpoints the settings page can test.</summary>
 public enum ConnectionTarget
 {
-    /// <summary>AngelFin Studio base URL (authoring instance).</summary>
-    Studio = 0,
-
     /// <summary>AngelFin Community registry base URL + optional device token.</summary>
-    Registry = 1,
+    Registry = 0,
 
     /// <summary>Jellyfin API base URL + API key (query-param seek transport).</summary>
-    JellyfinApi = 2
+    JellyfinApi = 1
 }
 
 public sealed class ConnectionTestRequest
@@ -70,7 +67,7 @@ public sealed class HttpConnectionProbe : IConnectionProbe
         {
             ConnectionTarget.Registry => "api/registry/v1/filters",
             ConnectionTarget.JellyfinApi => "System/Info",
-            _ => string.Empty // Studio: probe the root document
+            _ => "System/Info" // unreachable for defined values; keeps the switch exhaustive
         };
 
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
@@ -84,7 +81,7 @@ public sealed class HttpConnectionProbe : IConnectionProbe
             };
         }
 
-        var full = string.IsNullOrEmpty(path) ? uri : new Uri(uri, path);
+        var full = new Uri(uri, path);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(DefaultTimeout);
         try
@@ -184,7 +181,7 @@ public sealed class AngelFinConnectionTestController : ControllerBase
             {
                 Target = request?.Target ?? string.Empty,
                 Ok = false,
-                Detail = "Unknown target — expected \"studio\", \"registry\" or \"jellyfinApi\"."
+                Detail = "Unknown target — expected \"registry\" or \"jellyfinApi\"."
             });
         }
 
@@ -204,7 +201,6 @@ public sealed class AngelFinConnectionTestController : ControllerBase
 
     private static ConnectionTarget? ParseTarget(string? value) => value?.Trim().ToLowerInvariant() switch
     {
-        "studio" => ConnectionTarget.Studio,
         "registry" => ConnectionTarget.Registry,
         "jellyfinapi" or "jellyfin" => ConnectionTarget.JellyfinApi,
         _ => null

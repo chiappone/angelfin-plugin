@@ -309,7 +309,7 @@ public class AngelFinEndpointsTests : IDisposable
         // Every PluginConfiguration property is represented on the settings page.
         foreach (var field in new[]
                  {
-                     "StudioBaseUrl", "RegistryBaseUrl", "DeviceToken", "EnablePlaybackEnforcement",
+                     "RegistryBaseUrl", "DeviceToken", "EnablePlaybackEnforcement",
                      "EnforcementMode", "ClaimSessions", "MuteLeadMs", "MuteTailMs", "SkipLeadMs",
                      "SkipLandingMs", "ClusterSkipGapMs", "UserSeekGraceMs", "SeekStrategy",
                      "SeekHttpBaseUrl", "JellyfinApiKey", "EnableLanguage", "EnableSexNudity",
