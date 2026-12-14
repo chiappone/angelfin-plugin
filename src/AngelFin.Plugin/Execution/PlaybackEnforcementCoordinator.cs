@@ -556,6 +556,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         }
 
         var lowConfidenceLogged = false;
+        var rejected = new List<(FilterDocument Document, string Reason)>();
         FilterMatch? best = null;
         foreach (var document in documents)
         {
@@ -581,6 +582,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
             if (decision.Outcome == MatchOutcome.Incompatible)
             {
+                rejected.Add((document, decision.Reason));
                 continue;
             }
 
@@ -596,6 +598,28 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 "AngelFin match {Status} for session {SessionId}: filter {FilterId} — {Reason}",
                 best.Decision.EnforceAllowed ? "confirmed" : "UNCONFIRMED",
                 snapshot.SessionId, best.Document.FilterId, best.Decision.Reason);
+        }
+        else if (rejected.Count > 0)
+        {
+            // A rejected candidate must never be silent: the #1 live failure
+            // mode is a filter document missing work.tmdbId, which is
+            // incompatible against EVERY session with no other symptom.
+            foreach (var (document, _) in rejected)
+            {
+                if (document.Work.TmdbId is null)
+                {
+                    _logger.LogWarning(
+                        "AngelFin filter {FilterId} can NEVER match: the document has no work.tmdbId " +
+                        "(edition matching requires it on both sides) — redeploy the filter or stamp work.tmdbId in its JSON",
+                        document.FilterId);
+                }
+            }
+
+            _logger.LogInformation(
+                "AngelFin no enforceable filter for session {SessionId}: {Count} candidate document(s) rejected — {Reasons}",
+                snapshot.SessionId,
+                rejected.Count,
+                string.Join("; ", rejected.Select(r => $"{r.Document.FilterId} ({r.Reason})")));
         }
         else
         {

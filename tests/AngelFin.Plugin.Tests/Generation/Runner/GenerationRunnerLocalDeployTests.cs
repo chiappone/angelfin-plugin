@@ -4,8 +4,10 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Scheduling;
+using AngelFin.Plugin.Tests.Generation.GateMatrix;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -61,7 +63,8 @@ public sealed class GenerationRunnerLocalDeployTests : IDisposable
         GenerationJobQueue queue,
         IGenerationPipeline pipeline,
         string? filterDataDirectory,
-        GenerationConfigStore? store = null) =>
+        GenerationConfigStore? store = null,
+        IGenerationItemProvisioner? items = null) =>
         new(
             queue,
             pipeline,
@@ -70,7 +73,20 @@ public sealed class GenerationRunnerLocalDeployTests : IDisposable
             _registry,
             _dir,
             NullLogger<GenerationRunnerTask>.Instance,
+            itemProvisioner: items ?? new FakeItemProvisioner(FightClubItem()),
             filterDataDirectory: filterDataDirectory);
+
+    /// <summary>Item facts for the test item ("item1") — TMDB 550, like the real movie.</summary>
+    private static GenerationItemInfo FightClubItem(long? tmdb = 550) =>
+        new(
+            "item1",
+            "Fight Club",
+            1999,
+            "Video",
+            7_200_000,
+            tmdb is long t
+                ? new Dictionary<string, string> { ["Tmdb"] = t.ToString(System.Globalization.CultureInfo.InvariantCulture), ["Imdb"] = "tt0137523" }
+                : new Dictionary<string, string>());
 
     private static FakePipeline DraftPipeline(string draftPath) =>
         new("assemble")
@@ -176,5 +192,27 @@ public sealed class GenerationRunnerLocalDeployTests : IDisposable
         var persisted = reloaded.Jobs.Single(j => j.JobId == job.JobId);
         Assert.Equal("flt_fight_club_1999", persisted.LocalFilterId);
         Assert.Null(persisted.LocalDeployError);
+    }
+
+    [Fact]
+    public async Task ItemWithoutTmdb_LocalDeployFailsClosed_RecordsError_JobStillCompletes()
+    {
+        var draftPath = Path.Combine(_dir, "job-1", "draft.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(draftPath)!);
+        File.WriteAllText(draftPath, DraftJson);
+
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+
+        await NewRunner(queue, DraftPipeline(draftPath), _filterDir,
+                items: new FakeItemProvisioner(FightClubItem(tmdb: null)))
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.Null(finished.LocalFilterId);
+        Assert.NotNull(finished.LocalDeployError);
+        Assert.Contains("TMDB", finished.LocalDeployError);
+        Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
     }
 }

@@ -326,7 +326,13 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             return;
         }
 
-        var outcome = _deployer.Deploy(draftPath, _filterDataDirectory);
+        // Resolve the job's item so the deployer can stamp provider ids
+        // (edition matching requires work.tmdbId; a draft deployed without
+        // one can silently never match — found live 2026-12-14 with Fight
+        // Club). The deployer fails closed with a clear error when the item
+        // has no TMDB id; the failure is recorded on the job record.
+        var item = _itemProvisioner?.Resolve(job.ItemId);
+        var outcome = _deployer.Deploy(draftPath, _filterDataDirectory, item);
         if (outcome.Ok && outcome.FilterId is not null)
         {
             _queue.Update(job with

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Pipeline;
 using Microsoft.Extensions.Logging;
 
 namespace AngelFin.Plugin.Generation.Runner;
@@ -52,11 +53,16 @@ public sealed class GenerationDraftDeployer
     /// Deploys <paramref name="draftPath"/> into <paramref name="targetDirectory"/>
     /// as <c>{title-slug}.json</c> (e.g. <c>fight-club.json</c>), with the
     /// document's <c>filterId</c> set to <c>flt_{slug}_{year}</c> (reusing the
-    /// draft's own filterId when it already carries one). An existing target
-    /// file is overwritten — with its <c>revision</c> bumped — only when the
-    /// content differs; identical content is left untouched.
+    /// draft's own filterId when it already carries one). Provider ids are
+    /// stamped from <paramref name="item"/> facts when the draft lacks them:
+    /// edition matching requires <c>work.tmdbId</c> on BOTH sides, so a
+    /// document without one can never match (found live 2026-12-14: a draft
+    /// deployed without ids silently never enforced) — deployment therefore
+    /// FAILS CLOSED when no TMDB id is available. An existing target file is
+    /// overwritten — with its <c>revision</c> bumped — only when the content
+    /// differs; identical content is left untouched.
     /// </summary>
-    public GenerationDraftDeployOutcome Deploy(string draftPath, string? targetDirectory)
+    public GenerationDraftDeployOutcome Deploy(string draftPath, string? targetDirectory, GenerationItemInfo? item = null)
     {
         if (string.IsNullOrWhiteSpace(targetDirectory))
         {
@@ -89,6 +95,17 @@ public sealed class GenerationDraftDeployer
             {
                 return new GenerationDraftDeployOutcome(false,
                     Error: "draft has neither a filterId nor a work.title to derive one from — not deployed");
+            }
+
+            // Edition matching requires work.tmdbId on BOTH sides (PLG-021
+            // predicate): stamp provider ids from the resolved item when the
+            // draft lacks them, and fail closed when none is available — a
+            // deployed filter without a TMDB id would silently never match.
+            var stamped = StampProviderIds(doc, item);
+            if (!stamped)
+            {
+                return new GenerationDraftDeployOutcome(false,
+                    Error: "local deploy requires the item's TMDB provider id (edition matching cannot match a filter without work.tmdbId); item has none — not deployed");
             }
 
             doc.FilterId = filterId;
@@ -162,6 +179,62 @@ public sealed class GenerationDraftDeployer
             : doc.Work?.Year is int year
                 ? $"flt_{slug}_{year}"
                 : $"flt_{slug}";
+    }
+
+    /// <summary>
+    /// Stamps <c>work.tmdbId</c>/<c>work.imdbId</c> from the resolved item's
+    /// provider ids when the document lacks them (drafts speak Jellyfin shapes
+    /// — no tmdb — while edition matching requires them). Returns false when
+    /// the document still has no TMDB id afterwards. Ids already present on
+    /// the draft are never overwritten.
+    /// </summary>
+    private bool StampProviderIds(FilterDocument doc, GenerationItemInfo? item)
+    {
+        if (doc.Work.TmdbId is null)
+        {
+            var tmdb = LookupProviderValue(item, "tmdb");
+            if (tmdb is not null &&
+                long.TryParse(tmdb, System.Globalization.CultureInfo.InvariantCulture, out var tmdbId))
+            {
+                doc.Work.TmdbId = tmdbId;
+            }
+        }
+
+        doc.Work.ImdbId ??= LookupProviderValue(item, "imdb");
+
+        if (doc.Work.TmdbId is null)
+        {
+            return false;
+        }
+
+        if (item is not null)
+        {
+            _logger.LogDebug(
+                "AngelFin local filter deploy: provider ids for {FilterId} (tmdbId={TmdbId}, imdbId={ImdbId}) resolved from item {ItemId}.",
+                doc.FilterId, doc.Work.TmdbId, doc.Work.ImdbId ?? "(none)", item.ItemId);
+        }
+
+        return true;
+    }
+
+    private static string? LookupProviderValue(GenerationItemInfo? item, string key)
+    {
+        if (item?.ProviderIds is null)
+        {
+            return null;
+        }
+
+        foreach (var kvp in item.ProviderIds)
+        {
+            var isMatch = string.Equals(kvp.Key, key, StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(kvp.Key, key + "Id", StringComparison.OrdinalIgnoreCase);
+            if (isMatch && !string.IsNullOrWhiteSpace(kvp.Value))
+            {
+                return kvp.Value.Trim();
+            }
+        }
+
+        return null;
     }
 
     /// <summary>File-name slug: lowercase, non-alphanumerics collapsed to single hyphens, trimmed.</summary>

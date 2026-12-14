@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -46,10 +47,27 @@ public sealed class GenerationDraftDeployerTests : IDisposable
         return path;
     }
 
+    /// <summary>Item facts carrying provider ids; Fight Club is TMDB 550.</summary>
+    private static GenerationItemInfo Item(long? tmdb = 550, string? imdb = "tt0137523")
+    {
+        var ids = new Dictionary<string, string>();
+        if (tmdb is long t)
+        {
+            ids["Tmdb"] = t.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (imdb is not null)
+        {
+            ids["Imdb"] = imdb;
+        }
+
+        return new GenerationItemInfo("item-1", "Fight Club", 1999, "Video", 7_200_000, ids);
+    }
+
     [Fact]
     public void DerivesSlugFilterIdAndFileName_FromWorkTitleAndYear()
     {
-        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir);
+        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir, Item());
 
         Assert.True(outcome.Ok);
         Assert.Null(outcome.Error);
@@ -75,7 +93,8 @@ public sealed class GenerationDraftDeployerTests : IDisposable
     {
         var outcome = _deployer.Deploy(
             WriteDraft("""{"schemaVersion":1,"work":{"title":"Wuthering Heights"},"edition":{"runtimeMs":7200000},"entries":[]}"""),
-            _filterDir);
+            _filterDir,
+            Item(tmdb: 1316092, imdb: null));
 
         Assert.True(outcome.Ok);
         Assert.Equal("flt_wuthering_heights", outcome.FilterId);
@@ -87,7 +106,8 @@ public sealed class GenerationDraftDeployerTests : IDisposable
     {
         var outcome = _deployer.Deploy(
             WriteDraft("""{"schemaVersion":1,"filterId":"flt_custom","work":{"title":"Fight Club","year":1999},"edition":{"runtimeMs":7200000},"entries":[]}"""),
-            _filterDir);
+            _filterDir,
+            Item());
 
         Assert.True(outcome.Ok);
         Assert.Equal("flt_custom", outcome.FilterId);
@@ -100,7 +120,7 @@ public sealed class GenerationDraftDeployerTests : IDisposable
     [Fact]
     public void NewDocument_WritesRevisionOne()
     {
-        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir);
+        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir, Item());
 
         Assert.True(outcome.Ok);
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(_filterDir, "fight-club.json")));
@@ -111,13 +131,13 @@ public sealed class GenerationDraftDeployerTests : IDisposable
     public void ChangedContent_OverwritesWithRevisionBump()
     {
         var draftPath = WriteDraft(FightClubDraftJson);
-        Assert.True(_deployer.Deploy(draftPath, _filterDir).Ok);
+        Assert.True(_deployer.Deploy(draftPath, _filterDir, Item()).Ok);
 
         var changed = FightClubDraftJson.Replace(
             "\"endMs\":2000", "\"endMs\":3000");
         File.WriteAllText(draftPath, changed);
 
-        var outcome = _deployer.Deploy(draftPath, _filterDir);
+        var outcome = _deployer.Deploy(draftPath, _filterDir, Item());
 
         Assert.True(outcome.Ok);
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(_filterDir, "fight-club.json")));
@@ -129,14 +149,14 @@ public sealed class GenerationDraftDeployerTests : IDisposable
     public void IdenticalContent_SkipsWrite()
     {
         var draftPath = WriteDraft(FightClubDraftJson);
-        Assert.True(_deployer.Deploy(draftPath, _filterDir).Ok);
+        Assert.True(_deployer.Deploy(draftPath, _filterDir, Item()).Ok);
 
         var path = Path.Combine(_filterDir, "fight-club.json");
         var beforeWriteUtc = DateTime.UtcNow.AddDays(-2);
         File.SetLastWriteTimeUtc(path, beforeWriteUtc);
         var contentBefore = File.ReadAllText(path);
 
-        var outcome = _deployer.Deploy(draftPath, _filterDir);
+        var outcome = _deployer.Deploy(draftPath, _filterDir, Item());
 
         Assert.True(outcome.Ok);
         Assert.Equal("flt_fight_club_1999", outcome.FilterId);
@@ -161,7 +181,8 @@ public sealed class GenerationDraftDeployerTests : IDisposable
     {
         var outcome = _deployer.Deploy(
             WriteDraft("""{"schemaVersion":1,"work":{"year":1999},"edition":{"runtimeMs":7200000},"entries":[]}"""),
-            _filterDir);
+            _filterDir,
+            Item());
 
         Assert.False(outcome.Ok);
         Assert.Contains("work.title", outcome.Error);
@@ -205,10 +226,60 @@ public sealed class GenerationDraftDeployerTests : IDisposable
     {
         var outcome = _deployer.Deploy(
             WriteDraft("""{"schemaVersion":1,"work":{"title":"The  Good,  the Bad & the Ugly!","year":1966},"edition":{"runtimeMs":7200000},"entries":[]}"""),
-            _filterDir);
+            _filterDir,
+            Item(tmdb: 429, imdb: "tt0060196"));
 
         Assert.True(outcome.Ok);
         Assert.Equal("flt_the_good_the_bad_the_ugly_1966", outcome.FilterId);
         Assert.Equal("the-good-the-bad-the-ugly.json", outcome.FileName);
+    }
+
+    [Fact]
+    public void StampsProviderIds_FromItemFacts_WhenDraftLacksThem()
+    {
+        // Drafts speak Jellyfin shapes (no tmdb) — the deployer stamps ids
+        // from the resolved item so edition matching can confirm the match.
+        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir, Item());
+
+        Assert.True(outcome.Ok);
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(_filterDir, "fight-club.json")));
+        Assert.Equal(550, doc.RootElement.GetProperty("work").GetProperty("tmdbId").GetInt64());
+        Assert.Equal("tt0137523", doc.RootElement.GetProperty("work").GetProperty("imdbId").GetString());
+    }
+
+    [Fact]
+    public void DraftAlreadyCarryingIds_LeftUntouched()
+    {
+        var draft = """{"schemaVersion":1,"work":{"title":"Fight Club","year":1999,"tmdbId":999,"imdbId":"tt9999999"},"edition":{"runtimeMs":7200000},"entries":[]}""";
+        var outcome = _deployer.Deploy(WriteDraft(draft), _filterDir, Item());
+
+        Assert.True(outcome.Ok);
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(_filterDir, "fight-club.json")));
+        Assert.Equal(999, doc.RootElement.GetProperty("work").GetProperty("tmdbId").GetInt64());
+        Assert.Equal("tt9999999", doc.RootElement.GetProperty("work").GetProperty("imdbId").GetString());
+    }
+
+    [Fact]
+    public void MissingTmdbOnDraftAndItem_FailsClosed_WritesNothing()
+    {
+        // A deployed filter without work.tmdbId can NEVER match (edition
+        // predicate requires it on both sides) — deployment must refuse.
+        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir, Item(tmdb: null));
+
+        Assert.False(outcome.Ok);
+        Assert.NotNull(outcome.Error);
+        Assert.Contains("TMDB", outcome.Error);
+        Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
+    }
+
+    [Fact]
+    public void ItemWithoutProviderIds_FailsClosed_WritesNothing()
+    {
+        var itemNoIds = new GenerationItemInfo("item-1", "Fight Club", 1999, "Video", 7_200_000, null);
+        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir, itemNoIds);
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("TMDB", outcome.Error);
+        Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
     }
 }
