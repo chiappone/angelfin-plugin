@@ -794,7 +794,7 @@ export default function (view, params) {
     }
 
     // Plugin form posts (bindings accept/reject, prefs/save, community
-    // fetch/publish/report) submit via fetch and re-render in place so the
+    // fetch/report) submit via fetch and re-render in place so the
     // user never leaves the Jellyfin shell. Idempotent per scope: in-place
     // re-renders reuse the same container element, so a repeated bindForms
     // call must not stack duplicate submit listeners.
@@ -814,30 +814,6 @@ export default function (view, params) {
                     return res.text();
                 })
                 .then(function (text) {
-                    // The publish flow's confirm + result pages are full
-                    // documents meant for a native navigation. Render the
-                    // card in place instead of reloading, so "Approve &
-                    // publish" (confirm=yes hidden field) and the outcome
-                    // are actually shown. The submit listener stays bound
-                    // on the scope, so the confirm post flows through here
-                    // too; the result render drops the cached dashboard
-                    // doc so re-entering Filters shows updated state.
-                    const parsed = new DOMParser().parseFromString(text, 'text/html');
-                    const h2 = parsed.querySelector('.card-hd h2');
-                    if (h2 && h2.textContent.indexOf('Publish') !== -1
-                        && h2.textContent.indexOf('Community') !== -1) {
-                        const card = parsed.querySelector('.card');
-                        if (card) {
-                            scope.textContent = '';
-                            scope.appendChild(document.importNode(card, true));
-                            dashDoc = null;
-                            AF_DASH_TABS.forEach(function (tab) {
-                                const embed = dashEmbedOf(tab);
-                                if (embed && embed !== scope) embed.removeAttribute('data-loaded');
-                            });
-                            return;
-                        }
-                    }
                     reload();
                 })
                 .catch(function (err) {

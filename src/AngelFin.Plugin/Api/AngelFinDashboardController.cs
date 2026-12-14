@@ -324,9 +324,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         else
         {
             var bindings = LoadAllBindings();
-            var publishable = CommunityConfigured() ? ListPublishableDrafts() : [];
-            var publishableByWork = PublishableByWork(publishable);
-            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Publish</th></tr>");
+            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th></tr>");
             foreach (var doc in documents)
             {
                 var binding = bindings.FirstOrDefault(b => string.Equals(b.FilterId, doc.FilterId, StringComparison.Ordinal));
@@ -343,12 +341,6 @@ public sealed class AngelFinDashboardController : ControllerBase
                     $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
 
                 var publication = publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
-                var workKey = (doc.Work.Title ?? string.Empty, doc.Work.Year);
-                var publishableJob =
-                    publishable.FirstOrDefault(j =>
-                        string.Equals(j.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
-                        string.Equals(j.CommunityFilterId, doc.FilterId, StringComparison.Ordinal))
-                    ?? publishableByWork.GetValueOrDefault(workKey);
 
                 html.Append("<tr>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
@@ -360,7 +352,6 @@ public sealed class AngelFinDashboardController : ControllerBase
                         binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"))).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
                     .Append("<td>").Append(PublicationCell(publication)).Append("</td>")
-                    .Append("<td>").Append(PublishCell(publishableJob)).Append("</td>")
                     .Append("</tr>");
             }
 
@@ -431,7 +422,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         }
 
         html.Append("</table>")
-            .Append("<p class='muted'>Identity recorded when the draft was published (explicit approval, publish-scoped token). Machine-generated submissions stay PENDING_REVIEW until a Community reviewer approves them.</p>");
+            .Append("<p class='muted'>Identity recorded when the draft was published automatically on generation completion (publish-scoped token). Machine-generated submissions stay PENDING_REVIEW until a Community reviewer approves them.</p>");
     }
 
     /// <summary>PLG-053: persisted publication identities (empty when unavailable/corrupt).</summary>
@@ -803,106 +794,11 @@ public sealed class AngelFinDashboardController : ControllerBase
 </script>");
     }
 
-    /// <summary>True when a Community registry client is configured (URL + credentials).</summary>
-    private static bool CommunityConfigured() => AngelFinRuntime.CommunityDraftClientFactory?.Invoke() is not null;
-
-    /// <summary>
-    /// The Filters-table Publish cell: an inline publish form for a row whose
-    /// filter came from a completed generation draft (matched via the job's
-    /// LocalFilterId/CommunityFilterId). Publishing asks for explicit approval
-    /// before anything is sent; machine-generated submissions land
-    /// PENDING_REVIEW on the Community registry.
-    /// </summary>
-    private static string PublishCell(GenerationJob? job)
-    {
-        if (job is null)
-        {
-            return "<span class='muted'>—</span>";
-        }
-
-        return "<form class='inline' method='post' action='/AngelFin/community/publish'>"
-            + "<input type='hidden' name='jobId' value='" + WebUtility.HtmlEncode(job.JobId) + "'/>"
-            + "<select name='mode'><option value='new'>new chain</option><option value='revision'>revision of…</option></select> "
-            + "<input type='text' name='filterId' placeholder='filter id (revision)'/> "
-            + "<button class='btn btn-p' type='submit'>Publish…</button></form>";
-    }
-
     /// <summary>PLG-105 disclosure notes (local-only default, consent-gated ingest).</summary>
     private static void AppendCommunityNotes(StringBuilder html)
     {
         html.Append("<p class='muted'>Local-only by default: nothing is sent to the Community registry unless a Community URL and its credentials are configured (Settings → Connection). ")
             .Append("Finished generation drafts are ingested to Community only when external-inference consent is granted — external ingest is OFF by default, and ingest failure never fails a generation job.</p>");
-    }
-
-    private static List<GenerationJob> ListPublishableDrafts()
-    {
-        var generationDirectory = AngelFinRuntime.GenerationDirectory;
-        if (string.IsNullOrWhiteSpace(generationDirectory) || !Directory.Exists(generationDirectory))
-        {
-            return [];
-        }
-
-        try
-        {
-            var queue = new GenerationJobQueue(
-                generationDirectory,
-                new GenerationConfigStore(generationDirectory, _ => { }),
-                warn: _ => { });
-            return queue.Jobs
-                .Where(j => j.Status == GenerationJobStatus.Completed && !string.IsNullOrWhiteSpace(j.DraftPath))
-                .OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc)
-                .ToList();
-        }
-        catch
-        {
-            return [];
-        }
-    }
-
-    /// <summary>
-    /// Maps publishable draft jobs to loaded filters. Jobs written before the
-    /// LocalFilterId field existed have it null, so fall back to matching the
-    /// draft document's work title/year against the loaded filter's work.
-    /// Key is (title, year); null key = draft unreadable/unmatched.
-    /// </summary>
-    private static (string Title, int? Year)? DraftWorkKey(string? draftPath)
-    {
-        if (string.IsNullOrWhiteSpace(draftPath) || !System.IO.File.Exists(draftPath))
-        {
-            return null;
-        }
-
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(draftPath));
-            var root = doc.RootElement;
-            var title = root.TryGetProperty("work", out var work) && work.TryGetProperty("title", out var t)
-                ? t.GetString()
-                : null;
-            int? year = root.TryGetProperty("work", out var w2) && w2.TryGetProperty("year", out var y) && y.ValueKind == System.Text.Json.JsonValueKind.Number
-                ? y.GetInt32()
-                : null;
-            return string.IsNullOrWhiteSpace(title) ? null : (title.Trim(), year);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static Dictionary<(string Title, int? Year), GenerationJob> PublishableByWork(List<GenerationJob> publishable)
-    {
-        var map = new Dictionary<(string, int?), GenerationJob>();
-        foreach (var job in publishable)
-        {
-            var key = DraftWorkKey(job.DraftPath);
-            if (key is not null && !map.ContainsKey(key.Value))
-            {
-                map[key.Value] = job;
-            }
-        }
-
-        return map;
     }
 
     /// <summary>
