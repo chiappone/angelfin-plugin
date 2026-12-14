@@ -9,13 +9,13 @@
       </div>
     </div>
     <nav id="afNav">
-      <button type="button" data-section="dashboard" class="active">
-        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
-        <span><span class="nav-label">Dashboard</span><span class="nav-sub">Status, filters, bindings, activity</span></span>
-      </button>
-      <button type="button" data-section="connection">
+      <button type="button" data-section="connection" class="active">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 1 10-10"/><path d="M22 12 18 8l-4 4 4 4z" fill="currentColor" stroke="none"/><path d="M12 12 2 22"/><path d="M15 9l3 3"/></svg></span>
-        <span><span class="nav-label">Connection</span><span class="nav-sub">Registry &amp; token endpoints</span></span>
+        <span><span class="nav-label">Connection</span><span class="nav-sub">Community registry &amp; token</span></span>
+      </button>
+      <button type="button" data-section="dashboard">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
+        <span><span class="nav-label">Dashboard</span><span class="nav-sub">Status, filters, generation</span></span>
       </button>
       <button type="button" data-section="enforcement">
         <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
@@ -50,7 +50,40 @@
     </div>
     <form id="AfCfgForm">
       <div id="afSections">
-        <section id="afSec-dashboard" data-section="dashboard" class="active">
+        <section id="afSec-connection" data-section="connection" class="active">
+          <h3>Connection</h3>
+          <p class="section-desc">Where the plugin finds the AngelFin Community registry — everything else stays locked until this works</p>
+          <div id="afConnGate" class="af-conn-gate">Checking connection…</div>
+          <div class="af-callout">
+            <span class="callout-lead">New to AngelFin Community? Sign up here:</span>
+            <ol class="af-signup-steps">
+              <li>Open the Community site — the registry base URL below (create an account if you don't have one; email or GitHub sign-in both work).</li>
+              <li>Open your <strong>Account</strong> page and create a <strong>device token</strong> with the <em>publish</em> scope checked.</li>
+              <li>Copy the token — it is shown only once — into the Device token field below, then Save.</li>
+            </ol>
+          </div>
+          <div class="field-row">
+            <label for="RegistryBaseUrl">Community registry base URL</label>
+            <input type="text" id="RegistryBaseUrl" placeholder="https://registry.example.com">
+            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="registry" data-test-input="RegistryBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-registry"></span></div>
+            <div class="field-hint">Used for match lookups, deploying approved Community filters, and the automatic publishing of generated filters. Leave empty to disable generation — a Community URL and token are required to generate filters.</div>
+          </div>
+          <div class="field-row">
+            <label for="DeviceToken">Device token</label>
+            <input type="password" id="DeviceToken" placeholder="••••••••">
+            <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
+            <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token and the registry URL are therefore <strong>required to generate filters</strong>.</div>
+          </div>
+          <div class="field-row">
+            <label for="DeviceTokenScope">Token scope</label>
+            <select id="DeviceTokenScope">
+              <option value="read">read — lookups and deploying approved filters only</option>
+              <option value="publish">read + publish — also allows publishing drafts to Community</option>
+            </select>
+            <div class="field-hint">Publishing to Community requires the publish scope and fails closed otherwise: a missing, revoked or read-only token sends no request at all. Default: read.</div>
+          </div>
+        </section>
+        <section id="afSec-dashboard" data-section="dashboard">
           <h3>Dashboard</h3>
           <p class="section-desc">Status, filters and generation — live from the plugin, split across inner tabs</p>
           <div id="afDashTabs" class="af-dash-tabs" role="tablist">
@@ -76,30 +109,6 @@
           </div>
           <div id="afTab-generation" data-tab-panel="generation" class="af-dash-tab">
             <div id="afGenEmbed" class="af-embed"><span class="af-dash-loading">Loading generation — movie picker and job queue…</span></div>
-          </div>
-        </section>
-        <section id="afSec-connection" data-section="connection">
-          <h3>Connection</h3>
-          <p class="section-desc">Where the plugin finds the Community registry</p>
-          <div class="field-row">
-            <label for="RegistryBaseUrl">Community registry base URL</label>
-            <input type="text" id="RegistryBaseUrl" placeholder="https://registry.example.com">
-            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="registry" data-test-input="RegistryBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-registry"></span></div>
-            <div class="field-hint">Used for match lookups, deploying approved Community filters, and the automatic publishing of generated filters. Leave empty to disable generation — a Community URL and token are required to generate filters.</div>
-          </div>
-          <div class="field-row">
-            <label for="DeviceToken">Device token</label>
-            <input type="password" id="DeviceToken" placeholder="••••••••">
-            <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
-            <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token and the registry URL are therefore <strong>required to generate filters</strong>.</div>
-          </div>
-          <div class="field-row">
-            <label for="DeviceTokenScope">Token scope</label>
-            <select id="DeviceTokenScope">
-              <option value="read">read — lookups and deploying approved filters only</option>
-              <option value="publish">read + publish — also allows publishing drafts to Community</option>
-            </select>
-            <div class="field-hint">Publishing to Community requires the publish scope and fails closed otherwise: a missing, revoked or read-only token sends no request at all. Default: read.</div>
           </div>
         </section>
         <section id="afSec-enforcement" data-section="enforcement">
@@ -290,6 +299,15 @@
 #AngelFinSettingsPage #afNav .nav-icon { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--af-accent-bright); flex: 0 0 auto; }
 #AngelFinSettingsPage #afNav .nav-icon svg { width: 16px; height: 16px; }
 #AngelFinSettingsPage #afNav button.active .nav-icon { color: var(--af-accent-bright); }
+/* Connection gating: every section except Connection is disabled until the
+   registry probe passes — locked nav entries dim and ignore clicks. */
+#AngelFinSettingsPage #afNav button:disabled { opacity: .35; cursor: not-allowed; }
+#AngelFinSettingsPage #afNav button:disabled:hover { background: transparent; }
+#AngelFinSettingsPage .af-conn-gate { border: 1px solid var(--af-border); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--af-muted); margin-bottom: 13px; }
+#AngelFinSettingsPage .af-conn-gate.ok { border-color: rgba(79,216,143,.45); color: #4fd88f; }
+#AngelFinSettingsPage .af-conn-gate.err { border-color: rgba(255,122,122,.4); color: #ff7a7a; }
+#AngelFinSettingsPage .af-signup-steps { margin: 6px 0 2px; padding-left: 20px; }
+#AngelFinSettingsPage .af-signup-steps li { margin: 3px 0; }
 #AngelFinSettingsPage #afNav .nav-label { font-weight: 600; font-size: 13px; }
 #AngelFinSettingsPage #afNav .nav-sub { display: block; font-size: 11px; color: var(--af-muted); font-weight: 400; margin-top: 2px; }
 #AngelFinSettingsPage #afMain { flex: 1 1 auto; min-width: 0; }

@@ -83,7 +83,8 @@ export default function (view, params) {
         if (!nav) return;
         nav.addEventListener('click', function (ev) {
             const btn = ev.target.closest('button[data-section]');
-            if (!btn) return;
+            if (!btn || btn.disabled) return;
+            afAutoLanded = false;
             selectSection(btn.getAttribute('data-section'));
         });
     }
@@ -99,7 +100,9 @@ export default function (view, params) {
             const sections = el('afSections').querySelectorAll('section[data-section]');
             let any = false;
             sections.forEach(function (sec) {
-                const match = sec.textContent.toLowerCase().indexOf(q) !== -1;
+                // Locked sections stay hidden from search until the gate opens.
+                const locked = !afConnectionOk && sec.getAttribute('data-section') !== 'connection';
+                const match = !locked && sec.textContent.toLowerCase().indexOf(q) !== -1;
                 sec.style.display = match ? 'block' : 'none';
                 sec.classList.toggle('dimmed', match);
                 sec.classList.remove('active');
@@ -146,7 +149,7 @@ export default function (view, params) {
     }
 
     function loadConfig() {
-        window.ApiClient.getPluginConfiguration(AngelFinSettingsConfig.pluginUniqueId).then(function (config) {
+        return window.ApiClient.getPluginConfiguration(AngelFinSettingsConfig.pluginUniqueId).then(function (config) {
             fields.forEach(function (f) {
                 const input = el(f);
                 if (!input) return;
@@ -155,6 +158,10 @@ export default function (view, params) {
             });
             snapshot();
             refreshDirty();
+        }).then(function () {
+            // The saved URL + token are in the form now — decide whether the
+            // rest of the settings stay locked (fail-closed on probe failure).
+            checkConnectionGate();
         }).catch(function () {
             setStatus('Failed to load plugin configuration', 'err');
         });
@@ -183,6 +190,8 @@ export default function (view, params) {
                 snapshot();
                 refreshDirty();
                 setStatus('Saved.', 'ok');
+                // The saved connection may have changed — re-run the gate.
+                checkConnectionGate();
             }, function (err) {
                 setStatus('Save failed: ' + (err && err.message ? err.message : err), 'err');
             });
@@ -395,12 +404,73 @@ export default function (view, params) {
                     const latency = result.latencyMs !== undefined ? ' · ' + result.latencyMs + 'ms' : '';
                     const status = result.statusCode ? ' (HTTP ' + result.statusCode + ')' : '';
                     setTestStatus(target, (result.ok ? '✓ ' : '✗ ') + result.detail + status + latency, result.ok ? 'ok' : 'err');
+                    // A registry test with the CURRENT form values also drives
+                    // the section lock (Save still needed to persist it).
+                    if (target === 'registry') applyConnectionGate(!!result.ok, result.detail || '');
                 }).catch(function (err) {
                     setTestStatus(target, 'Test request failed: ' + (err && err.message ? err.message : err), 'err');
                 }).finally(function () {
                     btn.disabled = false;
                 });
             });
+        });
+    }
+
+    // ---- Connection gating ----
+    // Everything except Connection stays LOCKED until the registry probe
+    // passes with the current URL + device token. Fail-closed: the gate
+    // starts locked and only a successful probe unlocks the rest.
+    const AF_GATED_SECTIONS = ['dashboard', 'enforcement', 'timing', 'categories', 'generation', 'users', 'advanced'];
+    let afConnectionOk = false;
+    let afConnectionChecked = false;
+    let afAutoLanded = true; // true until the user clicks a nav entry themselves
+
+    function setConnGate(msg, cls) {
+        const box = el('afConnGate');
+        if (!box) return;
+        box.textContent = msg;
+        box.className = 'af-conn-gate' + (cls ? ' ' + cls : '');
+    }
+
+    function applyConnectionGate(ok, detail) {
+        afConnectionOk = ok;
+        afConnectionChecked = true;
+        const nav = el('afNav');
+        if (nav) {
+            nav.querySelectorAll('button[data-section]').forEach(function (btn) {
+                if (btn.getAttribute('data-section') === 'connection') return;
+                btn.disabled = !ok;
+            });
+        }
+        if (ok) {
+            setConnGate('✓ Connected — the registry accepted the device token.', 'ok');
+            if (afAutoLanded) selectSection('dashboard');
+            startEmbeds();
+        } else {
+            setConnGate('✗ Not connected' + (detail ? ' — ' + detail : '') +
+                '. Every other section stays locked until the device token is registered and working. Follow the sign-up steps below, then Save.', 'err');
+        }
+    }
+
+    function checkConnectionGate() {
+        const baseUrlEl = el('RegistryBaseUrl');
+        const credEl = el('DeviceToken');
+        const baseUrl = baseUrlEl ? baseUrlEl.value.trim() : '';
+        const credential = credEl ? credEl.value : '';
+        if (!baseUrl) { applyConnectionGate(false, 'no registry URL configured'); return; }
+        if (!credential.trim()) { applyConnectionGate(false, 'no device token configured'); return; }
+        setConnGate('Checking connection…', '');
+        window.fetch('/AngelFin/test-connection', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ target: 'registry', baseUrl: baseUrl, credential: credential })
+        }).then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+        }).then(function (result) {
+            applyConnectionGate(!!result.ok, result.detail || '');
+        }).catch(function (err) {
+            applyConnectionGate(false, 'check failed: ' + (err && err.message ? err.message : err));
         });
     }
 
@@ -1041,7 +1111,8 @@ export default function (view, params) {
 
     function startEmbeds() {
         const dash = el('afDashTabs');
-        if (!dash) return;
+        // Locked pages never fetch dashboard content or start the queue poll.
+        if (!dash || !afConnectionOk) return;
         // The Dashboard opens on Overview; the other tabs lazy-load on first
         // activation. The 15s poll refreshes the Generation tab's queue part
         // (never the picker) once that tab has been loaded.
@@ -1059,7 +1130,8 @@ export default function (view, params) {
         bindConnectionTests();
         bindGeneration();
         startEmbeds();
-        selectSection('dashboard');
+        // Fail-closed: land on Connection until the registry probe passes.
+        selectSection(afConnectionOk ? 'dashboard' : 'connection');
         loadConfig();
         loadUsers();
         loadGeneration();

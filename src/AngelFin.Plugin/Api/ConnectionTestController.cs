@@ -63,11 +63,16 @@ public sealed class HttpConnectionProbe : IConnectionProbe
     public async Task<ConnectionTestResult> ProbeAsync(ConnectionTarget target, string baseUrl, string credential, CancellationToken ct = default)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        string path = target switch
+        // Registry probes validate the TOKEN itself when one is supplied:
+        // the public filters GET answers 200 to any caller, so a bogus token
+        // would look "working". /api/auth/tokens requires a valid bearer
+        // token — 401 there means the credential is not registered.
+        var validatingToken = target == ConnectionTarget.Registry && !string.IsNullOrWhiteSpace(credential);
+        string path = (target, validatingToken) switch
         {
-            ConnectionTarget.Registry => "api/registry/v1/filters",
-            ConnectionTarget.JellyfinApi => "System/Info",
-            _ => "System/Info" // unreachable for defined values; keeps the switch exhaustive
+            (ConnectionTarget.Registry, true) => "api/auth/tokens",
+            (ConnectionTarget.Registry, false) => "api/registry/v1/filters",
+            _ => "System/Info" // JellyfinApi (and the unreachable exhaustive arm)
         };
 
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
@@ -99,13 +104,16 @@ public sealed class HttpConnectionProbe : IConnectionProbe
             using var response = await _http.SendAsync(request, cts.Token).ConfigureAwait(false);
             sw.Stop();
             var ok = (int)response.StatusCode >= 200 && (int)response.StatusCode < 300;
+            var detail = ok && validatingToken
+                ? "Device token validated by the registry."
+                : DetailFor(target, response.StatusCode);
             return new ConnectionTestResult
             {
                 Target = target.ToString(),
                 Ok = ok,
                 StatusCode = (int)response.StatusCode,
                 LatencyMs = sw.ElapsedMilliseconds,
-                Detail = DetailFor(target, response.StatusCode)
+                Detail = detail
             };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

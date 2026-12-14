@@ -24,7 +24,7 @@ public sealed class ConnectionProbeTests
     private static HttpConnectionProbe ProbeWith(FakeProbeHandler handler) => new(new HttpClient(handler));
 
     [Fact]
-    public async Task Registry_SendsBearerToken_WhenCredentialPresent()
+    public async Task Registry_SendsBearerToken_ToAuthRequiredTokensEndpoint()
     {
         var handler = new FakeProbeHandler();
         var probe = ProbeWith(handler);
@@ -32,8 +32,23 @@ public sealed class ConnectionProbeTests
         var result = await probe.ProbeAsync(ConnectionTarget.Registry, "https://registry.example.com", "tok123");
 
         Assert.True(result.Ok);
-        Assert.Equal("https://registry.example.com/api/registry/v1/filters", handler.LastRequest!.RequestUri!.ToString());
+        // The public filters GET answers 200 to any caller — a valid token is
+        // proven against the auth-required /api/auth/tokens endpoint instead.
+        Assert.Equal("https://registry.example.com/api/auth/tokens", handler.LastRequest!.RequestUri!.ToString());
         Assert.Equal("Bearer tok123", handler.LastRequest.Headers.Authorization!.ToString());
+        Assert.Contains("validated", result.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Registry_NoToken_ProbesPublicFiltersReachability()
+    {
+        var handler = new FakeProbeHandler();
+        var probe = ProbeWith(handler);
+
+        await probe.ProbeAsync(ConnectionTarget.Registry, "https://registry.example.com", "");
+
+        Assert.Equal("https://registry.example.com/api/registry/v1/filters", handler.LastRequest!.RequestUri!.ToString());
+        Assert.Null(handler.LastRequest.Headers.Authorization);
     }
 
     [Fact]

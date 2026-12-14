@@ -336,11 +336,23 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("data-section=\"generation\"", settings);
         Assert.DoesNotContain("afSec-generate", settings); // merged into the Dashboard tabs
         Assert.Contains("id=\"afGenEmbed\"", settings);
-        // Dashboard section is FIRST in the nav and active by default.
-        Assert.True(settings.IndexOf("data-section=\"dashboard\"", StringComparison.Ordinal)
-            < settings.IndexOf("data-section=\"connection\"", StringComparison.Ordinal),
-            "dashboard nav entry must precede connection");
-        Assert.Contains("data-section=\"dashboard\" class=\"active\"", settings);
+        // Connection section is FIRST in the nav and active by default: the
+        // page fail-closes onto Connection until the registry probe passes.
+        Assert.True(settings.IndexOf("data-section=\"connection\"", StringComparison.Ordinal)
+            < settings.IndexOf("data-section=\"dashboard\"", StringComparison.Ordinal),
+            "connection nav entry must precede dashboard");
+        Assert.Contains("data-section=\"connection\" class=\"active\"", settings);
+        Assert.DoesNotContain("data-section=\"dashboard\" class=\"active\"", settings);
+
+        // Sign-up guidance + connection gate live in the Connection section;
+        // the JS fail-closes every other nav entry until the probe passes.
+        Assert.Contains("af-signup-steps", settings);
+        Assert.Contains("device token", settings);
+        Assert.Contains("id=\"afConnGate\"", settings);
+        Assert.Contains("checkConnectionGate", settingsJs);
+        Assert.Contains("applyConnectionGate", settingsJs);
+        Assert.Contains("btn.disabled", settingsJs); // locked nav entries are real disabled buttons
+        Assert.Contains("afNav button:disabled", settings); // locked nav styling
 
         // Dashboard inner tab bar: same nav-button idiom (inline SVG icons, no
         // icon-font ligatures), one tab per sub-page.
