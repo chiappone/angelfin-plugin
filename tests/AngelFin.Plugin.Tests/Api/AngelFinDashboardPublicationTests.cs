@@ -63,24 +63,6 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
     }
 
     [Fact]
-    public void FiltersSection_ShowsUnloadedPublishedChain_AcrossRestart()
-    {
-        // A machine-generated draft published as a NEW chain: the filter is
-        // not loaded locally, yet the persisted identity must stay visible.
-        var store = NewStore();
-        store.Record(new CommunityPublication(
-            "flt-generated", "rev-1", 1, "W/\"p1\"", DateTimeOffset.UtcNow, "PENDING_REVIEW"));
-        AngelFinRuntime.CommunityPublicationStore = store;
-
-        var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
-
-        Assert.Contains("Published to Community", html);
-        Assert.Contains("flt-generated", html);
-        Assert.Contains("rev-1", html);
-        Assert.Contains("PENDING_REVIEW", html);
-    }
-
-    [Fact]
     public void FiltersSection_WithoutPublications_ShowsNotPublished()
     {
         AngelFinRuntime.CommunityPublicationStore = null;

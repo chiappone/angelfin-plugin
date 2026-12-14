@@ -358,7 +358,6 @@ public sealed class AngelFinDashboardController : ControllerBase
             html.Append("</table>");
         }
 
-        AppendUnloadedPublications(html, documents, publications);
         html.Append("</div></div>");
     }
 
@@ -389,41 +388,6 @@ public sealed class AngelFinDashboardController : ControllerBase
         null or "" or "-" => "<span class='status-pill'>unknown</span>",
         _ => $"<span class='status-pill err'>{WebUtility.HtmlEncode(status)}</span>"
     };
-
-    /// <summary>
-    /// PLG-053: publications whose filter chain is NOT among the loaded
-    /// documents (e.g. a machine-generated draft published as a new chain that
-    /// has not been deployed locally yet) get their own table so the returned
-    /// identity stays visible across restarts.
-    /// </summary>
-    private static void AppendUnloadedPublications(
-        StringBuilder html, List<FilterDocument> documents, IReadOnlyList<CommunityPublication> publications)
-    {
-        var unloaded = publications
-            .Where(p => !documents.Any(d => string.Equals(d.FilterId, p.FilterId, StringComparison.Ordinal)))
-            .ToList();
-        if (unloaded.Count == 0)
-        {
-            return;
-        }
-
-        html.Append("<h3 style='margin-top:14px'>Published to Community — not loaded locally</h3>")
-            .Append("<table><tr><th>Filter</th><th>Revision</th><th>ETag</th><th>Status</th><th>Published (UTC)</th></tr>");
-        foreach (var publication in unloaded)
-        {
-            html.Append("<tr>")
-                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(publication.FilterId)).Append("</td>")
-                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(publication.RevisionId ?? "-"))
-                .Append(publication.Revision is null ? string.Empty : $" (r{publication.Revision})").Append("</td>")
-                .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(publication.ETag ?? "-")).Append("</td>")
-                .Append("<td>").Append(PublicationStatusPill(publication.Status)).Append("</td>")
-                .Append("<td class='mono'>").Append(publication.PublishedAtUtc.ToString("yyyy-MM-dd HH:mm:ss")).Append("</td>")
-                .Append("</tr>");
-        }
-
-        html.Append("</table>")
-            .Append("<p class='muted'>Identity recorded when the draft was published automatically on generation completion (publish-scoped token). Machine-generated submissions stay PENDING_REVIEW until a Community reviewer approves them.</p>");
-    }
 
     /// <summary>PLG-053: persisted publication identities (empty when unavailable/corrupt).</summary>
     private static List<CommunityPublication> TryGetPublications()
