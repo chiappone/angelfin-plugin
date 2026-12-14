@@ -340,7 +340,21 @@ public sealed class AngelFinDashboardController : ControllerBase
                 var coverageHtml = string.Join(" ", coverage.Categories.Select(c =>
                     $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
 
-                var publication = publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
+                // Publication identity: the registry keys records by its OWN
+                // chain id, which rarely equals the local filter id. Bridge
+                // via the generation job (draft → local id + community id);
+                // fall back to work title/year for legacy jobs whose
+                // LocalFilterId was wiped by the pre-0.4.48 stale-update bug.
+                // Title comparison is normalized (the subtitlecat pipeline has
+                // produced draft titles with embedded quote characters).
+                var workKey = (NormalizeTitle(doc.Work.Title), doc.Work.Year);
+                var job = ListGenerationJobs().FirstOrDefault(j =>
+                    string.Equals(j.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
+                    DraftWorkKey(j.DraftPath) == workKey);
+                var communityId = job?.CommunityFilterId;
+                var publication =
+                    publications.FirstOrDefault(p => string.Equals(p.FilterId, communityId, StringComparison.Ordinal)) ??
+                    publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
 
                 html.Append("<tr>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
@@ -351,7 +365,7 @@ public sealed class AngelFinDashboardController : ControllerBase
                     .Append("<td>").Append(WebUtility.HtmlEncode(
                         binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"))).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
-                    .Append("<td>").Append(PublicationCell(publication)).Append("</td>")
+                    .Append("<td>").Append(PublicationCell(publication, communityId)).Append("</td>")
                     .Append("</tr>");
             }
 
@@ -362,22 +376,30 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// PLG-053: the "Published" cell of the Filters table — persisted
-    /// publication revision id + status (PENDING_REVIEW for machine-generated
-    /// submissions) + ETag, or a muted "not published".
+    /// PLG-053: the "Published" cell of the Filters table — the registry's
+    /// publication identity (revision id + status pill + ETag) when known, or
+    /// the registry chain id recorded on the generation job (legacy rows
+    /// without a publication-store record), or a muted "not published".
     /// </summary>
-    private static string PublicationCell(CommunityPublication? publication)
+    private static string PublicationCell(CommunityPublication? publication, string? communityId)
     {
-        if (publication is null)
+        if (publication is not null)
         {
-            return "<span class='muted'>not published</span>";
+            var revision = $"<span class='mono'>{WebUtility.HtmlEncode(publication.RevisionId ?? "-")}</span>";
+            var etag = string.IsNullOrEmpty(publication.ETag)
+                ? string.Empty
+                : $" <span class='muted mono'>{WebUtility.HtmlEncode(publication.ETag)}</span>";
+            return $"{revision} {PublicationStatusPill(publication.Status)}{etag}";
         }
 
-        var revision = $"<span class='mono'>{WebUtility.HtmlEncode(publication.RevisionId ?? "-")}</span>";
-        var etag = string.IsNullOrEmpty(publication.ETag)
-            ? string.Empty
-            : $" <span class='muted mono'>{WebUtility.HtmlEncode(publication.ETag)}</span>";
-        return $"{revision} {PublicationStatusPill(publication.Status)}{etag}";
+        if (!string.IsNullOrWhiteSpace(communityId))
+        {
+            // Registry chain id known (job record) but no store entry — still
+            // disclose it rather than claiming "not published".
+            return $"<span class='mono'>{WebUtility.HtmlEncode(communityId)}</span> <span class='status-pill'>published</span>";
+        }
+
+        return "<span class='muted'>not published</span>";
     }
 
     /// <summary>PLG-053: status pill for a publication state (ok/warn/err).</summary>
@@ -400,6 +422,76 @@ public sealed class AngelFinDashboardController : ControllerBase
         {
             return [];
         }
+    }
+
+    /// <summary>Persisted generation jobs (empty when generation is unavailable/corrupt).</summary>
+    private static List<GenerationJob> ListGenerationJobs()
+    {
+        var generationDirectory = AngelFinRuntime.GenerationDirectory;
+        if (string.IsNullOrWhiteSpace(generationDirectory) || !Directory.Exists(generationDirectory))
+        {
+            return [];
+        }
+
+        try
+        {
+            var queue = new GenerationJobQueue(
+                generationDirectory,
+                new GenerationConfigStore(generationDirectory, _ => { }),
+                warn: _ => { });
+            return queue.Jobs
+                .OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc)
+                .ToList();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Maps a generation job to its work via the draft document's
+    /// title/year (jobs written before the LocalFilterId field existed — or
+    /// whose LocalFilterId was wiped by the pre-0.4.48 stale-update bug —
+    /// have it null). Titles are normalized (letter/digits only, lowercase)
+    /// because subtitlecat-derived drafts can carry embedded quote characters
+    /// in the title. Null = draft unreadable/unmatched.
+    /// </summary>
+    private static (string Title, int? Year)? DraftWorkKey(string? draftPath)
+    {
+        if (string.IsNullOrWhiteSpace(draftPath) || !System.IO.File.Exists(draftPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(draftPath));
+            var root = doc.RootElement;
+            var title = root.TryGetProperty("work", out var work) && work.TryGetProperty("title", out var t)
+                ? t.GetString()
+                : null;
+            int? year = root.TryGetProperty("work", out var w2) && w2.TryGetProperty("year", out var y) && y.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? y.GetInt32()
+                : null;
+            var normalized = NormalizeTitle(title);
+            return normalized.Length == 0 ? null : (normalized, year);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Lowercase letters+digits only — robust to punctuation/quote noise in titles.</summary>
+    private static string NormalizeTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return string.Empty;
+        }
+
+        return new string(title.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
     }
 
     private void AppendBindingsSection(StringBuilder html)

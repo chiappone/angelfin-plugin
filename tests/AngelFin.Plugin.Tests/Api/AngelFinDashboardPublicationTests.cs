@@ -63,6 +63,82 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
     }
 
     [Fact]
+    public void FiltersSection_MatchesPublicationViaGenerationJob_Bridge()
+    {
+        // The registry keys publication records by its own chain id, which
+        // differs from the local filter id. The cell must bridge through the
+        // generation job (draft work title/year → job → CommunityFilterId).
+        var genDir = Path.Combine(_dir, "generation");
+        Directory.CreateDirectory(genDir);
+        AngelFinRuntime.GenerationDirectory = genDir;
+        try
+        {
+            var draftPath = Path.Combine(_dir, "draft.json");
+            File.WriteAllText(draftPath, """{"schemaVersion":1,"work":{"title":"Movie","year":2021},"entries":[]}""");
+            var store = new AngelFin.Plugin.Generation.Config.GenerationConfigStore(genDir);
+            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+            var queue = new AngelFin.Plugin.Generation.Runner.GenerationJobQueue(genDir, store, new Generation.Runner.FakeTimeProvider(), _ => { });
+            var enqueued = queue.Enqueue(new AngelFin.Plugin.Generation.Runner.GenerationJobRequest("item1", null, ["language"]), "fp");
+            var job = enqueued.Job;
+            queue.Update(job! with
+            {
+                Status = AngelFin.Plugin.Generation.Runner.GenerationJobStatus.Completed,
+                DraftPath = draftPath,
+                CommunityFilterId = "flt-registry-chain"
+            });
+            var pubStore = NewStore();
+            pubStore.Record(new CommunityPublication(
+                "flt-registry-chain", "rev-9", 9, null, DateTimeOffset.UtcNow, "PENDING_REVIEW"));
+            AngelFinRuntime.CommunityPublicationStore = pubStore;
+
+            var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
+
+            Assert.Contains("rev-9", html);
+            Assert.Contains("PENDING_REVIEW", html);
+            Assert.DoesNotContain(">not published<", html);
+        }
+        finally
+        {
+            AngelFinRuntime.GenerationDirectory = null;
+        }
+    }
+
+    [Fact]
+    public void FiltersSection_LegacyJobWithoutStoreRecord_ShowsChainId_AsPublished()
+    {
+        var genDir = Path.Combine(_dir, "generation-legacy");
+        Directory.CreateDirectory(genDir);
+        AngelFinRuntime.GenerationDirectory = genDir;
+        try
+        {
+            var draftPath = Path.Combine(_dir, "draft-legacy.json");
+            File.WriteAllText(draftPath, """{"schemaVersion":1,"work":{"title":"Movie","year":2021},"entries":[]}""");
+            var store = new AngelFin.Plugin.Generation.Config.GenerationConfigStore(genDir);
+            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+            var queue = new AngelFin.Plugin.Generation.Runner.GenerationJobQueue(genDir, store, new Generation.Runner.FakeTimeProvider(), _ => { });
+            var enqueued = queue.Enqueue(new AngelFin.Plugin.Generation.Runner.GenerationJobRequest("item1", null, ["language"]), "fp");
+            var job = enqueued.Job;
+            queue.Update(job! with
+            {
+                Status = AngelFin.Plugin.Generation.Runner.GenerationJobStatus.Completed,
+                DraftPath = draftPath,
+                CommunityFilterId = "flt-old-chain"
+            });
+            AngelFinRuntime.CommunityPublicationStore = NewStore(); // empty
+
+            var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
+
+            Assert.Contains("flt-old-chain", html);
+            Assert.Contains(">published<", html);
+            Assert.DoesNotContain(">not published<", html);
+        }
+        finally
+        {
+            AngelFinRuntime.GenerationDirectory = null;
+        }
+    }
+
+    [Fact]
     public void FiltersSection_WithoutPublications_ShowsNotPublished()
     {
         AngelFinRuntime.CommunityPublicationStore = null;
