@@ -25,7 +25,8 @@ public static class CommunityIngestMapper
     /// records it on the job and skips ingest; the draft stays on disk.
     /// </summary>
     public static bool TryBuildIngestDocument(
-        string draftJson, GenerationItemInfo? item, out string ingestJson, out string? error)
+        string draftJson, GenerationItemInfo? item, out string ingestJson, out string? error,
+        string? filterIdOverride = null)
     {
         ingestJson = string.Empty;
         error = null;
@@ -63,8 +64,9 @@ public static class CommunityIngestMapper
         }
 
         // Identity is assigned by the registry at ingest; the validator only
-        // requires the field to be present and non-empty.
-        doc["filterId"] = "pending-ingest";
+        // requires the field to be present and non-empty. A revision publish
+        // targets an existing chain and overrides the placeholder.
+        doc["filterId"] = string.IsNullOrWhiteSpace(filterIdOverride) ? "pending-ingest" : filterIdOverride!;
 
         work["mediaType"] = "movie";
         work["tmdbId"] = tmdbId;

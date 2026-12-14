@@ -81,7 +81,14 @@ public sealed class AngelFinCommunityController : ControllerBase
     public async Task<IActionResult> Publish(
         [FromForm] string? jobId, [FromForm] string? mode, [FromForm] string? filterId, [FromForm] string? confirm)
     {
-        var (outcome, job, draftSummary) = await PublishCore(jobId, mode, filterId, confirm).ConfigureAwait(false);
+        // Resolve the item's TMDB provider facts so the draft can be mapped
+        // into a registry-schema-valid document (CommunityIngestMapper).
+        var provisioner = HttpContext?.RequestServices
+            .GetService(typeof(Generation.Pipeline.IGenerationItemProvisioner)) as Generation.Pipeline.IGenerationItemProvisioner;
+
+        var (outcome, job, draftSummary) = await PublishCore(
+            jobId, mode, filterId, confirm,
+            itemResolver: provisioner is null ? null : provisioner.Resolve).ConfigureAwait(false);
         if (outcome.NeedsConfirmation)
         {
             return CommunityConfirmPage(job!, draftSummary!, jobId!, mode ?? "new", filterId ?? string.Empty);
@@ -198,7 +205,8 @@ public sealed class AngelFinCommunityController : ControllerBase
     public async Task<(CommunityPublishOutcome Outcome, GenerationJob? Job, string? DraftSummary)> PublishCore(
         string? jobId, string? mode, string? filterId, string? confirm,
         ICommunityDraftClient? client = null, GenerationJobQueue? queue = null,
-        Security.DeviceToken? publishToken = null, ICommunityPublicationStore? publications = null)
+        Security.DeviceToken? publishToken = null, ICommunityPublicationStore? publications = null,
+        Func<string, Generation.Pipeline.GenerationItemInfo?>? itemResolver = null)
     {
         if (string.IsNullOrWhiteSpace(jobId))
         {
@@ -268,6 +276,25 @@ public sealed class AngelFinCommunityController : ControllerBase
         {
             return (new CommunityPublishOutcome(false,
                 "Community registry is not configured (local-only mode) — set the Community URL and credentials in Settings → Connection first."), job, null);
+        }
+
+        // Registry schema-v1 requires filterId, work.tmdbId, work.mediaType and
+        // edition.name; the pipeline's draft speaks Jellyfin shapes ("Video",
+        // no tmdb, no identity). Map exactly like the ingest hook does — found
+        // live 2026-12-14: the raw draft was rejected 400 on those fields.
+        // Without a resolver (unit tests) the draft is sent as-is.
+        if (itemResolver is not null)
+        {
+            var publishMode0 = string.Equals(mode, "revision", StringComparison.OrdinalIgnoreCase) ? "revision" : "new";
+            var item = itemResolver(job.ItemId);
+            if (!CommunityIngestMapper.TryBuildIngestDocument(
+                    documentJson, item, out var mappedJson, out var mapError,
+                    filterIdOverride: publishMode0 == "revision" ? filterId : null))
+            {
+                return (new CommunityPublishOutcome(false, $"Publish blocked: {mapError}."), job, null);
+            }
+
+            documentJson = mappedJson;
         }
 
         try

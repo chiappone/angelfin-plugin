@@ -174,6 +174,69 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishCore_WithItemResolver_MapsDraftToRegistrySchema()
+    {
+        // Live finding 2026-12-14: the raw pipeline draft (Jellyfin shapes,
+        // no identity) was rejected 400 by the registry's schema-v1 validator.
+        // With a resolver the document is mapped like the ingest hook.
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created,
+            """{"filterId":"flt-new","revisionId":"rev-1","revision":1,"etag":"W/\"p1\"","status":"PENDING_REVIEW"}""");
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue,
+                itemResolver: itemId => new AngelFin.Plugin.Generation.Pipeline.GenerationItemInfo(
+                    itemId, "Movie", 2021, "Video", 7_200_000,
+                    new Dictionary<string, string> { ["tmdb"] = "550", ["imdb"] = "tt0137523" }));
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        var request = Assert.Single(_handler.Requests);
+        Assert.Contains("\"tmdbId\":550", request.Body);
+        Assert.Contains("\"mediaType\":\"movie\"", request.Body);
+        Assert.Contains("\"imdbId\":\"tt0137523\"", request.Body);
+        Assert.Contains("\"filterId\":\"pending-ingest\"", request.Body);
+        Assert.Contains("\"name\":\"theatrical\"", request.Body);
+    }
+
+    [Fact]
+    public async Task PublishCore_RevisionMode_MapsDraftWithTargetChainId()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created,
+            """{"filterId":"flt-1","revisionId":"rev-2","revision":2,"etag":"W/\"p2\"","status":"PENDING_REVIEW"}""");
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "revision", filterId: "flt-1", confirm: "yes", client: client, queue: queue,
+                itemResolver: itemId => new AngelFin.Plugin.Generation.Pipeline.GenerationItemInfo(
+                    itemId, "Movie", 2021, "Video", 7_200_000,
+                    new Dictionary<string, string> { ["tmdb"] = "550" }));
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        var request = Assert.Single(_handler.Requests);
+        Assert.Contains("/api/registry/v1/filters/flt-1/revisions", request.Path);
+        Assert.Contains("\"filterId\":\"flt-1\"", request.Body);
+    }
+
+    [Fact]
+    public async Task PublishCore_ItemWithoutTmdbId_FailsClosed_WithClearMessage()
+    {
+        var queue = NewQueueWithCompletedDraft();
+        var job = queue.Jobs.Single();
+        var client = NewClient(HttpStatusCode.Created, "{}");
+
+        var (outcome, _, _) = await new AngelFinCommunityController()
+            .PublishCore(job.JobId, "new", filterId: null, confirm: "yes", client: client, queue: queue,
+                itemResolver: itemId => new AngelFin.Plugin.Generation.Pipeline.GenerationItemInfo(
+                    itemId, "Movie", 2021, "Video", null, null));
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("TMDB provider id", outcome.Detail);
+        Assert.Empty(_handler.Requests); // nothing sent
+    }
+
+    [Fact]
     public async Task PublishCore_ConfirmedRevision_PostsToExistingChain()
     {
         var queue = NewQueueWithCompletedDraft();
