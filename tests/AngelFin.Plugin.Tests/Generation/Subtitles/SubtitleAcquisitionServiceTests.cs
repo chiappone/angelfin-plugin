@@ -142,8 +142,8 @@ public sealed class SubtitleAcquisitionServiceTests
     {
         // Fixture from the observed subtitlecat mislabel: Arabic upload claimed as English.
         var client = Builder()
-            .Result("111", "Arabic upload", "https://subtitlecat.com/subs/111/a.html", sourceLang: "English", langCount: 8)
-            .Result("222", "Real English", "https://subtitlecat.com/subs/222/b.html", sourceLang: "English", langCount: 5)
+            .Result("111", "Movie 1999 (Arabic upload)", "https://subtitlecat.com/subs/111/a.html", sourceLang: "English", langCount: 8)
+            .Result("222", "Movie 1999 (Real English)", "https://subtitlecat.com/subs/222/b.html", sourceLang: "English", langCount: 5)
             .DetailPage("https://subtitlecat.com/subs/111/a.html", DetailPageFor("111"))
             .Download(DownloadUrlFor("111"), ArabicSrt)
             .DetailPage("https://subtitlecat.com/subs/222/b.html", DetailPageFor("222"))
@@ -179,8 +179,8 @@ public sealed class SubtitleAcquisitionServiceTests
     {
         // "222" has claimed-English source; "111" has more languages but no source match.
         var client = Builder()
-            .Result("111", "No match", "https://subtitlecat.com/subs/111/a.html", sourceLang: "Spanish", langCount: 9)
-            .Result("222", "English source", "https://subtitlecat.com/subs/222/b.html", sourceLang: "English", langCount: 2)
+            .Result("111", "Movie 1999 (Spanish source)", "https://subtitlecat.com/subs/111/a.html", sourceLang: "Spanish", langCount: 9)
+            .Result("222", "Movie 1999 (English source)", "https://subtitlecat.com/subs/222/b.html", sourceLang: "English", langCount: 2)
             .DetailPage("https://subtitlecat.com/subs/222/b.html", DetailPageFor("222"))
             .Download(DownloadUrlFor("222"), GoodEnglishSrt)
             .Build();
@@ -208,10 +208,10 @@ public sealed class SubtitleAcquisitionServiceTests
     public async Task MaxResults_LimitsCandidatesTried()
     {
         var client = Builder()
-            .Result("1", "A", "https://subtitlecat.com/subs/1/a.html", sourceLang: "English")
-            .Result("2", "B", "https://subtitlecat.com/subs/2/b.html", sourceLang: "English")
-            .Result("3", "C", "https://subtitlecat.com/subs/3/c.html", sourceLang: "English")
-            .Result("4", "D", "https://subtitlecat.com/subs/4/d.html", sourceLang: "English")
+            .Result("1", "Movie 1999 A", "https://subtitlecat.com/subs/1/a.html", sourceLang: "English")
+            .Result("2", "Movie 1999 B", "https://subtitlecat.com/subs/2/b.html", sourceLang: "English")
+            .Result("3", "Movie 1999 C", "https://subtitlecat.com/subs/3/c.html", sourceLang: "English")
+            .Result("4", "Movie 1999 D", "https://subtitlecat.com/subs/4/d.html", sourceLang: "English")
             .DetailPage("https://subtitlecat.com/subs/1/a.html", DetailPageFor("1"))
             .Download(DownloadUrlFor("1"), ArabicSrt)
             .DetailPage("https://subtitlecat.com/subs/2/b.html", DetailPageFor("2"))

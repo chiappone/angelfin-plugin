@@ -69,6 +69,17 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
 
         foreach (var result in sorted.Take(_options.MaxSubtitlecatResults))
         {
+            // Verify the candidate actually belongs to this movie before
+            // downloading — subtitlecat's search is fuzzy and a wrong-title
+            // match is an English file that passes the language gate while
+            // the classifiers silently work on another movie's dialogue
+            // (live finding 2026-12-14: "Fight Club" got Fantasy Island).
+            if (!TitleMatchGate.Matches(request.Title, result.Name))
+            {
+                _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": title does not match \"{request.Title}\" — trying next result");
+                continue;
+            }
+
             _log?.Invoke($"[subtitlecat] Trying: \"{result.Name}\" (source={result.SourceLang}, langs={result.LangCount})");
             var text = await FetchFromDetailPageAsync(result.Url, request.PreferredLanguage, cancellationToken)
                 .ConfigureAwait(false);
