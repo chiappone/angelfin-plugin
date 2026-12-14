@@ -6,6 +6,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AngelFin.Plugin.Generation.Analysis.Llm;
 
 namespace AngelFin.Plugin.Generation.Config;
 
@@ -25,13 +26,15 @@ public sealed class LlmModelProbeResult
 /// <summary>Abstraction so unit tests can fake the remote endpoint.</summary>
 public interface ILlmModelProbe
 {
-    Task<LlmModelProbeResult> ProbeAsync(string baseUrl, string? apiKey = null, CancellationToken ct = default);
+    Task<LlmModelProbeResult> ProbeAsync(
+        string baseUrl, string? apiKey = null, CancellationToken ct = default, string? provider = null);
 }
 
 /// <summary>
 /// Auto-detect probe ported from the legacy AngelFinApp
 /// <c>src/app/api/settings/models/route.ts</c>: GET <c>{baseUrl}/models</c> on
-/// an OpenAI-compatible endpoint (10s timeout), read <c>data[].id</c> (or
+/// an OpenAI-compatible endpoint (or <c>{baseUrl}/v1/models</c> with
+/// x-api-key auth for Anthropic), 10s timeout, read <c>data[].id</c> (or
 /// <c>.name</c>), sort, and select the first model that doesn't look like an
 /// embedding/audio/vision-classifier model. The credential is used for the
 /// request only and is never echoed in the result.
@@ -48,8 +51,10 @@ public sealed class LlmModelProbe : ILlmModelProbe
 
     public LlmModelProbe(HttpClient http) => _http = http;
 
-    public async Task<LlmModelProbeResult> ProbeAsync(string baseUrl, string? apiKey = null, CancellationToken ct = default)
+    public async Task<LlmModelProbeResult> ProbeAsync(
+        string baseUrl, string? apiKey = null, CancellationToken ct = default, string? provider = null)
     {
+        var anthropic = LlmChatClient.IsAnthropic(provider);
         if (string.IsNullOrWhiteSpace(baseUrl)
             || !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
@@ -57,12 +62,15 @@ public sealed class LlmModelProbe : ILlmModelProbe
             return new LlmModelProbeResult { Detail = "Endpoint URL is not a valid absolute http(s) URL." };
         }
 
-        // Trim trailing slashes exactly like the legacy app before appending /models.
+        // Trim trailing slashes exactly like the legacy app before appending the models path.
         var trimmed = baseUrl.Trim().TrimEnd('/');
+        var path = anthropic
+            ? (trimmed.EndsWith("/v1", StringComparison.Ordinal) ? "/models" : "/v1/models")
+            : "/models";
         Uri full;
         try
         {
-            full = new Uri(trimmed + "/models");
+            full = new Uri(trimmed + path);
         }
         catch (UriFormatException)
         {
@@ -77,7 +85,15 @@ public sealed class LlmModelProbe : ILlmModelProbe
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                if (anthropic)
+                {
+                    request.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+                    request.Headers.TryAddWithoutValidation("anthropic-version", LlmChatClient.AnthropicVersion);
+                }
+                else
+                {
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                }
             }
 
             using var response = await _http.SendAsync(request, cts.Token).ConfigureAwait(false);

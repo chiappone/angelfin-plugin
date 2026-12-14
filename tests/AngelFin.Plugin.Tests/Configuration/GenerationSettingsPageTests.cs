@@ -32,9 +32,9 @@ public class GenerationSettingsPageTests
         // Every generation-config field the backend accepts has an input.
         foreach (var field in new[]
                  {
-                     "GenerationEnabled", "LlmEndpointUrl", "LlmModel", "LlmModelAutoDetect",
-                     "VisionConfirmEnabled", "VisionSweepEnabled", "SubtitleFallbackEnabled",
-                     "ExternalInferenceConsent"
+                     "GenerationEnabled", "LlmEndpointUrl", "LlmProvider", "LlmApiKey", "LlmModel",
+                     "LlmModelAutoDetect", "VisionConfirmEnabled", "VisionSweepEnabled",
+                     "SubtitleFallbackEnabled"
                  })
         {
             Assert.Contains($"id=\"{field}\"", settings);
@@ -56,10 +56,12 @@ public class GenerationSettingsPageTests
         Assert.Contains("id=\"afGenSaveBtn\" disabled", settings);
         Assert.Contains("id=\"AfGenStatus\"", settings);
 
-        // Consent disclosure callout matches the Connection section's callout style.
+        // Disclosure callout (Connection section) and auto-publish flow copy.
         Assert.Contains("callout-lead\">Disclosure:", settings);
-        // Auto-publish flow: the completed filter is published automatically.
         Assert.Contains("published automatically", settings);
+
+        // The consent checkbox was removed — it must not come back.
+        Assert.DoesNotContain("ExternalInferenceConsent", settings);
     }
 
     [Fact]
@@ -88,7 +90,7 @@ public class GenerationSettingsPageTests
         // All config fields round-trip through the section save bar.
         foreach (var key in new[]
                  {
-                     "generationEnabled", "externalInferenceConsent", "llmEndpointUrl", "llmModel",
+                     "generationEnabled", "llmEndpointUrl", "llmProvider", "llmApiKey", "llmModel",
                      "llmModelAutoDetect", "visionConfirmEnabled", "visionSweepEnabled",
                      "subtitleFallbackEnabled", "categoryScope"
                  })

@@ -219,10 +219,9 @@ public class AngelFinEndpointsTests : IDisposable
         try
         {
             // Generation must be enabled or the queue refuses to enqueue
-            // (PLG-106 gate). Clamp() ties generationEnabled to consent, so
-            // both flags must be set.
+            // (PLG-106 gate).
             File.WriteAllText(Path.Combine(genDir, "generation-config.json"),
-                "{ \"generationEnabled\": true, \"externalInferenceConsent\": true }");
+                "{ \"generationEnabled\": true }");
             var queue = new GenerationJobQueue(genDir, new GenerationConfigStore(genDir, _ => { }));
             queue.Enqueue(
                 new GenerationJobRequest("abc123", null, new[] { "language" }),

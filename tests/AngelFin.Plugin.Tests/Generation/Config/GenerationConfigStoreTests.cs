@@ -26,7 +26,7 @@ public sealed class GenerationConfigStoreTests : IDisposable
         var config = NewStore().Get();
 
         Assert.False(config.GenerationEnabled);
-        Assert.False(config.ExternalInferenceConsent);
+        Assert.Equal("openai", config.LlmProvider);
         Assert.Equal(1, GenerationConfig.FixedConcurrency);
         Assert.False(NewStore().IsCustomized());
     }
@@ -39,39 +39,28 @@ public sealed class GenerationConfigStoreTests : IDisposable
         {
             LlmEndpointUrl = "http://localhost:11434/v1",
             LlmModel = "qwen3:8b",
+            LlmProvider = "anthropic",
+            LlmApiKey = "sk-test",
             LlmModelAutoDetect = false,
             VisionConfirmEnabled = false,
             VisionSweepEnabled = false,
             CategoryScope = new Dictionary<string, bool> { ["language"] = true, ["violence"] = false },
             SubtitleFallbackEnabled = false,
-            ExternalInferenceConsent = true,
             GenerationEnabled = true
         });
 
         var loaded = NewStore().Get();
         Assert.Equal("http://localhost:11434/v1", loaded.LlmEndpointUrl);
         Assert.Equal("qwen3:8b", loaded.LlmModel);
+        Assert.Equal("anthropic", loaded.LlmProvider);
+        Assert.Equal("sk-test", loaded.LlmApiKey);
         Assert.False(loaded.LlmModelAutoDetect);
         Assert.False(loaded.VisionConfirmEnabled);
         Assert.False(loaded.VisionSweepEnabled);
         Assert.Equal(["language", "violence"], loaded.CategoryScope.Keys);
         Assert.False(loaded.SubtitleFallbackEnabled);
-        Assert.True(loaded.ExternalInferenceConsent);
         Assert.True(loaded.GenerationEnabled);
         Assert.True(NewStore().IsCustomized());
-    }
-
-    [Fact]
-    public void Save_EnablesGenerationWithoutConsent_ClampsToDisabled()
-    {
-        var store = NewStore();
-        store.Save(new GenerationConfig
-        {
-            ExternalInferenceConsent = false,
-            GenerationEnabled = true
-        });
-
-        Assert.False(store.Get().GenerationEnabled);
     }
 
     [Fact]
@@ -87,14 +76,16 @@ public sealed class GenerationConfigStoreTests : IDisposable
     }
 
     [Fact]
-    public void Get_MalformedGenerationEnabled_Clamps()
+    public void Get_LegacyConsentField_IsIgnored()
     {
+        // Pre-consent-removal files carry externalInferenceConsent; unknown
+        // fields are ignored and generationEnabled is read as written.
         Directory.CreateDirectory(_directory);
         File.WriteAllText(
             Path.Combine(_directory, "generation-config.json"),
             """{"externalInferenceConsent": false, "generationEnabled": true}""");
 
-        Assert.False(NewStore().Get().GenerationEnabled);
+        Assert.True(NewStore().Get().GenerationEnabled);
     }
 
     [Fact]
@@ -112,7 +103,7 @@ public sealed class GenerationConfigStoreTests : IDisposable
     public void Get_ReturnsIndependentSnapshot_EachCall()
     {
         var store = NewStore();
-        store.Save(new GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+        store.Save(new GenerationConfig { GenerationEnabled = true });
 
         var first = store.Get();
         first.GenerationEnabled = false;
@@ -121,17 +112,18 @@ public sealed class GenerationConfigStoreTests : IDisposable
     }
 
     [Fact]
-    public void PersistedDocument_ContainsNoTokenField()
+    public void PersistedDocument_HasNoTokenField_AndPersistsApiKey()
     {
         var store = NewStore();
-        store.Save(new GenerationConfig { ExternalInferenceConsent = true });
+        store.Save(new GenerationConfig { LlmApiKey = "sk-test", GenerationEnabled = true });
 
         var json = File.ReadAllText(Path.Combine(_directory, "generation-config.json"));
         using var doc = JsonDocument.Parse(json);
 
+        // The LLM API key persists deliberately, but no device-token material ever does.
         Assert.DoesNotContain(doc.RootElement.EnumerateObject(), p =>
-            p.Name.Contains("token", StringComparison.OrdinalIgnoreCase)
-            || p.Name.Contains("apiKey", StringComparison.OrdinalIgnoreCase)
-            || p.Name.Contains("key", StringComparison.OrdinalIgnoreCase));
+            p.Name.Contains("token", StringComparison.OrdinalIgnoreCase));
+        Assert.True(doc.RootElement.TryGetProperty("llmApiKey", out var key));
+        Assert.Equal("sk-test", key.GetString());
     }
 }

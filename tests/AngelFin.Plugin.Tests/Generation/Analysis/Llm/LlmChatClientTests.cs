@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Analysis.Llm;
@@ -158,5 +159,103 @@ public sealed class LlmChatClientTests
             client.CompleteVisionAsync("http://llm.local/v1", "v", "k", ["data:image/png;base64,x"], "p", default));
 
         Assert.Contains("LLM API error 401", ex.Message);
+    }
+
+    // ---- Anthropic provider ----
+
+    private const string AnthropicReply = """
+        {"content":[{"type":"text","text":"hello "},{"type":"text","text":"claude"}]}
+        """;
+
+    [Fact]
+    public async Task CompleteAsync_Anthropic_UsesV1MessagesAndXApiKeyAuth()
+    {
+        using var handler = new RecordingHandler { ResponseBody = AnthropicReply };
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        var content = await client.CompleteAsync(
+            "https://api.anthropic.com", "claude-x", "sk-a", "sys prompt", "user prompt",
+            default, provider: "anthropic");
+
+        Assert.Equal("hello claude", content); // all text blocks concatenated
+
+        var request = handler.LastRequest!;
+        Assert.Equal("https://api.anthropic.com/v1/messages", request.RequestUri?.ToString());
+        Assert.Null(request.Headers.Authorization); // no Bearer header
+        Assert.Equal("sk-a", request.Headers.GetValues("x-api-key").Single());
+        Assert.Equal(LlmChatClient.AnthropicVersion, request.Headers.GetValues("anthropic-version").Single());
+        // Anthropic shape: system is top-level, only a user message follows.
+        Assert.Contains("\"system\":\"sys prompt\"", handler.LastBody);
+        Assert.DoesNotContain("\"role\":\"system\"", handler.LastBody);
+        Assert.Contains("\"role\":\"user\"", handler.LastBody);
+        Assert.Contains("\"max_tokens\":4096", handler.LastBody);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_Anthropic_BaseEndingInV1_IsHonored()
+    {
+        using var handler = new RecordingHandler { ResponseBody = AnthropicReply };
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        await client.CompleteAsync(
+            "https://proxy.local/v1/", "claude-x", "sk-a", "s", "u", default, provider: "anthropic");
+
+        Assert.Equal("https://proxy.local/v1/messages", handler.LastRequest?.RequestUri?.ToString());
+    }
+
+    [Fact]
+    public async Task CompleteAsync_Anthropic_NoKey_SendsNoAuthHeaders()
+    {
+        using var handler = new RecordingHandler { ResponseBody = AnthropicReply };
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        await client.CompleteAsync(
+            "https://api.anthropic.com", "claude-x", "", "s", "u", default, provider: "anthropic");
+
+        var request = handler.LastRequest!;
+        Assert.Null(request.Headers.Authorization);
+        Assert.False(request.Headers.Contains("x-api-key"));
+    }
+
+    [Fact]
+    public async Task CompleteVisionAsync_Anthropic_SendsBase64ImageBlocksAndTextBlock()
+    {
+        using var handler = new RecordingHandler { ResponseBody = AnthropicReply };
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        var content = await client.CompleteVisionAsync(
+            "https://api.anthropic.com",
+            "claude-x",
+            "sk-a",
+            ["data:image/jpeg;base64,AAAA", "data:image/webp;base64,BBBB"],
+            "Describe objectionable content.",
+            default,
+            provider: "anthropic");
+
+        Assert.Equal("hello claude", content);
+
+        var request = handler.LastRequest!;
+        Assert.Equal("https://api.anthropic.com/v1/messages", request.RequestUri?.ToString());
+        Assert.Contains("\"max_tokens\":2000", handler.LastBody);
+        Assert.Contains("\"type\":\"image\"", handler.LastBody);
+        Assert.Contains("\"type\":\"base64\"", handler.LastBody);
+        Assert.Contains("\"media_type\":\"image/jpeg\"", handler.LastBody);
+        Assert.Contains("\"data\":\"AAAA\"", handler.LastBody);
+        Assert.Contains("\"media_type\":\"image/webp\"", handler.LastBody);
+        Assert.Contains("\"data\":\"BBBB\"", handler.LastBody);
+        Assert.Contains("\"type\":\"text\"", handler.LastBody);
+        Assert.DoesNotContain("\"image_url\"", handler.LastBody);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_OpenAiProviderIsDefault_EvenForUnknownProviderStrings()
+    {
+        using var handler = new RecordingHandler { ResponseBody = ChatReply };
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        await client.CompleteAsync("http://llm.local/v1", "m1", "k", "s", "u", default, provider: "ollama");
+
+        Assert.Equal("http://llm.local/v1/chat/completions", handler.LastRequest?.RequestUri?.ToString());
+        Assert.Equal("Bearer k", handler.LastRequest?.Headers.Authorization?.ToString());
     }
 }

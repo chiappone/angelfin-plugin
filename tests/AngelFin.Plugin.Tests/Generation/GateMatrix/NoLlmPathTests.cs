@@ -138,7 +138,6 @@ public abstract class GateMatrixHarness : IDisposable
         var store = new GenerationConfigStore(dir ?? Dir);
         store.Save(new GenerationConfig
         {
-            ExternalInferenceConsent = true,
             GenerationEnabled = true
             // No LLM endpoint → LlmGenerationReady == false: the wordlist-only
             // path (§6.1). Consent must be on or the master toggle clamps off

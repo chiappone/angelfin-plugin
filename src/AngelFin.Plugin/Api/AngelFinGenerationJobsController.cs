@@ -30,7 +30,7 @@ namespace AngelFin.Plugin.Api;
 /// the N-form item id, production year, whether a loaded filter document
 /// covers the title and the item's latest generation job from the persisted
 /// queue. <c>POST /AngelFin/generation-jobs</c> <c>{"itemId":"…"}</c> gates
-/// on the generation configuration (enabled → consent → Community registry
+/// on the generation configuration (enabled → Community registry
 /// URL + publish-scoped device token, the auto-publish prerequisite),
 /// resolves the item via
 /// <see cref="IGenerationItemProvisioner"/>, derives the requested categories
@@ -215,7 +215,7 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
 
     /// <summary>
     /// Enqueue core (public for tests; <see cref="CreateJob"/> binds the
-    /// request first). Gates in order: config store → enabled → consent →
+    /// request first). Gates in order: config store → enabled →
     /// Community registry configured (URL + publish-scoped token, fail
     /// closed) → item resolvable → non-empty category scope → queue enqueue.
     /// </summary>
@@ -241,12 +241,6 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
             {
                 return BadRequest(new { error = "generation is disabled" });
             }
-
-            if (!config.ExternalInferenceConsent)
-            {
-                return BadRequest(new { error = "external-inference consent is required" });
-            }
-
             // Community publication is NOT optional (open-source flow): every
             // generated filter is auto-published to the Community registry for
             // review when the job completes, so generation requires a configured

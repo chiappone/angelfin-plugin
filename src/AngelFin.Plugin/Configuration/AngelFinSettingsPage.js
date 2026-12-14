@@ -412,12 +412,13 @@ export default function (view, params) {
     const AF_GEN_CONFIG_KEY = {
         GenerationEnabled: 'generationEnabled',
         LlmEndpointUrl: 'llmEndpointUrl',
+        LlmProvider: 'llmProvider',
+        LlmApiKey: 'llmApiKey',
         LlmModel: 'llmModel',
         LlmModelAutoDetect: 'llmModelAutoDetect',
         VisionConfirmEnabled: 'visionConfirmEnabled',
         VisionSweepEnabled: 'visionSweepEnabled',
-        SubtitleFallbackEnabled: 'subtitleFallbackEnabled',
-        ExternalInferenceConsent: 'externalInferenceConsent'
+        SubtitleFallbackEnabled: 'subtitleFallbackEnabled'
     };
 
     // Plugin MVC JSON may serialize PascalCase — normalize like the Users section.
@@ -446,6 +447,7 @@ export default function (view, params) {
 
     let genBaseline = null;     // snapshot after load/save — drives the section's Save button
     let genServerReady = null;  // llmGenerationReady from the last server response
+    let genClearKey = false;    // "Clear saved key" clicked — drop llmApiKey on next save
 
     function genSnapshot() {
         genBaseline = {};
@@ -482,21 +484,18 @@ export default function (view, params) {
         const box = el('afGenReady');
         if (!box) return;
         const enabled = el('GenerationEnabled').checked;
-        const consent = el('ExternalInferenceConsent').checked;
         const endpoint = el('LlmEndpointUrl').value.trim();
         const model = el('LlmModel').value.trim();
         let cls = '', msg;
         if (!enabled) {
             msg = 'Generation is off — nothing is sent to any LLM endpoint.';
-        } else if (!consent) {
-            cls = 'err';
-            msg = 'Not ready — grant external-inference consent below before enabling generation.';
         } else if (!endpoint) {
             cls = 'err';
             msg = 'Not ready — configure an LLM endpoint URL (or turn generation off).';
         } else {
             cls = 'ok';
-            msg = 'Ready — drafts will be generated via ' + endpoint +
+            const anthropic = (el('LlmProvider') || {}).value === 'anthropic';
+            msg = 'Ready — drafts will be generated via ' + endpoint + (anthropic ? ' (Anthropic)' : '') +
                 (el('LlmModelAutoDetect').checked
                     ? ' with model auto-detection' + (model ? ' (fallback: ' + model + ')' : '')
                     : ' using ' + model) + '.';
@@ -541,10 +540,13 @@ export default function (view, params) {
         }
         btn.disabled = true;
         setGenProbeStatus('Detecting…', '');
+        const body = { baseUrl: endpoint, provider: (el('LlmProvider') || {}).value || 'openai' };
+        const typedKey = el('LlmApiKey') ? el('LlmApiKey').value : '';
+        if (typedKey) body.apiKey = typedKey; // otherwise the server falls back to the saved key
         window.fetch('/AngelFin/generation-config/models', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-            body: JSON.stringify({ baseUrl: endpoint })
+            body: JSON.stringify(body)
         }).then(function (res) {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             return res.json();
@@ -572,6 +574,12 @@ export default function (view, params) {
                 Object.keys(AF_GEN_CONFIG_KEY).forEach(function (f) {
                     const input = el(f);
                     if (!input) return;
+                    if (f === 'LlmApiKey') {
+                        // The saved key is never echoed — show that one exists, keep the field blank.
+                        input.value = '';
+                        input.placeholder = genKey(config, 'llmApiKeySet') ? '•••• saved — type to replace' : '••••••••';
+                        return;
+                    }
                     const value = genKey(config, AF_GEN_CONFIG_KEY[f]);
                     if (input.type === 'checkbox') { input.checked = !!value; }
                     else { input.value = value !== undefined && value !== null ? value : ''; }
@@ -582,6 +590,7 @@ export default function (view, params) {
                     if (input) input.checked = scope[cat] !== undefined ? !!scope[cat] : true;
                 });
                 genServerReady = !!genKey(config, 'llmGenerationReady');
+                genClearKey = false;
                 genSnapshot();
                 genMarkDirty();
                 refreshGenReady();
@@ -601,20 +610,24 @@ export default function (view, params) {
             const input = el(genScopeId(cat));
             scope[cat] = !!(input && input.checked);
         });
+        const payload = {
+            generationEnabled: el('GenerationEnabled').checked,
+            llmEndpointUrl: el('LlmEndpointUrl').value.trim(),
+            llmProvider: (el('LlmProvider') || {}).value || 'openai',
+            llmModel: el('LlmModel').value.trim(),
+            llmModelAutoDetect: el('LlmModelAutoDetect').checked,
+            visionConfirmEnabled: el('VisionConfirmEnabled').checked,
+            visionSweepEnabled: el('VisionSweepEnabled').checked,
+            subtitleFallbackEnabled: el('SubtitleFallbackEnabled').checked,
+            categoryScope: scope
+        };
+        const typedKey = el('LlmApiKey') ? el('LlmApiKey').value : '';
+        if (typedKey) payload.llmApiKey = typedKey;
+        else if (genClearKey) payload.llmApiKeyClear = 'true';
         window.fetch('/AngelFin/generation-config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-            body: JSON.stringify({
-                generationEnabled: el('GenerationEnabled').checked,
-                externalInferenceConsent: el('ExternalInferenceConsent').checked,
-                llmEndpointUrl: el('LlmEndpointUrl').value.trim(),
-                llmModel: el('LlmModel').value.trim(),
-                llmModelAutoDetect: el('LlmModelAutoDetect').checked,
-                visionConfirmEnabled: el('VisionConfirmEnabled').checked,
-                visionSweepEnabled: el('VisionSweepEnabled').checked,
-                subtitleFallbackEnabled: el('SubtitleFallbackEnabled').checked,
-                categoryScope: scope
-            })
+            body: JSON.stringify(payload)
         }).then(function (res) {
             return res.json().then(function (body) { return { ok: res.ok, body: body }; });
         }).then(function (r) {
@@ -622,6 +635,12 @@ export default function (view, params) {
                 throw new Error(r.body && r.body.error ? r.body.error : 'Save failed (HTTP error).');
             }
             genServerReady = !!genKey(r.body, 'llmGenerationReady');
+            genClearKey = false;
+            const keyInput = el('LlmApiKey');
+            if (keyInput) {
+                keyInput.value = '';
+                keyInput.placeholder = genKey(r.body, 'llmApiKeySet') ? '•••• saved — type to replace' : '••••••••';
+            }
             genSnapshot();
             genMarkDirty();
             refreshGenReady();
@@ -639,9 +658,19 @@ export default function (view, params) {
         section.addEventListener('keydown', function (ev) {
             if (ev.key === 'Enter' && ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) ev.preventDefault();
         });
-        section.querySelectorAll('input[type="checkbox"], input[type="text"]').forEach(function (input) {
+        section.querySelectorAll('input[type="checkbox"], input[type="text"], input[type="password"]').forEach(function (input) {
             input.addEventListener('input', function () { genMarkDirty(); refreshGenReady(); });
             input.addEventListener('change', function () { genMarkDirty(); refreshGenReady(); });
+        });
+        section.querySelectorAll('select').forEach(function (sel) {
+            sel.addEventListener('change', function () { genMarkDirty(); refreshGenReady(); });
+        });
+        const clearKeyBtn = el('afGenKeyClearBtn');
+        if (clearKeyBtn) clearKeyBtn.addEventListener('click', function () {
+            genClearKey = true;
+            const input = el('LlmApiKey');
+            if (input) { input.value = ''; input.placeholder = '••••••••'; }
+            genMarkDirty();
         });
         const probeBtn = el('afGenProbeBtn');
         if (probeBtn) probeBtn.addEventListener('click', probeGenModels);

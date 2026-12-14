@@ -99,7 +99,6 @@ public sealed class SerializationTests
                 var store = new GenerationConfigStore(dir);
                 store.Save(new GenerationConfig
                 {
-                    ExternalInferenceConsent = true,
                     GenerationEnabled = true
                 });
                 var queue = new GenerationJobQueue(dir, store, new GateFakeTimeProvider(), _ => { });

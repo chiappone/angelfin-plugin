@@ -25,9 +25,16 @@ public sealed class LlmChatClient : IDisposable
     /// </summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(120);
 
+    /// <summary>Anthropic API version header value (x-api-key auth).</summary>
+    public const string AnthropicVersion = "2023-06-01";
+
     private const int TextMaxTokens = 4096;
     private const int VisionMaxTokens = 2000;
     private const int MaxErrorBodyChars = 500;
+
+    /// <summary>True when <paramref name="provider"/> selects the Anthropic API.</summary>
+    public static bool IsAnthropic(string? provider) =>
+        string.Equals(provider?.Trim(), "anthropic", StringComparison.OrdinalIgnoreCase);
 
     private readonly HttpClient _httpClient;
     private readonly bool _ownsClient;
@@ -57,20 +64,39 @@ public sealed class LlmChatClient : IDisposable
         string apiKey,
         string systemPrompt,
         string userPrompt,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? provider = null)
     {
-        var payload = JsonSerializer.Serialize(new
+        string payload;
+        if (IsAnthropic(provider))
         {
-            model,
-            max_tokens = TextMaxTokens,
-            messages = new object[]
+            // Anthropic /v1/messages: system is a top-level string, not a message.
+            payload = JsonSerializer.Serialize(new
             {
-                new { role = "system", content = systemPrompt },
-                new { role = "user", content = userPrompt },
-            },
-        });
+                model,
+                max_tokens = TextMaxTokens,
+                system = systemPrompt,
+                messages = new object[]
+                {
+                    new { role = "user", content = userPrompt },
+                },
+            });
+        }
+        else
+        {
+            payload = JsonSerializer.Serialize(new
+            {
+                model,
+                max_tokens = TextMaxTokens,
+                messages = new object[]
+                {
+                    new { role = "system", content = systemPrompt },
+                    new { role = "user", content = userPrompt },
+                },
+            });
+        }
 
-        return SendAsync(endpointUrl, apiKey, payload, ct);
+        return SendAsync(endpointUrl, apiKey, payload, ct, provider);
     }
 
     /// <summary>
@@ -86,41 +112,81 @@ public sealed class LlmChatClient : IDisposable
         string apiKey,
         IReadOnlyList<string> imageDataUrls,
         string prompt,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? provider = null)
     {
-        var content = new List<object>(imageDataUrls.Count + 1);
-        foreach (var dataUrl in imageDataUrls)
+        object payload;
+        if (IsAnthropic(provider))
         {
-            content.Add(new { type = "image_url", image_url = new { url = dataUrl } });
+            // Anthropic image blocks: {type:"image",source:{type:"base64",media_type,data}}.
+            var content = new List<object>(imageDataUrls.Count + 1);
+            foreach (var dataUrl in imageDataUrls)
+            {
+                var (mediaType, data) = SplitDataUrl(dataUrl);
+                content.Add(new
+                {
+                    type = "image",
+                    source = new { type = "base64", media_type = mediaType, data }
+                });
+            }
+
+            content.Add(new { type = "text", text = prompt });
+
+            payload = new
+            {
+                model,
+                max_tokens = VisionMaxTokens,
+                messages = new object[]
+                {
+                    new { role = "user", content },
+                },
+            };
+        }
+        else
+        {
+            var content = new List<object>(imageDataUrls.Count + 1);
+            foreach (var dataUrl in imageDataUrls)
+            {
+                content.Add(new { type = "image_url", image_url = new { url = dataUrl } });
+            }
+
+            content.Add(new { type = "text", text = prompt });
+
+            payload = new
+            {
+                model,
+                max_tokens = VisionMaxTokens,
+                messages = new object[]
+                {
+                    new { role = "user", content },
+                },
+            };
         }
 
-        content.Add(new { type = "text", text = prompt });
-
-        var payload = JsonSerializer.Serialize(new
-        {
-            model,
-            max_tokens = VisionMaxTokens,
-            messages = new object[]
-            {
-                new { role = "user", content },
-            },
-        });
-
-        return SendAsync(endpointUrl, apiKey, payload, ct);
+        return SendAsync(endpointUrl, apiKey, JsonSerializer.Serialize(payload), ct, provider);
     }
 
-    /// <summary>Shared POST core: trailing-slash trim + /chat/completions, Bearer auth, error mapping.</summary>
-    private async Task<string> SendAsync(string endpointUrl, string apiKey, string payload, CancellationToken ct)
+    /// <summary>
+    /// Provider-aware POST core: URL and auth headers differ per provider
+    /// (OpenAI-compatible /chat/completions with Bearer auth; Anthropic
+    /// /v1/messages with x-api-key + anthropic-version), then error mapping.
+    /// </summary>
+    private async Task<string> SendAsync(
+        string endpointUrl, string apiKey, string payload, CancellationToken ct, string? provider)
     {
-        // Legacy TS: baseUrl.replace(/\/+$/, '') + '/chat/completions'.
-        var url = endpointUrl.TrimEnd('/') + "/chat/completions";
+        var anthropic = IsAnthropic(provider);
+        // OpenAI-compatible: baseUrl.TrimEnd('/') + '/chat/completions' (legacy TS).
+        // Anthropic: baseUrl + '/v1/messages' (a base already ending in /v1 is honored).
+        var trimmed = endpointUrl.TrimEnd('/');
+        var url = anthropic
+            ? (trimmed.EndsWith("/v1", StringComparison.Ordinal)
+                ? trimmed + "/messages"
+                : trimmed + "/v1/messages")
+            : trimmed + "/chat/completions";
 
         using var request = new HttpRequestMessage(HttpMethod.Post, url);
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-        if (!string.IsNullOrWhiteSpace(apiKey))
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        }
+        ApplyAuth(request, anthropic, apiKey);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(_timeout);
@@ -138,7 +204,48 @@ public sealed class LlmChatClient : IDisposable
                 $"LLM API error {(int)response.StatusCode}: {Truncate(body)}");
         }
 
-        return ExtractContent(body);
+        return anthropic ? ExtractAnthropicContent(body) : ExtractContent(body);
+    }
+
+    /// <summary>Auth headers per provider: Bearer (OpenAI-compatible) or x-api-key + version (Anthropic).</summary>
+    private static void ApplyAuth(HttpRequestMessage request, bool anthropic, string apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return;
+        }
+
+        if (anthropic)
+        {
+            request.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+            request.Headers.TryAddWithoutValidation("anthropic-version", AnthropicVersion);
+        }
+        else
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+    }
+
+    /// <summary>Splits a data URL into (mediaType, base64Data); unknown shapes fall back to image/png.</summary>
+    private static (string MediaType, string Data) SplitDataUrl(string dataUrl)
+    {
+        const string prefix = "data:";
+        if (dataUrl.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var comma = dataUrl.IndexOf(',', prefix.Length);
+            if (comma > prefix.Length)
+            {
+                var meta = dataUrl[prefix.Length..comma];
+                var semi = meta.IndexOf(';');
+                var mediaType = (semi < 0 ? meta : meta[..semi]).Trim();
+                if (mediaType.Length > 0)
+                {
+                    return (mediaType, dataUrl[(comma + 1)..]);
+                }
+            }
+        }
+
+        return ("image/png", dataUrl);
     }
 
     /// <summary>Extracts choices[0].message.content; anything else → empty string.</summary>
@@ -164,6 +271,45 @@ public sealed class LlmChatClient : IDisposable
         catch (JsonException)
         {
             // Lenient: an unparseable envelope yields '' (legacy `?? ''`).
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// Anthropic reply: concatenates the text of every
+    /// <c>content[].text</c> block; anything else → empty string.
+    /// </summary>
+    private static string ExtractAnthropicContent(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("content", out var content) &&
+                content.ValueKind == JsonValueKind.Array)
+            {
+                var text = new StringBuilder();
+                foreach (var block in content.EnumerateArray())
+                {
+                    if (block.ValueKind == JsonValueKind.Object &&
+                        block.TryGetProperty("type", out var type) &&
+                        type.ValueKind == JsonValueKind.String &&
+                        string.Equals(type.GetString(), "text", StringComparison.Ordinal) &&
+                        block.TryGetProperty("text", out var blockText) &&
+                        blockText.ValueKind == JsonValueKind.String)
+                    {
+                        text.Append(blockText.GetString());
+                    }
+                }
+
+                return text.ToString();
+            }
+        }
+        catch (JsonException)
+        {
+            // Lenient: an unparseable envelope yields ''.
         }
 
         return string.Empty;

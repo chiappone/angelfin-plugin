@@ -80,7 +80,8 @@ public sealed class VisionConfirmService
         string model,
         string endpointUrl,
         string apiKey,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? provider = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
@@ -155,7 +156,7 @@ public sealed class VisionConfirmService
             try
             {
                 reply = await _chat.CompleteVisionAsync(
-                    endpointUrl, model, apiKey, dataUrls, BuildWindowPrompt(dataUrls.Count), ct);
+                    endpointUrl, model, apiKey, dataUrls, BuildWindowPrompt(dataUrls.Count), ct, provider);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -74,7 +74,8 @@ public sealed class VisionSweepService
         string model,
         string endpointUrl,
         string apiKey,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? provider = null)
     {
         var hits = new List<VisionSweepHit>();
         if (set is null || set.IntervalMs <= 0 || set.TileWidth <= 0 || set.TileHeight <= 0 ||
@@ -101,7 +102,7 @@ public sealed class VisionSweepService
             try
             {
                 reply = await _chat.CompleteVisionAsync(
-                    endpointUrl, model, apiKey, new[] { dataUrl }, prompt, ct);
+                    endpointUrl, model, apiKey, new[] { dataUrl }, prompt, ct, provider);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

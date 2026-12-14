@@ -66,7 +66,6 @@ public sealed class GenerationRunnerTaskTests : IDisposable
         var store = new GenerationConfigStore(_dir);
         store.Save(new GenerationConfig
         {
-            ExternalInferenceConsent = enabled,
             GenerationEnabled = enabled
         });
         return store;

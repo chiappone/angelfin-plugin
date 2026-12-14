@@ -31,13 +31,15 @@ public static class LlmClassifier
         string model,
         IReadOnlyList<SubtitleCue> cues,
         IReadOnlyList<string> categories,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? apiKey = null,
+        string? provider = null)
     {
         var systemPrompt = CategoryPromptBuilder.BuildSystemPrompt();
         var userPrompt = CategoryPromptBuilder.BuildUserPrompt(cues);
 
         var reply = await client
-            .CompleteAsync(endpointUrl, model, string.Empty, systemPrompt, userPrompt, ct)
+            .CompleteAsync(endpointUrl, model, apiKey ?? string.Empty, systemPrompt, userPrompt, ct, provider)
             .ConfigureAwait(false);
 
         var cleaned = LlmResponseParser.StripThinkBlocks(reply);

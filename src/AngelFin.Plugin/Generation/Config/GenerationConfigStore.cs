@@ -14,7 +14,7 @@ public interface IGenerationConfigStore
     /// <summary>Current configuration as an immutable snapshot (clamped).</summary>
     GenerationConfig Get();
 
-    /// <summary>Persists the configuration (atomic write, clamped, consent-gated).</summary>
+    /// <summary>Persists the configuration (atomic write, clamped).</summary>
     void Save(GenerationConfig config);
 
     /// <summary>True when an explicitly-saved configuration file exists.</summary>
@@ -122,6 +122,12 @@ public sealed class GenerationConfigStore : IGenerationConfigStore
                     case "llmModel":
                         target.LlmModel = prop.Value.GetString() ?? string.Empty;
                         break;
+                    case "llmProvider":
+                        target.LlmProvider = prop.Value.GetString() ?? "openai";
+                        break;
+                    case "llmApiKey":
+                        target.LlmApiKey = prop.Value.GetString() ?? string.Empty;
+                        break;
                     case "llmModelAutoDetect":
                         target.LlmModelAutoDetect = prop.Value.GetBoolean();
                         break;
@@ -141,9 +147,6 @@ public sealed class GenerationConfigStore : IGenerationConfigStore
                         break;
                     case "subtitleFallbackEnabled":
                         target.SubtitleFallbackEnabled = prop.Value.GetBoolean();
-                        break;
-                    case "externalInferenceConsent":
-                        target.ExternalInferenceConsent = prop.Value.GetBoolean();
                         break;
                     case "generationEnabled":
                         target.GenerationEnabled = prop.Value.GetBoolean();

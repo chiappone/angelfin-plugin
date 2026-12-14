@@ -24,7 +24,7 @@ namespace AngelFin.Plugin.Tests.Api;
 /// PLG-111 (issue #50): explicit movie picker for generation —
 /// generation-search mapping (movies only, term filter, N-form ids,
 /// filter flag, latest-job join) and generation-jobs enqueue gates
-/// (enabled/consent/item/scope), dedupe and payload fields.
+/// (enabled/item/scope), dedupe and payload fields.
 /// </summary>
 public sealed class AngelFinGenerationJobsControllerTests : IDisposable
 {
@@ -82,7 +82,7 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
 
     private void EnableGeneration(Action<GenerationConfig>? configure = null)
     {
-        var config = new GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true };
+        var config = new GenerationConfig { GenerationEnabled = true };
         configure?.Invoke(config);
         new GenerationConfigStore(_genDir).Save(config);
     }
@@ -305,7 +305,6 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
         // Consent on but the toggle off — the disabled gate must fire first.
         new GenerationConfigStore(_genDir).Save(new GenerationConfig
         {
-            ExternalInferenceConsent = true,
             GenerationEnabled = false
         });
         var (controller, queue) = NewController(provisioner: DefaultProvisioner());
@@ -315,25 +314,6 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
         Assert.Equal(400, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
         Assert.Equal("generation is disabled", Body(result).GetProperty("error").GetString());
         Assert.Empty(queue.Jobs);
-    }
-
-    [Fact]
-    public void CreateJob_ConsentMissing_Returns400ConsentMessage_NotDisabledMessage()
-    {
-        // GenerationEnabled bypassing Clamp: proves the consent gate is
-        // checked explicitly and reported distinctly from "disabled".
-        var stubStore = new StubConfigStore
-        {
-            Config = new GenerationConfig { ExternalInferenceConsent = false, GenerationEnabled = true }
-        };
-        var (controller, _) = NewController(configStore: stubStore, provisioner: DefaultProvisioner());
-
-        var result = controller.CreateCore(new AngelFinGenerationJobsController.GenerationJobCreateRequest(N(MovieGuid)));
-
-        Assert.Equal(400, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
-        Assert.Equal(
-            "external-inference consent is required",
-            Body(result).GetProperty("error").GetString());
     }
 
     [Fact]

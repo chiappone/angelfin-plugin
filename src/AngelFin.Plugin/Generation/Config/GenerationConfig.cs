@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
@@ -48,17 +49,30 @@ public sealed class GenerationConfig
     public bool SubtitleFallbackEnabled { get; set; } = true;
 
     /// <summary>
-    /// External-inference consent disclosure acknowledgement (spec §6.4/§7).
-    /// Sending subtitles/frames to a user-configured external LLM endpoint is
-    /// external inference; generation cannot be enabled until this is true.
+    /// API provider the endpoint speaks: "openai" (OpenAI-compatible
+    /// /chat/completions) or "anthropic" (Anthropic /v1/messages with
+    /// x-api-key auth). Anything but "anthropic" (case-insensitive) is
+    /// treated as "openai" — see <see cref="IsAnthropic"/>.
     /// </summary>
-    [JsonPropertyName("externalInferenceConsent")]
-    public bool ExternalInferenceConsent { get; set; }
+    [JsonPropertyName("llmProvider")]
+    public string LlmProvider { get; set; } = "openai";
 
     /// <summary>
-    /// Master generation toggle. Clamped to false unless
-    /// <see cref="ExternalInferenceConsent"/> is true (consent gates the
-    /// toggle — spec acceptance criteria).
+    /// Optional API key sent with every LLM request (Bearer for
+    /// OpenAI-compatible endpoints, x-api-key for Anthropic). Persisted
+    /// server-side in this configuration document only — never copied into
+    /// filter documents, job records or API responses (spec §7).
+    /// </summary>
+    [JsonPropertyName("llmApiKey")]
+    public string LlmApiKey { get; set; } = string.Empty;
+
+    /// <summary>True when the configured provider is Anthropic.</summary>
+    [JsonIgnore]
+    public bool IsAnthropic =>
+        string.Equals(LlmProvider?.Trim(), "anthropic", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Master generation toggle.
     /// </summary>
     [JsonPropertyName("generationEnabled")]
     public bool GenerationEnabled { get; set; }
@@ -68,9 +82,9 @@ public sealed class GenerationConfig
     public bool HasLlmEndpoint => !string.IsNullOrWhiteSpace(LlmEndpointUrl);
 
     /// <summary>
-    /// True when the pipeline can run LLM-assisted generation: enabled,
-    /// consented and an endpoint configured. The wordlist-only analysis path
-    /// requires none of these (PLG-109 gate matrix).
+    /// True when the pipeline can run LLM-assisted generation: enabled and an
+    /// endpoint configured. The wordlist-only analysis path requires neither
+    /// (PLG-109 gate matrix).
     /// </summary>
     [JsonIgnore]
     public bool LlmGenerationReady => GenerationEnabled && HasLlmEndpoint;
@@ -89,26 +103,24 @@ public sealed class GenerationConfig
     {
         LlmEndpointUrl = LlmEndpointUrl,
         LlmModel = LlmModel,
+        LlmProvider = LlmProvider,
+        LlmApiKey = LlmApiKey,
         LlmModelAutoDetect = LlmModelAutoDetect,
         VisionConfirmEnabled = VisionConfirmEnabled,
         VisionSweepEnabled = VisionSweepEnabled,
         CategoryScope = new Dictionary<string, bool>(CategoryScope),
         SubtitleFallbackEnabled = SubtitleFallbackEnabled,
-        ExternalInferenceConsent = ExternalInferenceConsent,
         GenerationEnabled = GenerationEnabled
     };
 
     /// <summary>
-    /// Applies the invariants: consent gates the generation toggle and the
-    /// concurrency setting is fixed at 1 in v1 (display-only). Called on load
-    /// and before save.
+    /// Applies the invariants: the provider is normalized to
+    /// "openai"/"anthropic" and the concurrency setting is fixed at 1 in v1
+    /// (display-only). Called on load and before save.
     /// </summary>
     public void Clamp()
     {
-        if (!ExternalInferenceConsent)
-        {
-            GenerationEnabled = false;
-        }
+        LlmProvider = IsAnthropic ? "anthropic" : "openai";
 
         if (CategoryScope.Count == 0)
         {

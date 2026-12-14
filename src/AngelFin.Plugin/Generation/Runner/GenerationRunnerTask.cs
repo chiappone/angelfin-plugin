@@ -377,7 +377,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     /// draft to the Community registry as a NEW filter chain
     /// (POST api/registry/v1/filters with <c>via:"plugin"</c>), which lands
     /// PENDING_REVIEW for community review. Publishing requires the registry
-    /// to be configured (URL + token) and generation consent on; the publish
+    /// to be configured (URL + token); the publish
     /// scope gate runs before any outbound call. Failure never fails the
     /// completed job — it is logged and recorded in
     /// <see cref="GenerationJob.CommunityIngestError"/>, and the manual
@@ -396,14 +396,6 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             _logger.LogWarning(
                 "AngelFin generation job {Job}: draft NOT published to Community ({Detail}); job stays completed.",
                 job.JobId, detail);
-            return;
-        }
-
-        if (!config.ExternalInferenceConsent)
-        {
-            _logger.LogInformation(
-                "AngelFin generation job {Job}: draft NOT published to Community — external-inference consent is off.",
-                job.JobId);
             return;
         }
 

@@ -91,7 +91,7 @@
             <label for="DeviceToken">Device token</label>
             <input type="password" id="DeviceToken" placeholder="••••••••">
             <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
-            <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token and the registry URL are therefore <strong>required to generate filters</strong>. Generation external-inference consent must also be granted.</div>
+            <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token and the registry URL are therefore <strong>required to generate filters</strong>.</div>
           </div>
           <div class="field-row">
             <label for="DeviceTokenScope">Token scope</label>
@@ -154,12 +154,25 @@
           <div class="field-row check-row">
             <input type="checkbox" id="GenerationEnabled">
             <label for="GenerationEnabled">Enable generation (master toggle)</label>
-            <div class="af-callout callout-wide"><span class="callout-lead">Validation:</span> generation stays off until external-inference consent is granted below.</div>
           </div>
           <div class="field-row">
             <label for="LlmEndpointUrl">LLM endpoint URL</label>
             <input type="text" id="LlmEndpointUrl" placeholder="https://llm.example.com/v1">
-            <div class="field-hint">OpenAI-compatible base URL. Leave empty for the wordlist-only path, which needs no endpoint.</div>
+            <div class="field-hint">OpenAI-compatible base URL (OpenAI, OpenRouter, Ollama, LM Studio…) or the Anthropic API base when the provider below is Anthropic. Leave empty for the wordlist-only path, which needs no endpoint.</div>
+          </div>
+          <div class="field-row">
+            <label for="LlmProvider">API provider</label>
+            <select id="LlmProvider">
+              <option value="openai">OpenAI-compatible — /chat/completions, Bearer auth</option>
+              <option value="anthropic">Anthropic — /v1/messages, x-api-key auth</option>
+            </select>
+            <div class="field-hint">Anthropic models (claude-…) need the Anthropic provider; anything speaking the OpenAI chat-completions shape stays on OpenAI-compatible.</div>
+          </div>
+          <div class="field-row">
+            <label for="LlmApiKey">LLM API key</label>
+            <input type="password" id="LlmApiKey" placeholder="••••••••">
+            <div class="af-test-row"><button type="button" class="af-test-btn" id="afGenKeyClearBtn">Clear saved key</button></div>
+            <div class="field-hint">Only needed for endpoints that require one (api.openai.com, api.anthropic.com, OpenRouter…). Leave blank to keep the saved key; it is stored server-side and never shown again.</div>
           </div>
           <div class="field-row">
             <label for="LlmModel">Model</label>
@@ -192,12 +205,7 @@
             </div>
             <div class="field-hint">Generation produces nothing for a category while it is off.</div>
           </div>
-          <div class="field-row check-row">
-            <input type="checkbox" id="ExternalInferenceConsent">
-            <label for="ExternalInferenceConsent">I consent to sending content to the endpoint above for analysis</label>
-            <div class="af-callout callout-wide"><span class="callout-lead">Disclosure:</span> with generation enabled, subtitles and video frames are sent to the LLM endpoint above — content leaves this server. Completed filters are <strong>published automatically</strong> to the Community registry for review (they land PENDING_REVIEW), so a Community URL and a publish-scoped device token are required before generation can run. Nothing is sent while generation is off.</div>
-          </div>
-          <div class="field-hint">Generation runs one job at a time.</div>
+          <div class="field-hint">Generation runs one job at a time. Subtitles and video frames are sent to the configured LLM endpoint while generation runs, and completed filters are published automatically to the Community registry.</div>
           <div id="afGenSaveBar">
             <span id="AfGenStatus"></span>
             <button type="button" id="afGenSaveBtn" disabled>Save generation settings</button>
@@ -324,7 +332,7 @@
 #AngelFinSettingsPage input[type="checkbox"]:checked::after { content: '✓'; position: absolute; inset: 0; color: #04121a; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 #AngelFinSettingsPage .check-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 #AngelFinSettingsPage .check-row > label { margin: 0 !important; font-weight: 500 !important; cursor: pointer; }
-#AngelFinSettingsPage .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; max-width: var(--af-col); }
+#AngelFinSettingsPage .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 10px; max-width: var(--af-col); }
 #AngelFinSettingsPage .num-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; max-width: var(--af-col); }
 #AngelFinSettingsPage .num-grid .field-row { margin-bottom: 0; }
 #AngelFinSettingsPage .num-grid input { max-width: none !important; }

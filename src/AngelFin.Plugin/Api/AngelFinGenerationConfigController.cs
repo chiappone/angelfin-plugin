@@ -23,9 +23,9 @@ public static class AngelFinGenerationConfigRuntime
 /// <summary>
 /// Generation configuration API (PLG-108, spec §6.4): read/write the server
 /// generation settings and run the LLM model auto-detect probe. Bodies are
-/// accepted as either form fields (settings page) or JSON. API keys are
-/// accepted for the probe request only — never persisted and never echoed in
-/// any response. Nothing from this configuration is copied into filter
+/// accepted as either form fields (settings page) or JSON. The LLM API key is
+/// persisted only in the generation-config document, is never echoed back in
+/// any response, and nothing from this configuration is copied into filter
 /// documents (spec §7).
 /// </summary>
 [ApiController]
@@ -69,7 +69,8 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
     /// <summary>
     /// Model auto-detect probe: tests the endpoint from the CURRENT form
     /// values (may be unsaved). An optional apiKey is used for this request
-    /// only and never persisted or echoed.
+    /// only and never persisted or echoed; when omitted, the SAVED key (if
+    /// any) is used so the probe works without re-entering it.
     /// </summary>
     [HttpPost("generation-config/models")]
     public async Task<IActionResult> ProbeModels()
@@ -82,8 +83,14 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
 
         fields.TryGetValue("baseUrl", out var baseUrl);
         fields.TryGetValue("apiKey", out var apiKey);
+        fields.TryGetValue("provider", out var provider);
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            apiKey = AngelFinGenerationConfigRuntime.ConfigStore?.Get().LlmApiKey;
+        }
+
         var probe = AngelFinGenerationConfigRuntime.ProbeFactory();
-        var result = await probe.ProbeAsync(baseUrl ?? string.Empty, apiKey).ConfigureAwait(false);
+        var result = await probe.ProbeAsync(baseUrl ?? string.Empty, apiKey, provider: provider).ConfigureAwait(false);
 
         // camelCase for the settings-page JS; the API key is never included.
         return Ok(new
@@ -98,7 +105,7 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
 
     /// <summary>
     /// Core save logic shared by the action and tests. Returns false with a
-    /// message when the request violates a gate (e.g. consent required).
+    /// message when the request violates validation.
     /// </summary>
     [NonAction]
     public bool TryApply(GenerationConfig config, IReadOnlyDictionary<string, string> fields, out string? error)
@@ -126,6 +133,25 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
         if (fields.TryGetValue("llmModel", out var model))
         {
             config.LlmModel = model.Trim();
+        }
+
+        if (fields.TryGetValue("llmProvider", out var provider) && !string.IsNullOrWhiteSpace(provider))
+        {
+            config.LlmProvider = provider.Trim();
+        }
+
+        // The API key is only overwritten when a non-empty value is supplied —
+        // a blank field keeps the saved key (the UI never echoes it back).
+        if (fields.TryGetValue("llmApiKey", out var apiKey))
+        {
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                config.LlmApiKey = apiKey.Trim();
+            }
+            else if (fields.ContainsKey("llmApiKeyClear"))
+            {
+                config.LlmApiKey = string.Empty;
+            }
         }
 
         if (fields.TryGetValue("llmModelAutoDetect", out var auto))
@@ -165,25 +191,9 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
             }
         }
 
-        // Consent must be applied before the generation toggle so a single
-        // request can grant consent and enable generation together.
-        if (fields.TryGetValue("externalInferenceConsent", out var consent))
-        {
-            config.ExternalInferenceConsent = ParseBool(consent, config.ExternalInferenceConsent);
-        }
-
-        // Consent gates the generation toggle: enabling generation without
-        // consent is rejected outright so the admin sees why.
         if (fields.TryGetValue("generationEnabled", out var enabled))
         {
-            var wantsEnabled = ParseBool(enabled, config.GenerationEnabled);
-            if (wantsEnabled && !config.ExternalInferenceConsent)
-            {
-                error = "External-inference consent is required before generation can be enabled.";
-                return false;
-            }
-
-            config.GenerationEnabled = wantsEnabled;
+            config.GenerationEnabled = ParseBool(enabled, config.GenerationEnabled);
         }
 
         // "generationConcurrency" is display-only and fixed at 1 in v1 —
@@ -261,12 +271,13 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
     {
         llmEndpointUrl = config.LlmEndpointUrl,
         llmModel = config.LlmModel,
+        llmProvider = config.LlmProvider,
+        llmApiKeySet = !string.IsNullOrWhiteSpace(config.LlmApiKey),
         llmModelAutoDetect = config.LlmModelAutoDetect,
         visionConfirmEnabled = config.VisionConfirmEnabled,
         visionSweepEnabled = config.VisionSweepEnabled,
         categoryScope = config.CategoryScope,
         subtitleFallbackEnabled = config.SubtitleFallbackEnabled,
-        externalInferenceConsent = config.ExternalInferenceConsent,
         generationEnabled = config.GenerationEnabled,
         generationConcurrency = GenerationConfig.FixedConcurrency,
         llmGenerationReady = config.LlmGenerationReady,

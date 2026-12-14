@@ -60,7 +60,7 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
     private GenerationJobQueue NewQueueWithCompletedDraft()
     {
         var store = new GenerationConfigStore(_dir);
-        store.Save(new GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+        store.Save(new GenerationConfig { GenerationEnabled = true });
         var queue = new GenerationJobQueue(_dir, store, new FakeTimeProvider(), _ => { });
         var (job, created) = queue.Enqueue(new GenerationJobRequest("item1", "edition-a", ["language"]), "fp1");
         Assert.True(created);

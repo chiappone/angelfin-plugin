@@ -77,7 +77,6 @@ public sealed class StrandedRunningJobRecoveryTests : IDisposable
         var store = new GenerationConfigStore(_dir);
         store.Save(new GenerationConfig
         {
-            ExternalInferenceConsent = true,
             GenerationEnabled = true
         });
         return store;

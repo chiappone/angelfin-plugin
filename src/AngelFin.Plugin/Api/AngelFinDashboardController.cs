@@ -722,11 +722,11 @@ public sealed class AngelFinDashboardController : ControllerBase
 </script>");
     }
 
-    /// <summary>PLG-105 disclosure notes (local-only default, consent-gated ingest).</summary>
+    /// <summary>PLG-105 disclosure notes (local-only default, auto-publish on completion).</summary>
     private static void AppendCommunityNotes(StringBuilder html)
     {
         html.Append("<p class='muted'>Local-only by default: nothing is sent to the Community registry unless a Community URL and its credentials are configured (Settings → Connection). ")
-            .Append("Finished generation drafts are ingested to Community only when external-inference consent is granted — external ingest is OFF by default, and ingest failure never fails a generation job.</p>");
+            .Append("Finished generation drafts are published to Community automatically — publication failure never fails a generation job.</p>");
     }
 
     /// <summary>

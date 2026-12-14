@@ -39,7 +39,7 @@ public sealed class AngelFinGenerationConfigControllerTests : IDisposable
              "visionConfirmEnabled":false,"visionSweepEnabled":false,
              "subtitleFallbackEnabled":false,
              "categoryScope":{"language":true,"violence":false},
-             "externalInferenceConsent":true,"generationEnabled":true}
+             "generationEnabled":true}
             """;
         using var content = new StringContent(body, Encoding.UTF8, "application/json");
         controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
@@ -62,25 +62,11 @@ public sealed class AngelFinGenerationConfigControllerTests : IDisposable
     }
 
     [Fact]
-    public async Task Save_WithoutConsent_RejectsGenerationToggle()
-    {
-        var controller = NewController();
-        using var content = new StringContent("""{"generationEnabled":true}""", Encoding.UTF8, "application/json");
-        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
-
-        var result = await controller.SaveConfig();
-
-        var bad = Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Contains("consent", JsonSerializer.Serialize(bad.Value), StringComparison.OrdinalIgnoreCase);
-        Assert.False(AngelFinGenerationConfigRuntime.ConfigStore!.Get().GenerationEnabled);
-    }
-
-    [Fact]
-    public async Task Save_WithConsentAndToggleTogether_Succeeds()
+    public async Task Save_ToggleAlone_Succeeds()
     {
         var controller = NewController();
         using var content = new StringContent(
-            """{"externalInferenceConsent":true,"generationEnabled":true,"llmEndpointUrl":"http://llm/v1"}""",
+            """{"generationEnabled":true,"llmEndpointUrl":"http://llm/v1"}""",
             Encoding.UTF8, "application/json");
         controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
 
@@ -90,6 +76,34 @@ public sealed class AngelFinGenerationConfigControllerTests : IDisposable
         var config = AngelFinGenerationConfigRuntime.ConfigStore!.Get();
         Assert.True(config.GenerationEnabled);
         Assert.True(config.LlmGenerationReady);
+    }
+
+    [Fact]
+    public async Task Save_ApiKey_IsPersistedButNeverEchoed()
+    {
+        var controller = NewController();
+        using var content = new StringContent(
+            """{"llmApiKey":"sk-secret","llmProvider":"anthropic","llmEndpointUrl":"https://api.anthropic.com"}""",
+            Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(content);
+
+        var ok = Assert.IsType<OkObjectResult>(await controller.SaveConfig());
+        var read = JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Serialize(ok.Value));
+        Assert.Equal("anthropic", read.GetProperty("llmProvider").GetString());
+        Assert.True(read.GetProperty("llmApiKeySet").GetBoolean());
+        Assert.False(read.TryGetProperty("llmApiKey", out _));
+        Assert.Equal("sk-secret", AngelFinGenerationConfigRuntime.ConfigStore!.Get().LlmApiKey);
+
+        // A blank key field keeps the saved key; an explicit clear drops it.
+        using var keep = new StringContent("""{"llmApiKey":""}""", Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(keep);
+        await controller.SaveConfig();
+        Assert.Equal("sk-secret", AngelFinGenerationConfigRuntime.ConfigStore.Get().LlmApiKey);
+
+        using var clear = new StringContent("""{"llmApiKey":"","llmApiKeyClear":"true"}""", Encoding.UTF8, "application/json");
+        controller.ControllerContext.HttpContext = HttpTestContext.WithBody(clear);
+        await controller.SaveConfig();
+        Assert.Equal(string.Empty, AngelFinGenerationConfigRuntime.ConfigStore.Get().LlmApiKey);
     }
 
     [Fact]
@@ -132,7 +146,7 @@ public sealed class AngelFinGenerationConfigControllerTests : IDisposable
         controller.ControllerContext.HttpContext = HttpTestContext.WithForm(new Dictionary<string, string>
         {
             ["llmModel"] = "m1",
-            ["externalInferenceConsent"] = "true"
+            ["llmProvider"] = "anthropic"
         });
 
         Assert.IsType<OkObjectResult>(await controller.SaveConfig());

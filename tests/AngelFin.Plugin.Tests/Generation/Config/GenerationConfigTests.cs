@@ -14,7 +14,7 @@ public sealed class GenerationConfigTests
         Assert.True(config.VisionConfirmEnabled);
         Assert.True(config.VisionSweepEnabled);
         Assert.True(config.SubtitleFallbackEnabled);
-        Assert.False(config.ExternalInferenceConsent);
+        Assert.Equal("openai", config.LlmProvider);
         Assert.False(config.GenerationEnabled);
         Assert.Equal(1, GenerationConfig.FixedConcurrency);
         // Category scope covers all five categories by default.
@@ -23,24 +23,24 @@ public sealed class GenerationConfigTests
     }
 
     [Fact]
-    public void Clamp_ConsentGatesGenerationToggle()
+    public void Clamp_NormalizesProvider()
     {
-        var config = new GenerationConfig
-        {
-            ExternalInferenceConsent = false,
-            GenerationEnabled = true
-        };
+        var config = new GenerationConfig { LlmProvider = "Anthropic" };
         config.Clamp();
+        Assert.Equal("anthropic", config.LlmProvider);
+        Assert.True(config.IsAnthropic);
 
-        Assert.False(config.GenerationEnabled);
+        var other = new GenerationConfig { LlmProvider = "ollama" };
+        other.Clamp();
+        Assert.Equal("openai", other.LlmProvider);
+        Assert.False(other.IsAnthropic);
     }
 
     [Fact]
-    public void Clamp_ConsentedGenerationStaysEnabled()
+    public void Clamp_EnabledGenerationStaysEnabled()
     {
         var config = new GenerationConfig
         {
-            ExternalInferenceConsent = true,
             GenerationEnabled = true
         };
         config.Clamp();
@@ -50,11 +50,10 @@ public sealed class GenerationConfigTests
     }
 
     [Fact]
-    public void LlmGenerationReady_RequiresEndpointConsentAndToggle()
+    public void LlmGenerationReady_RequiresEndpointAndToggle()
     {
         var config = new GenerationConfig
         {
-            ExternalInferenceConsent = true,
             GenerationEnabled = true,
             LlmEndpointUrl = "http://localhost:11434/v1"
         };
@@ -70,15 +69,18 @@ public sealed class GenerationConfigTests
         {
             LlmEndpointUrl = "http://llm.example/v1",
             LlmModel = "qwen3",
-            ExternalInferenceConsent = true,
+            LlmProvider = "anthropic",
+            LlmApiKey = "sk-test",
             GenerationEnabled = true
         };
 
         var snapshot = original.Clone();
         snapshot.CategoryScope["violence"] = false;
         snapshot.LlmModel = "changed";
+        snapshot.LlmApiKey = "changed";
 
         Assert.Equal("qwen3", original.LlmModel);
+        Assert.Equal("sk-test", original.LlmApiKey);
         Assert.True(original.CategoryScope["violence"]);
     }
 

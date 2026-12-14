@@ -50,7 +50,6 @@ public sealed class CommunityPublishHookTests : IDisposable
         var store = new GenerationConfigStore(_dir);
         store.Save(new GenerationConfig
         {
-            ExternalInferenceConsent = consent,
             GenerationEnabled = consent
         });
         return store;
@@ -210,27 +209,6 @@ public sealed class CommunityPublishHookTests : IDisposable
         // Draft stays on disk exactly as produced.
         Assert.True(File.Exists(finished.DraftPath));
         Assert.Equal(DraftJson, File.ReadAllText(finished.DraftPath!));
-    }
-
-    [Fact]
-    public async Task ConsentOff_MakesZeroHttpCalls_EvenWhenConfigured()
-    {
-        // The job is enqueued while generation is enabled; consent is then
-        // revoked before the runner picks the job up.
-        var queue = NewQueue();
-        var job = EnqueueOne(queue);
-        var consentOffStore = new GenerationConfigStore(_dir);
-        consentOffStore.Save(new GenerationConfig { ExternalInferenceConsent = false, GenerationEnabled = false });
-        var (client, handler) = NewClient();
-
-        await NewRunner(queue, store: consentOffStore, communityClientFactory: () => client)
-            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
-
-        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
-        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
-        Assert.Null(finished.CommunityDraftId);
-        Assert.Null(finished.CommunityIngestError);
-        Assert.Empty(handler.Requests);
     }
 
     [Fact]

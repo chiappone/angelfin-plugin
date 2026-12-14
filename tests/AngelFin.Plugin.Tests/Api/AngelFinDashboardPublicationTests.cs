@@ -78,7 +78,7 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
             var draftPath = Path.Combine(_dir, "draft.json");
             File.WriteAllText(draftPath, """{"schemaVersion":1,"work":{"title":"Movie","year":2021},"entries":[]}""");
             var store = new AngelFin.Plugin.Generation.Config.GenerationConfigStore(genDir);
-            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { GenerationEnabled = true });
             var queue = new AngelFin.Plugin.Generation.Runner.GenerationJobQueue(genDir, store, new Generation.Runner.FakeTimeProvider(), _ => { });
             var enqueued = queue.Enqueue(new AngelFin.Plugin.Generation.Runner.GenerationJobRequest("item1", null, ["language"]), "fp");
             var job = enqueued.Job;
@@ -116,7 +116,7 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
             var draftPath = Path.Combine(_dir, "draft-failed.json");
             File.WriteAllText(draftPath, """{"schemaVersion":1,"work":{"title":"Movie","year":2021},"entries":[]}""");
             var store = new AngelFin.Plugin.Generation.Config.GenerationConfigStore(genDir);
-            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { GenerationEnabled = true });
             var queue = new AngelFin.Plugin.Generation.Runner.GenerationJobQueue(genDir, store, new Generation.Runner.FakeTimeProvider(), _ => { });
             var enqueued = queue.Enqueue(new AngelFin.Plugin.Generation.Runner.GenerationJobRequest("item1", null, ["language"]), "fp");
             var job = enqueued.Job;
@@ -150,7 +150,7 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
             var draftPath = Path.Combine(_dir, "draft-legacy.json");
             File.WriteAllText(draftPath, """{"schemaVersion":1,"work":{"title":"Movie","year":2021},"entries":[]}""");
             var store = new AngelFin.Plugin.Generation.Config.GenerationConfigStore(genDir);
-            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+            store.Save(new AngelFin.Plugin.Generation.Config.GenerationConfig { GenerationEnabled = true });
             var queue = new AngelFin.Plugin.Generation.Runner.GenerationJobQueue(genDir, store, new Generation.Runner.FakeTimeProvider(), _ => { });
             var enqueued = queue.Enqueue(new AngelFin.Plugin.Generation.Runner.GenerationJobRequest("item1", null, ["language"]), "fp");
             var job = enqueued.Job;

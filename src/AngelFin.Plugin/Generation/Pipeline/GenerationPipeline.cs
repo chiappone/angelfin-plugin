@@ -29,7 +29,7 @@ namespace AngelFin.Plugin.Generation.Pipeline;
 /// Stages (spec §6.1/§6.3):
 ///   1. acquire-subtitles — ISubtitleAcquisitionService → parsed cues
 ///   2. wordlist-classify — CPU-only wordlist path (§6.1, runs without an LLM)
-///   3. llm-classify      — optional (endpoint + consent + LLM categories)
+///   3. llm-classify      — optional (endpoint + LLM categories)
 ///   4. vision-confirm    — optional (trickplay sheets + LLM)
 ///   5. vision-sweep      — optional (trickplay sheets + LLM)
 ///   6. merge-scenes      — same-category skip merge (≤60s gap; never language/mute)
@@ -191,15 +191,13 @@ public sealed class GenerationPipeline : IGenerationPipeline
             .Where(c => !string.Equals(c, CategoryActions.Language, StringComparison.Ordinal))
             .ToList();
 
-        if (llmCategories.Count == 0 || !config.LlmGenerationReady || !config.ExternalInferenceConsent)
+        if (llmCategories.Count == 0 || !config.LlmGenerationReady)
         {
             // Wordlist-only path must produce a valid draft with no LLM
             // configured (spec §6.1) — the stage succeeds with no entries.
             var why = llmCategories.Count == 0
                 ? "no LLM categories requested"
-                : !config.LlmGenerationReady
-                    ? "no LLM endpoint configured — wordlist-only draft (§6.1)"
-                    : "external-inference consent off — LLM stage skipped";
+                : "no LLM endpoint configured — wordlist-only draft (§6.1)";
             WriteArtifact(context.WorkingDirectory, "llm.json", Array.Empty<FilterEntry>());
             return new GenerationStageOutcome(true, $"LLM classification skipped: {why}.");
         }
@@ -207,7 +205,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         var cues = RequireArtifact<SubtitleCue[]>(context.WorkingDirectory, "cues.json");
 
         var entries = await LlmClassifier.ClassifyAsync(
-            _llm, config.LlmEndpointUrl, config.LlmModel, cues, llmCategories, ct)
+            _llm, config.LlmEndpointUrl, config.LlmModel, cues, llmCategories, ct,
+            config.LlmApiKey, config.LlmProvider)
             .ConfigureAwait(false);
 
         WriteArtifact(context.WorkingDirectory, "llm.json", entries);
@@ -239,7 +238,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         }
 
         var result = await _visionConfirm.ConfirmAsync(
-            set, pre, config.LlmModel, config.LlmEndpointUrl, string.Empty, ct).ConfigureAwait(false);
+            set, pre, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
+            config.LlmProvider).ConfigureAwait(false);
 
         WriteArtifact(context.WorkingDirectory, "vision-confirm.json", result);
         return new GenerationStageOutcome(true,
@@ -269,7 +269,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         }
 
         var hits = await _visionSweep.SweepAsync(
-            set, config.LlmModel, config.LlmEndpointUrl, string.Empty, ct).ConfigureAwait(false);
+            set, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
+            config.LlmProvider).ConfigureAwait(false);
         var sweepEntries = _visionSweep.HitsToEntries(set, hits, current);
         var merged = current.Concat(sweepEntries).ToList();
 
@@ -299,7 +300,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         var visionConfirm = CanRunVision(config, out _) && config.VisionConfirmEnabled;
         var visionSweep = CanRunVision(config, out _) && config.VisionSweepEnabled;
         var vision = visionConfirm || visionSweep;
-        var llm = config.LlmGenerationReady && config.ExternalInferenceConsent;
+        var llm = config.LlmGenerationReady;
 
         var methodBits = new List<string> { "subtitles" };
         if (llm) methodBits.Add("LLM");
@@ -413,7 +414,6 @@ public sealed class GenerationPipeline : IGenerationPipeline
     private bool CanRunVision(GenerationConfig config, out string reason)
     {
         if (!config.LlmGenerationReady) { reason = "no LLM endpoint configured"; return false; }
-        if (!config.ExternalInferenceConsent) { reason = "external-inference consent off"; return false; }
         reason = string.Empty;
         return true;
     }

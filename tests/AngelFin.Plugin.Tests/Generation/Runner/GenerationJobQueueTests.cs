@@ -39,7 +39,6 @@ public sealed class GenerationJobQueueTests : IDisposable
         var store = new GenerationConfigStore(_dir);
         store.Save(new GenerationConfig
         {
-            ExternalInferenceConsent = generationEnabled,
             GenerationEnabled = generationEnabled
         });
         return store;

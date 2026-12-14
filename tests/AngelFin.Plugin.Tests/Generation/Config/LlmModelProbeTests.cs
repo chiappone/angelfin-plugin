@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http;
+using System.Linq;
 using System.Text;
+using AngelFin.Plugin.Generation.Analysis.Llm;
 using AngelFin.Plugin.Generation.Config;
 
 namespace AngelFin.Plugin.Tests.Generation.Config;
@@ -50,6 +52,40 @@ public sealed class LlmModelProbeTests
         await ProbeWith(handler).ProbeAsync("http://localhost:11434/v1");
 
         Assert.Null(handler.LastRequest!.Headers.Authorization);
+    }
+
+    [Fact]
+    public async Task Probe_Anthropic_UsesV1ModelsAndXApiKeyAuth()
+    {
+        var handler = new FakeLlmHandler
+        {
+            Responder = _ => FakeLlmHandler.Json("""{"data":[{"id":"claude-sond"}]}""")
+        };
+
+        var result = await ProbeWith(handler).ProbeAsync(
+            "https://api.anthropic.com", "sk-a", provider: "anthropic");
+
+        Assert.True(result.Ok);
+        Assert.Equal(["claude-sond"], result.Models);
+        Assert.Equal("claude-sond", result.SelectedModel);
+        var request = handler.LastRequest!;
+        Assert.Equal("https://api.anthropic.com/v1/models", request.RequestUri!.ToString());
+        Assert.Null(request.Headers.Authorization);
+        Assert.Equal("sk-a", request.Headers.GetValues("x-api-key").Single());
+        Assert.Equal(LlmChatClient.AnthropicVersion, request.Headers.GetValues("anthropic-version").Single());
+    }
+
+    [Fact]
+    public async Task Probe_Anthropic_BaseEndingInV1_IsHonored()
+    {
+        var handler = new FakeLlmHandler
+        {
+            Responder = _ => FakeLlmHandler.Json("""{"data":[{"id":"claude-x"}]}""")
+        };
+
+        await ProbeWith(handler).ProbeAsync("https://proxy.local/v1/", "sk-a", provider: "anthropic");
+
+        Assert.Equal("https://proxy.local/v1/models", handler.LastRequest!.RequestUri!.ToString());
     }
 
     [Fact]

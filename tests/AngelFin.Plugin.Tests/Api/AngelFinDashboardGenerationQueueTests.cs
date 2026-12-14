@@ -41,7 +41,7 @@ public sealed class AngelFinDashboardGenerationQueueTests : IDisposable
     private void SeedJob(string? localFilterId, string? localDeployError)
     {
         var store = new GenerationConfigStore(_generationDir, _ => { });
-        store.Save(new GenerationConfig { ExternalInferenceConsent = true, GenerationEnabled = true });
+        store.Save(new GenerationConfig { GenerationEnabled = true });
         var queue = new GenerationJobQueue(_generationDir, store, new FakeTimeProvider(), _ => { });
         var (job, created) = queue.Enqueue(
             new GenerationJobRequest("a1b2c3d4e5f60718293a4b5c6d7e8f90", null, ["language"]), "fp1");
