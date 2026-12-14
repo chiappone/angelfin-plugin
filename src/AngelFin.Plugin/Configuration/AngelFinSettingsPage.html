@@ -99,13 +99,13 @@
             <label for="RegistryBaseUrl">Community registry base URL</label>
             <input type="text" id="RegistryBaseUrl" placeholder="https://registry.example.com">
             <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="registry" data-test-input="RegistryBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-registry"></span></div>
-            <div class="field-hint">Used for match lookups, deploying approved Community filters, and publishing drafts. Leave empty for local-only mode — the plugin then makes zero Community requests.</div>
+            <div class="field-hint">Used for match lookups, deploying approved Community filters, and the automatic publishing of generated filters. Leave empty to disable generation — a Community URL and token are required to generate filters.</div>
           </div>
           <div class="field-row">
             <label for="DeviceToken">Device token</label>
             <input type="password" id="DeviceToken" placeholder="••••••••">
             <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
-            <div class="af-callout"><span class="callout-lead">Disclosure:</span> ingesting generated drafts to the Community registry is <strong>off by default</strong> — it happens only when a Community URL and this token are configured AND generation external-inference consent is granted.</div>
+            <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token and the registry URL are therefore <strong>required to generate filters</strong>. Generation external-inference consent must also be granted.</div>
           </div>
           <div class="field-row">
             <label for="DeviceTokenScope">Token scope</label>
@@ -209,7 +209,7 @@
           <div class="field-row check-row">
             <input type="checkbox" id="ExternalInferenceConsent">
             <label for="ExternalInferenceConsent">I consent to sending content to the endpoint above for analysis</label>
-            <div class="af-callout callout-wide"><span class="callout-lead">Disclosure:</span> with generation enabled, subtitles and video frames are sent to the LLM endpoint above — content leaves this server. Ingesting generated drafts to the Community registry is <strong>off by default</strong> — it happens only when a Community URL and device token are configured AND you explicitly publish. Nothing is sent while generation is off.</div>
+            <div class="af-callout callout-wide"><span class="callout-lead">Disclosure:</span> with generation enabled, subtitles and video frames are sent to the LLM endpoint above — content leaves this server. Completed filters are <strong>published automatically</strong> to the Community registry for review (they land PENDING_REVIEW), so a Community URL and a publish-scoped device token are required before generation can run. Nothing is sent while generation is off.</div>
           </div>
           <div class="field-hint">Generation runs one job at a time.</div>
           <div id="afGenSaveBar">

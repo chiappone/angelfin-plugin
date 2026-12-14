@@ -11,6 +11,7 @@ using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Scheduling;
+using AngelFin.Plugin.Security;
 using Microsoft.Extensions.Logging;
 
 namespace AngelFin.Plugin.Generation.Runner;
@@ -62,6 +63,15 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     private readonly IGenerationItemProvisioner? _itemProvisioner;
 
     /// <summary>
+    /// PLG-053-style publish scope gate for the auto-publish: resolves the
+    /// configured device token (with its scope) when wired, null otherwise
+    /// (tests) — a null resolver skips the gate, a wired resolver fails
+    /// closed (no outbound call) on an absent or read-only token.
+    /// </summary>
+    private readonly Func<Security.DeviceToken?>? _publishTokenResolver;
+    private readonly ICommunityPublicationStore? _publicationStore;
+
+    /// <summary>
     /// Local auto-deploy: the plugin's filter data directory
     /// (<c>&lt;dataPath&gt;/angelfin/filters</c>) or null when unknown — a null
     /// directory skips local deployment entirely (draft stays in the job
@@ -80,7 +90,9 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         ILogger<GenerationRunnerTask> logger,
         Func<ICommunityDraftClient?>? communityClientFactory = null,
         IGenerationItemProvisioner? itemProvisioner = null,
-        string? filterDataDirectory = null)
+        string? filterDataDirectory = null,
+        Func<Security.DeviceToken?>? publishTokenResolver = null,
+        ICommunityPublicationStore? publicationStore = null)
     {
         _queue = queue ?? throw new ArgumentNullException(nameof(queue));
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
@@ -91,6 +103,8 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _communityClientFactory = communityClientFactory;
         _itemProvisioner = itemProvisioner;
+        _publishTokenResolver = publishTokenResolver;
+        _publicationStore = publicationStore;
         _filterDataDirectory = filterDataDirectory;
         _deployer = new GenerationDraftDeployer(logger);
     }
@@ -99,7 +113,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     public string Key => TaskKey;
     public string Description =>
         "Runs queued generation jobs (wordlist/LLM/vision pipeline) for the AngelFin plugin. " +
-        "Serialized and idle priority; stays on this server — never uploaded.";
+        "Serialized and idle priority; completed filters are auto-published to the Community registry for review.";
     public string Category => "AngelFin";
 
     /// <summary>Run shortly after startup (drains interrupted jobs) and then poll the queue.</summary>
@@ -296,11 +310,12 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 // and recorded on the job record.
                 DeployDraftLocally(current, outcome.DraftPath);
 
-                // PLG-105: Community ingest of the finished draft. Never fails
-                // the job — failures are logged and recorded on the job record;
-                // local-only mode (registry not configured / no consent) makes
-                // zero outbound calls and the draft stays on disk as-is.
-                await IngestDraftToCommunityAsync(current, config, outcome.DraftPath, cancellationToken)
+                // Community auto-publish: the completed draft is published to
+                // the Community registry for review (PENDING_REVIEW) as part
+                // of the flow — publishing is not an optional extra step.
+                // Never fails the job — failures are logged and recorded on
+                // the job record so the manual Publish action can retry.
+                await PublishDraftToCommunityAsync(current, config, outcome.DraftPath, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -335,7 +350,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         var outcome = _deployer.Deploy(draftPath, _filterDataDirectory, item);
         if (outcome.Ok && outcome.FilterId is not null)
         {
-            _queue.Update(job with
+            UpdateJob(job.JobId, j => j with
             {
                 LocalFilterId = outcome.FilterId,
                 LocalDeployError = null
@@ -349,7 +364,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         else
         {
             var detail = outcome.Error ?? "local deployment failed";
-            _queue.Update(job with { LocalDeployError = detail });
+            UpdateJob(job.JobId, j => j with { LocalDeployError = detail });
             _logger.LogWarning(
                 "AngelFin generation job {Job}: local filter deployment failed ({Detail}); job stays completed and the draft remains on disk.",
                 job.JobId,
@@ -358,28 +373,58 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     }
 
     /// <summary>
-    /// PLG-105: when the Community registry is configured (URL + token) and
-    /// generation consent is on, ingests the finished draft and records the
-    /// returned draftId/filterId on the job record. Ingest failure never fails
-    /// the completed job — it is logged and recorded in
-    /// <see cref="GenerationJob.CommunityIngestError"/>.
+    /// Community auto-publish of the finished draft: publishes the mapped
+    /// draft to the Community registry as a NEW filter chain
+    /// (POST api/registry/v1/filters with <c>via:"plugin"</c>), which lands
+    /// PENDING_REVIEW for community review. Publishing requires the registry
+    /// to be configured (URL + token) and generation consent on; the publish
+    /// scope gate runs before any outbound call. Failure never fails the
+    /// completed job — it is logged and recorded in
+    /// <see cref="GenerationJob.CommunityIngestError"/>, and the manual
+    /// Publish action can retry.
     /// </summary>
-    private async Task IngestDraftToCommunityAsync(
+    private async Task PublishDraftToCommunityAsync(
         GenerationJob job, GenerationConfig config, string draftPath, CancellationToken cancellationToken)
     {
         var client = _communityClientFactory?.Invoke();
         if (client is null)
         {
-            // Local-only mode: draft stays on disk exactly as before — no HTTP.
+            // Registry not configured (e.g. configuration changed mid-run):
+            // disclosed on the job record, zero HTTP.
+            var detail = "community registry not configured (URL/token missing) — draft not published";
+            UpdateJob(job.JobId, j => j with { CommunityIngestError = detail });
+            _logger.LogWarning(
+                "AngelFin generation job {Job}: draft NOT published to Community ({Detail}); job stays completed.",
+                job.JobId, detail);
             return;
         }
 
         if (!config.ExternalInferenceConsent)
         {
             _logger.LogInformation(
-                "AngelFin generation job {Job}: draft NOT ingested to Community — external-inference consent is off.",
+                "AngelFin generation job {Job}: draft NOT published to Community — external-inference consent is off.",
                 job.JobId);
             return;
+        }
+
+        // Publish-scope gate (PLG-053 semantics, same as the dashboard publish
+        // action): a wired resolver fails closed on an absent or read-only
+        // token BEFORE any outbound HTTP; a null resolver (tests) skips it.
+        if (_publishTokenResolver is not null)
+        {
+            try
+            {
+                ScopeGate.Require(_publishTokenResolver.Invoke(), TokenScope.Publish);
+            }
+            catch (DeviceTokenUnauthorizedException ex)
+            {
+                var detail = $"publish blocked (fail closed): {ex.Message} — no request was sent";
+                UpdateJob(job.JobId, j => j with { CommunityIngestError = detail });
+                _logger.LogWarning(
+                    "AngelFin generation job {Job}: Community publish skipped ({Detail}); job stays completed.",
+                    job.JobId, detail);
+                return;
+            }
         }
 
         string documentJson;
@@ -390,9 +435,9 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             var detail = $"draft file unreadable: {ex.Message}";
-            _queue.Update(job with { CommunityIngestError = detail });
+            UpdateJob(job.JobId, j => j with { CommunityIngestError = detail });
             _logger.LogWarning(
-                "AngelFin generation job {Job}: Community ingest skipped ({Detail}); job stays completed.",
+                "AngelFin generation job {Job}: Community publish skipped ({Detail}); job stays completed.",
                 job.JobId, detail);
             return;
         }
@@ -402,42 +447,87 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             // The registry's schema-v1 validator requires fields the assembled
             // draft intentionally lacks (filterId placeholder, work.tmdbId,
             // mediaType movie, edition.name) — map them from the item facts
-            // (found live 2026-12-11: raw draft ingest was rejected 400).
+            // (found live 2026-12-11: raw draft publish was rejected 400).
             var item = _itemProvisioner?.Resolve(job.ItemId);
             if (!CommunityIngestMapper.TryBuildIngestDocument(
-                    documentJson, item, out var ingestJson, out var mapError))
+                    documentJson, item, out var publishJson, out var mapError))
             {
-                _queue.Update(job with { CommunityIngestError = mapError });
+                UpdateJob(job.JobId, j => j with { CommunityIngestError = mapError });
                 _logger.LogWarning(
-                    "AngelFin generation job {Job}: Community ingest skipped ({Detail}); job stays completed.",
+                    "AngelFin generation job {Job}: Community publish skipped ({Detail}); job stays completed.",
                     job.JobId, mapError);
                 return;
             }
 
-            var result = await client.IngestDraftAsync(ingestJson, cancellationToken).ConfigureAwait(false);
-            _queue.Update(job with
+            var result = await client.PublishFilterAsync(publishJson, cancellationToken).ConfigureAwait(false);
+
+            // PLG-053: persist the publication identity (filterId, revision,
+            // etag, status) so it shows in the dashboard Filters section and
+            // survives restarts — same record the manual publish action writes.
+            // A persistence failure never fails the publish itself.
+            if (!string.IsNullOrWhiteSpace(result.FilterId) || !string.IsNullOrWhiteSpace(result.RevisionId))
             {
-                CommunityDraftId = result.DraftId,
+                try
+                {
+                    _publicationStore?.Record(new CommunityPublication(
+                        result.FilterId ?? string.Empty,
+                        result.RevisionId,
+                        result.Revision,
+                        result.ETag,
+                        _time.UtcNow,
+                        result.Status));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "AngelFin generation job {Job}: publication identity could not be recorded locally.",
+                        job.JobId);
+                }
+            }
+
+            UpdateJob(job.JobId, j => j with
+            {
                 CommunityFilterId = result.FilterId,
+                CommunityRevisionId = result.RevisionId,
+                CommunityRevision = result.Revision,
+                CommunityStatus = result.Status,
                 CommunityIngestError = null,
                 CommunityIngestedUtc = _time.UtcNow
             });
             _logger.LogInformation(
-                "AngelFin generation job {Job}: draft ingested to Community (draftId={DraftId}, filterId={FilterId}).",
+                "AngelFin generation job {Job}: draft published to Community (filterId={FilterId}, revisionId={RevisionId}, status={Status}).",
                 job.JobId,
-                result.DraftId,
-                result.FilterId);
+                result.FilterId,
+                result.RevisionId,
+                result.Status);
         }
         catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or InvalidOperationException or JsonException)
         {
             var detail = $"{ex.GetType().Name}: {ex.Message}";
-            _queue.Update(job with { CommunityIngestError = detail });
+            UpdateJob(job.JobId, j => j with { CommunityIngestError = detail });
             _logger.LogWarning(
                 ex,
-                "AngelFin generation job {Job}: Community ingest failed ({Detail}); job stays completed and the draft remains on disk.",
+                "AngelFin generation job {Job}: Community publish failed ({Detail}); job stays completed and the draft remains on disk.",
                 job.JobId,
                 detail);
         }
+    }
+
+    /// <summary>
+    /// Updates a job from its LATEST persisted record (not a possibly-stale
+    /// local copy): local deploy and Community publish run back-to-back after
+    /// completion and each must preserve the other's fields.
+    /// </summary>
+    private void UpdateJob(string jobId, Func<GenerationJob, GenerationJob> mutate)
+    {
+        var stored = _queue.Jobs.FirstOrDefault(j => string.Equals(j.JobId, jobId, StringComparison.Ordinal));
+        if (stored is null)
+        {
+            return; // job no longer in the store — nothing to update
+        }
+
+        _queue.Update(mutate(stored));
     }
 
     private void Fail(GenerationJob job, string detail)

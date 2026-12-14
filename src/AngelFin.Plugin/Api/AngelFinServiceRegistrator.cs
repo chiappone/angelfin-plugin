@@ -69,7 +69,12 @@ public sealed class AngelFinServiceRegistrator : IPluginServiceRegistrator
             sp => Path.Combine(
                 sp.GetRequiredService<IServerApplicationPaths>().DataPath,
                 "angelfin",
-                "filters"));
+                "filters"),
+            // Auto-publish scope gate + publication identity store (both
+            // resolved lazily from the plugin's runtime wiring — the plugin
+            // instance exists by the time the runner singleton is built).
+            sp => Api.AngelFinRuntime.PublishTokenResolver,
+            sp => Api.AngelFinRuntime.CommunityPublicationStore);
     }
 
     private static AngelFinPlugin? Plugin(IServerApplicationHost applicationHost) =>

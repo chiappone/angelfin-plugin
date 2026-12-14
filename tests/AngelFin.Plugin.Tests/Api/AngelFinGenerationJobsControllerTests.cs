@@ -41,6 +41,8 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
     private readonly string _dir;
     private readonly string _genDir;
     private readonly FilterLoader? _priorFilters;
+    private readonly Func<AngelFin.Plugin.Security.DeviceToken?>? _priorPublishTokenResolver;
+    private readonly Func<AngelFin.Plugin.Registry.ICommunityDraftClient?>? _priorDraftClientFactory;
 
     public AngelFinGenerationJobsControllerTests()
     {
@@ -53,11 +55,26 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
         AngelFinRuntime.Filters = new FilterLoader(
             NullLogger.Instance,
             new FilterLoadOptions { FilterDataDirectory = Path.Combine(_dir, "filters") });
+
+        // Community publication is mandatory for generation: wire a publish-
+        // scoped token and a (never-called) draft client so the happy-path
+        // enqueue tests pass the new fail-closed gate. Individual tests
+        // override these to exercise the gate itself.
+        _priorPublishTokenResolver = AngelFinRuntime.PublishTokenResolver;
+        _priorDraftClientFactory = AngelFinRuntime.CommunityDraftClientFactory;
+        AngelFinRuntime.PublishTokenResolver = () => new AngelFin.Plugin.Security.DeviceToken
+        {
+            Token = "test-token",
+            Scope = AngelFin.Plugin.Security.TokenScope.Publish
+        };
+        AngelFinRuntime.CommunityDraftClientFactory = () => new NeverCalledDraftClient();
     }
 
     public void Dispose()
     {
         AngelFinRuntime.Filters = _priorFilters;
+        AngelFinRuntime.PublishTokenResolver = _priorPublishTokenResolver;
+        AngelFinRuntime.CommunityDraftClientFactory = _priorDraftClientFactory;
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
@@ -295,6 +312,55 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
     }
 
     [Fact]
+    public void CreateJob_CommunityNotConfigured_Returns400_TokenRequiredMessage()
+    {
+        // The open-source flow auto-publishes every generated filter, so a
+        // missing registry URL/token blocks generation entirely — even with
+        // generation enabled and consent granted.
+        EnableGeneration();
+        AngelFinRuntime.CommunityDraftClientFactory = () => null;
+        var (controller, queue) = NewController(provisioner: DefaultProvisioner());
+
+        var result = controller.CreateCore(new AngelFinGenerationJobsController.GenerationJobCreateRequest(N(MovieGuid)));
+
+        Assert.Equal(400, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
+        Assert.Contains("required to generate filters", Body(result).GetProperty("error").GetString());
+        Assert.Empty(queue.Jobs);
+    }
+
+    [Fact]
+    public void CreateJob_ReadOnlyToken_Returns400_PublishScopeRequired()
+    {
+        EnableGeneration();
+        AngelFinRuntime.PublishTokenResolver = () => new AngelFin.Plugin.Security.DeviceToken
+        {
+            Token = "read-only",
+            Scope = AngelFin.Plugin.Security.TokenScope.Read
+        };
+        var (controller, queue) = NewController(provisioner: DefaultProvisioner());
+
+        var result = controller.CreateCore(new AngelFinGenerationJobsController.GenerationJobCreateRequest(N(MovieGuid)));
+
+        Assert.Equal(400, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
+        Assert.Contains("publish scope", Body(result).GetProperty("error").GetString());
+        Assert.Empty(queue.Jobs);
+    }
+
+    [Fact]
+    public void CreateJob_MissingToken_Returns400_PublishScopeRequired()
+    {
+        EnableGeneration();
+        AngelFinRuntime.PublishTokenResolver = () => null;
+        var (controller, queue) = NewController(provisioner: DefaultProvisioner());
+
+        var result = controller.CreateCore(new AngelFinGenerationJobsController.GenerationJobCreateRequest(N(MovieGuid)));
+
+        Assert.Equal(400, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
+        Assert.Contains("publish scope", Body(result).GetProperty("error").GetString());
+        Assert.Empty(queue.Jobs);
+    }
+
+    [Fact]
     public void CreateJob_UnknownItem_Returns404()
     {
         EnableGeneration();
@@ -383,6 +449,24 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
         public void Save(GenerationConfig config) => Config = config;
 
         public bool IsCustomized() => true;
+    }
+
+    /// <summary>Draft client that fails any actual use — the enqueue gate only checks non-null.</summary>
+    private sealed class NeverCalledDraftClient : AngelFin.Plugin.Registry.ICommunityDraftClient
+    {
+        public Task<AngelFin.Plugin.Registry.CommunityIngestResult> IngestDraftAsync(string jsonDocument, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("generation enqueue must not call Community");
+
+        public Task<AngelFin.Plugin.Registry.CommunityFetchLatestResult> FetchLatestAsync(
+            string filterId, string? cachedEtag = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("generation enqueue must not call Community");
+
+        public Task<AngelFin.Plugin.Registry.CommunityPublishResult> PublishFilterAsync(string jsonDocument, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("generation enqueue must not call Community");
+
+        public Task<AngelFin.Plugin.Registry.CommunityPublishResult> PublishRevisionAsync(
+            string filterId, string jsonDocument, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("generation enqueue must not call Community");
     }
 
     private sealed class StubProvisioner : IGenerationItemProvisioner

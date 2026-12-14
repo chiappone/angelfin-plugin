@@ -6,6 +6,8 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
+using AngelFin.Plugin.Registry;
+using AngelFin.Plugin.Security;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
@@ -28,7 +30,9 @@ namespace AngelFin.Plugin.Api;
 /// the N-form item id, production year, whether a loaded filter document
 /// covers the title and the item's latest generation job from the persisted
 /// queue. <c>POST /AngelFin/generation-jobs</c> <c>{"itemId":"…"}</c> gates
-/// on the generation configuration (enabled → consent), resolves the item via
+/// on the generation configuration (enabled → consent → Community registry
+/// URL + publish-scoped device token, the auto-publish prerequisite),
+/// resolves the item via
 /// <see cref="IGenerationItemProvisioner"/>, derives the requested categories
 /// from the configured category scope and enqueues through
 /// <see cref="GenerationJobQueue"/> with the pipeline's configuration
@@ -207,7 +211,8 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
     /// <summary>
     /// Enqueue core (public for tests; <see cref="CreateJob"/> binds the
     /// request first). Gates in order: config store → enabled → consent →
-    /// item resolvable → non-empty category scope → queue enqueue.
+    /// Community registry configured (URL + publish-scoped token, fail
+    /// closed) → item resolvable → non-empty category scope → queue enqueue.
     /// </summary>
     [NonAction]
     public IActionResult CreateCore(GenerationJobCreateRequest? request)
@@ -235,6 +240,35 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
             if (!config.ExternalInferenceConsent)
             {
                 return BadRequest(new { error = "external-inference consent is required" });
+            }
+
+            // Community publication is NOT optional (open-source flow): every
+            // generated filter is auto-published to the Community registry for
+            // review when the job completes, so generation requires a configured
+            // registry URL AND a publish-scoped device token — fail closed BEFORE
+            // the item is resolved or any job is queued. A client factory null
+            // means the registry URL or token is missing from configuration; a
+            // read-scoped/absent token fails the ScopeGate the same way the
+            // dashboard publish action does.
+            var communityClient = AngelFinRuntime.CommunityDraftClientFactory?.Invoke();
+            if (communityClient is null)
+            {
+                return BadRequest(new
+                {
+                    error = "a Community registry URL and device token are required to generate filters (generated filters are published to Community automatically) — configure them in Settings → Connection"
+                });
+            }
+
+            try
+            {
+                ScopeGate.Require(AngelFinRuntime.PublishTokenResolver?.Invoke(), TokenScope.Publish);
+            }
+            catch (DeviceTokenUnauthorizedException)
+            {
+                return BadRequest(new
+                {
+                    error = "a Community device token with publish scope is required to generate filters (generated filters are published to Community automatically) — set the token's scope to publish in Settings → Connection"
+                });
             }
 
             var provisioner = HttpContext?.RequestServices

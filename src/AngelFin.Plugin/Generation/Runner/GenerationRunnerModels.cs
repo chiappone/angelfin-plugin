@@ -74,23 +74,38 @@ public sealed record GenerationJob(
     string? DraftPath,
 
     /// <summary>
-    /// Community ingest (PLG-105): registry draft id returned by
-    /// POST api/registry/v1/ingest — set only when the completed draft was
-    /// successfully ingested to the Community registry (URL + token configured,
-    /// generation consent on). Null = local-only mode or ingest not yet attempted.
+    /// Community ingest (PLG-105, legacy): registry draft id returned by
+    /// POST api/registry/v1/ingest — only set by the pre-auto-publish flow
+    /// (jobs persisted before the flow changed). The current runner publishes
+    /// instead of ingesting and leaves this null. Kept so persisted jobs.json
+    /// entries still deserialize.
     /// </summary>
     string? CommunityDraftId = null,
 
-    /// <summary>Community ingest: filter chain id created for the ingested draft.</summary>
+    /// <summary>
+    /// Community auto-publish: filter chain id created for the published
+    /// draft (POST api/registry/v1/filters, via:"plugin" — lands
+    /// PENDING_REVIEW). Null = not yet published / publish not attempted.
+    /// </summary>
     string? CommunityFilterId = null,
 
+    /// <summary>Community auto-publish: revision id of the published revision.</summary>
+    string? CommunityRevisionId = null,
+
+    /// <summary>Community auto-publish: revision number of the published revision.</summary>
+    int? CommunityRevision = null,
+
+    /// <summary>Community auto-publish: registry status of the publication (e.g. PENDING_REVIEW).</summary>
+    string? CommunityStatus = null,
+
     /// <summary>
-    /// Community ingest: non-null when ingest was attempted but failed — the
-    /// generation job itself still completes (ingest never fails a job).
+    /// Community auto-publish: non-null when publishing was attempted but
+    /// failed — the generation job itself still completes (publish never
+    /// fails a job); the manual Publish action can retry.
     /// </summary>
     string? CommunityIngestError = null,
 
-    /// <summary>Community ingest: when the draft was successfully ingested (UTC).</summary>
+    /// <summary>Community auto-publish: when the draft was successfully published (UTC).</summary>
     DateTimeOffset? CommunityIngestedUtc = null,
 
     /// <summary>

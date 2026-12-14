@@ -638,12 +638,33 @@ public sealed class AngelFinDashboardController : ControllerBase
                 _ => ("warn", job.Status.ToString())
             };
 
-            // PLG-105: Community ingest outcome recorded by the runner.
-            var communityCell = job.CommunityIngestError is not null
-                ? $"<span class='status-pill err' title='{WebUtility.HtmlEncode(job.CommunityIngestError)}'><span class='dot'></span>ingest failed</span>"
-                : job.CommunityDraftId is not null
-                    ? $"<span class='status-pill ok'><span class='dot'></span>ingested</span> <span class='mono'>{WebUtility.HtmlEncode(job.CommunityDraftId.Length > 14 ? job.CommunityDraftId[..14] + "…" : job.CommunityDraftId)}</span>"
-                    : "<span class='muted'>local-only</span>";
+            // Community auto-publish outcome recorded by the runner. Legacy
+            // jobs persisted before the flow change still carry only the old
+            // CommunityDraftId — shown as "ingested" for those rows.
+            string communityCell;
+            if (job.CommunityIngestError is not null)
+            {
+                communityCell = $"<span class='status-pill err' title='{WebUtility.HtmlEncode(job.CommunityIngestError)}'><span class='dot'></span>publish failed</span>";
+            }
+            else if (job.CommunityFilterId is not null)
+            {
+                var communityPillClass = string.Equals(job.CommunityStatus, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase)
+                    ? "warn"
+                    : "ok";
+                var communityPillLabel = WebUtility.HtmlEncode(job.CommunityStatus ?? "published");
+                var communityId = job.CommunityRevisionId ?? job.CommunityFilterId;
+                var communityIdCell = communityId.Length > 14 ? communityId[..14] + "…" : communityId;
+                communityCell = $"<span class='status-pill {communityPillClass}'><span class='dot'></span>{communityPillLabel}</span> <span class='mono'>{WebUtility.HtmlEncode(communityIdCell)}</span>";
+            }
+            else if (job.CommunityDraftId is not null)
+            {
+                var draftIdCell = job.CommunityDraftId.Length > 14 ? job.CommunityDraftId[..14] + "…" : job.CommunityDraftId;
+                communityCell = $"<span class='status-pill ok'><span class='dot'></span>ingested</span> <span class='mono'>{WebUtility.HtmlEncode(draftIdCell)}</span>";
+            }
+            else
+            {
+                communityCell = "<span class='muted'>not published</span>";
+            }
 
             // Local auto-deploy: the filterId of the filter document written
             // into the filter data directory on completion (small mono line

@@ -58,7 +58,8 @@ public class GenerationSettingsPageTests
 
         // Consent disclosure callout matches the Connection section's callout style.
         Assert.Contains("callout-lead\">Disclosure:", settings);
-        Assert.Contains("off by default", settings);
+        // Auto-publish flow: the completed filter is published automatically.
+        Assert.Contains("published automatically", settings);
     }
 
     [Fact]

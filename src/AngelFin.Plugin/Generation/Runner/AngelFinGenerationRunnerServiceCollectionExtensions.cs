@@ -32,7 +32,9 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
         this IServiceCollection services,
         Func<IServiceProvider, string> generationDirectory,
         Func<IServiceProvider, Func<ICommunityDraftClient?>?>? communityClientFactory = null,
-        Func<IServiceProvider, string?>? filterDataDirectory = null)
+        Func<IServiceProvider, string?>? filterDataDirectory = null,
+        Func<IServiceProvider, Func<Security.DeviceToken?>?>? publishTokenResolver = null,
+        Func<IServiceProvider, ICommunityPublicationStore?>? publicationStore = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(generationDirectory);
@@ -62,7 +64,9 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
             sp.GetRequiredService<ILogger<GenerationRunnerTask>>(),
             communityClientFactory?.Invoke(sp),
             sp.GetRequiredService<IGenerationItemProvisioner>(),
-            filterDataDirectory?.Invoke(sp)));
+            filterDataDirectory?.Invoke(sp),
+            publishTokenResolver?.Invoke(sp),
+            publicationStore?.Invoke(sp)));
         services.AddAngelFinScheduledTask<GenerationRunnerTask>();
 
         return services;

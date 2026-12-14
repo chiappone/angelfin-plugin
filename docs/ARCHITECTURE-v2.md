@@ -1,8 +1,8 @@
 # AngelFin Platform Architecture & Specification
 
 > **Status:** DRAFT — for review  
-> **Version:** 0.2.4 (2026-12-10)  
-> **Supersedes:** v0.2.3 (2026-12-10)  
+> **Version:** 0.2.5 (2026-12-14)  
+> **Supersedes:** v0.2.4 (2026-12-10)  
 > **Architecture decision:** two deployable products — Plugin (execution + generation) and Community (distribution + the single UI).  
 > **Review checklist:** §12
 
@@ -48,10 +48,10 @@ The portable AngelFin Filter document (§3) connects both products. Most users n
 | Automated author | Generate filters from local subtitles and Trickplay | Plugin scheduled task + configured LLM endpoint |
 | Subtitle-only author | Generate language/dialogue filters from a local SRT | Plugin generation (subtitle-only path); no vision stages |
 | Manual author | Create or correct timestamps in a timeline editor | Community web UI (private draft or fork) |
-| Contributor | Review and explicitly publish filter metadata | Plugin + Community account |
+| Contributor | Generate filter metadata (auto-published for review) and re-publish corrected revisions | Plugin + Community device token (publish scope) |
 | Curator/moderator | Review revisions, resolve reports, verify or revoke filters | Community moderation UI |
 
-Browsing and playback should be free and near-zero-config. Private filters remain local unless deliberately published. Community accounts may save favorites and pin revisions without exposing a user's entire media library. Community-side review and fork editing (§8.1) make the web UI the platform's only editing/review surface.
+Browsing and playback should be free and near-zero-config. Private (locally-created) filters remain local only until generation publishes them for review (§6.1); manual/forked web-app drafts can remain private indefinitely. Community accounts may save favorites and pin revisions without exposing a user's entire media library. Community-side review and fork editing (§8.1) make the web UI the platform's only editing/review surface.
 
 ---
 
@@ -219,10 +219,10 @@ Suggested logical code boundaries: `angelfin-plugin`, `angelfin-community` and a
 ### 5.2 Plugin as control plane
 
 - Discover newly added/updated items and scan selected libraries via Jellyfin scheduled tasks.
-- Search Community in bounded batches before generating anything; disclose that queries reveal requested work identifiers to the registry. Provide opt-out and private/local-only mode.
+- Search Community in bounded batches before generating anything; disclose that queries reveal requested work identifiers to the registry. Provide opt-out of the search phase (generation still requires Community connectivity for the mandatory auto-publish, §6.1).
 - Match a compatible revision, fetch/cache locally and bind it to the media source.
 - If no acceptable filter exists and generation is enabled, the plugin queues a local generation job (§6). Otherwise mark the item as uncovered; playback must not be described as filtered.
-- Store private filters and local preferences; expose generation/review links and explicit publication controls.
+- Store private filters and local preferences; expose generation/review links and the manual Publish retry/revision action.
 - Serve as the playback coordinator. Playback enforcement must never block on generation work: generation runs in scheduled tasks at idle priority, one item at a time, and is cancellable.
 - Consumers require no AI endpoint or Community write token. A registry outage does not prevent use of valid cached filters; report stale status.
 
@@ -255,16 +255,15 @@ Generation is a **plugin capability** (v0.2.4): the C# plugin runs the pipeline 
 | C. Manual | Human timestamps | Human review in Community editor | Private draft |
 | D. Import | Existing JSON | Validation and edition checks | Local draft |
 
-All review, correction, preview and publication approval happens in the **Community web UI** (§8.1): the plugin submits finished drafts to the author's Community account as private drafts, edited in the browser. A draft can remain private indefinitely. Community verification is distinct from author review. Local-only mode (no Community connectivity) has no editor surface — generation can still run and the draft stays on disk; the plugin dashboard's binding-acceptance flow serves as the minimal approval gate.
+All review, correction and preview happens in the **Community web UI** (§8.1). Publication, however, is NOT a deliberate extra step: **every filter a user generates is published to Community automatically** when the job completes (v0.2.5) — machine-generated submissions land PENDING_REVIEW for community review, which is how the open-source community filter base grows. The draft is ALSO deployed locally on completion, so the generating user is enforced immediately without waiting for review. Because of the mandatory auto-publish, generation REQUIRES a configured Community registry URL and a publish-scoped device token — without them the plugin refuses to enqueue generation jobs (fail closed). Community verification remains distinct from reviewer approval.
 
 ### 6.1 Generation workflow
 
 1. Plugin discovers an item and searches Community for compatible metadata.
-2. If absent/insufficient and generation is enabled, the plugin queues a local generation job (scheduled task) with the item id, edition information and requested categories.
+2. If absent/insufficient and generation is enabled, the plugin queues a local generation job (scheduled task) with the item id, edition information and requested categories. Enqueue is gated on the Community registry URL + publish-scoped device token being configured (the auto-publish prerequisite) plus the generation/consent gates.
 3. The plugin pipeline acquires local inputs (subtitle extraction with subtitlecat fallback, Trickplay sheets from disk), runs enabled analysis, and records stage progress — surfaced in the plugin dashboard (PLG-025 Activity/Filters sections).
-4. The plugin assembles a schema-valid draft and (if Community is configured) submits it to the author's Community account as a private draft; the contributor reviews and edits it in the Community timeline editor.
-5. Plugin imports the approved draft into its local cache, binds it to the edition, and uses it for playback after local approval.
-6. Contributor optionally approves publication; the plugin submits only the filter document to Community with a scoped token. Returned revision identity is stored locally.
+4. The plugin assembles a schema-valid draft, deploys it into the local filter cache (bound to the edition, used for playback immediately), and publishes the document to Community as a NEW filter chain with the scoped device token (`via: "plugin"`). The submission lands PENDING_REVIEW — invisible to search/downloads until a reviewer approves it (§8.1). Returned publication identity (filterId, revision, ETag, status) is stored locally and shown in the dashboard; a publish failure never fails the completed job (the manual Publish action can retry).
+5. Reviewers approve/correct/reject the pending revision in the Community timeline editor; only approved revisions become visible and deployable to other users.
 
 Basic profanity analysis must run on CPU without an LLM (wordlist path). Port the existing TypeScript generation logic to C# **preserving its parsing behaviors exactly** — see §6.4. Jobs run in scheduled tasks: resumable after restart, cancellable, idempotent per media source + requested categories + pipeline configuration, serialized (one generation at a time) at idle priority so playback is never degraded. A Jellyfin restart resumes an interrupted job from its persisted stage state.
 
@@ -455,6 +454,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 
 ### Revision history
 
+- **v0.2.5 (2026-12-14):** Generation→Community flow change (open-source community growth): every generated filter is **published to Community automatically** on job completion — the plugin posts the mapped draft as a NEW filter chain (`via: "plugin"`), which lands PENDING_REVIEW for review per §8.1 — replacing the private-draft + explicit-publish flow (the private `/ingest` endpoint and manual approval step are retired for the plugin's generation path; the manual Publish action remains as a retry/revision fallback). Local auto-deploy on completion is unchanged, so the generating user is enforced without waiting for review. Because publishing is mandatory, generation now REQUIRES a configured Community registry URL and a publish-scoped device token: enqueue fails closed without them (local-only generation mode is removed). §6/§6.1 rewritten accordingly.
 - **v0.2.4:** Studio retired entirely — **two products remain**: Plugin (execution + generation) and Community (distribution + single UI). Generation pipeline moves into the C# plugin as serialized idle-priority Jellyfin scheduled tasks, reading subtitles/Trickplay from local disk and calling a user-configured LLM endpoint; §6 rewritten with normative porting rules from the legacy TypeScript pipeline (§6.3: subtitle fallback/English gate, lenient LLM JSON parsing, action contract, merge rules, validation gates) and generation configuration (§6.4). `/api/studio/v1` (old §6.3) deleted; PLG-052's Studio-client surface becomes internal. Migration: AngelFinApp retires only after plugin generation + Community review/deploy verified end-to-end.
 - **v0.2.3:** Removed the local Studio editor entirely — Studio is a headless API-only worker; the Next.js timeline component is donated to Community as the platform's single user-facing interface. Studio drafts submit to the author's Community account as private drafts, edited in the browser; the authorReviewed flag is dropped. Local-only mode (no Community) has no editor: report-only until opted in, or the plugin dashboard binding flow as minimal approval. Phase 3 roadmap updated.
 - **v0.2.2:** Studio split into headless Studio Core + optional editor UI over one private API — generation and submission need no browser. Community becomes the primary human-review surface: review-pending queue for machine-generated submissions with a Community-hosted timeline editor (approve/correct/reject), and a fork/derive model (`POST /filters/{filterId}/fork`) letting any user copy a published filter, edit timestamps privately or publish an attributed derived revision. Scope guard added: editing/review only — generation, media hosting and inference remain Studio-side. Phase 3/4 roadmap items added accordingly.

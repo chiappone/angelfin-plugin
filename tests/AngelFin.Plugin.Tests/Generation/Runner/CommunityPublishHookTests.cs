@@ -20,11 +20,13 @@ using Xunit;
 namespace AngelFin.Plugin.Tests.Generation.Runner;
 
 /// <summary>
-/// PLG-105: Community ingest hook on the generation runner — draft ingestion on
-/// job completion, ingest failure never failing the job, and local-only mode
-/// making ZERO outbound HTTP calls.
+/// Community auto-publish hook on the generation runner — every completed
+/// draft is published to the Community registry for review (PENDING_REVIEW)
+/// without a manual step, publish failure never failing the job, the publish
+/// scope gate failing closed with zero outbound HTTP, and an unconfigured
+/// registry being disclosed on the job record.
 /// </summary>
-public sealed class CommunityIngestHookTests : IDisposable
+public sealed class CommunityPublishHookTests : IDisposable
 {
     private const string DraftJson = """{"schemaVersion":1,"work":{"title":"Movie","year":2021},"entries":[]}""";
 
@@ -32,9 +34,9 @@ public sealed class CommunityIngestHookTests : IDisposable
     private readonly FakeTimeProvider _time = new();
     private readonly PluginTaskProgressRegistry _registry = new();
 
-    public CommunityIngestHookTests()
+    public CommunityPublishHookTests()
     {
-        _dir = Path.Combine(Path.GetTempPath(), "angelfin-community-hook-tests", Guid.NewGuid().ToString("N"));
+        _dir = Path.Combine(Path.GetTempPath(), "angelfin-community-publish-hook-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_dir);
     }
 
@@ -60,7 +62,9 @@ public sealed class CommunityIngestHookTests : IDisposable
     private GenerationRunnerTask NewRunner(
         GenerationJobQueue queue,
         GenerationConfigStore? store = null,
-        Func<ICommunityDraftClient?>? communityClientFactory = null)
+        Func<ICommunityDraftClient?>? communityClientFactory = null,
+        Func<DeviceToken?>? publishTokenResolver = null,
+        ICommunityPublicationStore? publicationStore = null)
     {
         return new GenerationRunnerTask(
             queue,
@@ -85,7 +89,10 @@ public sealed class CommunityIngestHookTests : IDisposable
             communityClientFactory,
             new FakeItemProvisioner(new GenerationItemInfo(
                 "item1", "Movie", 2021, "Video", 7_200_000,
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "555368" })));
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "555368" })),
+            filterDataDirectory: null,
+            publishTokenResolver,
+            publicationStore);
     }
 
     private GenerationJob EnqueueOne(GenerationJobQueue queue)
@@ -100,7 +107,7 @@ public sealed class CommunityIngestHookTests : IDisposable
         var handler = new StubCommunityHandler
         {
             Responder = _ => (status, body ??
-                """{"draftId":"d-1","filterId":"flt-1","status":"DRAFT","etag":"W/\"a1\""}""")
+                """{"filterId":"flt-1","revisionId":"rev-1","revision":1,"status":"PENDING_REVIEW","etag":"\"e1\""}""")
         };
         var http = new HttpClient(handler) { BaseAddress = new Uri("http://registry.test/") };
         JellyfinCommunityRegistryClient.ApplyTokenHeader(http, new DeviceToken { Token = "secret-token" });
@@ -108,7 +115,7 @@ public sealed class CommunityIngestHookTests : IDisposable
     }
 
     [Fact]
-    public async Task CompletionWithCommunityConfigured_IngestsDraft_AndRecordsDraftIdOnJob()
+    public async Task CompletionWithCommunityConfigured_PublishesDraft_AndRecordsPublicationOnJob()
     {
         var queue = NewQueue();
         var job = EnqueueOne(queue);
@@ -119,20 +126,44 @@ public sealed class CommunityIngestHookTests : IDisposable
 
         var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
         Assert.Equal(GenerationJobStatus.Completed, finished.Status);
-        Assert.Equal("d-1", finished.CommunityDraftId);
+        Assert.Null(finished.CommunityDraftId); // legacy ingest field stays null
         Assert.Equal("flt-1", finished.CommunityFilterId);
+        Assert.Equal("rev-1", finished.CommunityRevisionId);
+        Assert.Equal(1, finished.CommunityRevision);
+        Assert.Equal("PENDING_REVIEW", finished.CommunityStatus);
         Assert.Null(finished.CommunityIngestError);
         Assert.NotNull(finished.CommunityIngestedUtc);
 
-        // The ingest call carried the draft document inside the envelope.
+        // The publish call carried the draft document (via:"plugin") to the
+        // new-chain endpoint — machine submissions land PENDING_REVIEW.
         var request = Assert.Single(handler.Requests);
-        Assert.Equal("/api/registry/v1/ingest", request.Path);
+        Assert.Equal("/api/registry/v1/filters", request.Path);
         using var body = JsonDocument.Parse(request.Body!);
         Assert.Equal("Movie", body.RootElement.GetProperty("document").GetProperty("work").GetProperty("title").GetString());
+        Assert.Equal("plugin", body.RootElement.GetProperty("via").GetString());
     }
 
     [Fact]
-    public async Task IngestServerFailure_JobStillCompletes_WithErrorRecorded()
+    public async Task CompletionWithPublicationStore_RecordsPublicationIdentity()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var (client, _) = NewClient();
+        var storeDir = Path.Combine(_dir, "publications");
+        var store = new CommunityPublicationStore(storeDir);
+
+        await NewRunner(queue, communityClientFactory: () => client, publicationStore: store)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var publications = store.All().ToList();
+        var publication = Assert.Single(publications);
+        Assert.Equal("flt-1", publication.FilterId);
+        Assert.Equal("rev-1", publication.RevisionId);
+        Assert.Equal("PENDING_REVIEW", publication.Status);
+    }
+
+    [Fact]
+    public async Task PublishServerFailure_JobStillCompletes_WithErrorRecorded()
     {
         var queue = NewQueue();
         var job = EnqueueOne(queue);
@@ -143,10 +174,10 @@ public sealed class CommunityIngestHookTests : IDisposable
             .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
 
         var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
-        // Ingest failure must NOT fail the generation job.
+        // Publish failure must NOT fail the generation job.
         Assert.Equal(GenerationJobStatus.Completed, finished.Status);
-        Assert.Equal("/drafts/draft.json".Replace("/drafts/", string.Empty), Path.GetFileName(finished.DraftPath));
-        Assert.Null(finished.CommunityDraftId);
+        Assert.Equal("draft.json", Path.GetFileName(finished.DraftPath));
+        Assert.Null(finished.CommunityFilterId);
         Assert.NotNull(finished.CommunityIngestError);
         Assert.Contains("500", finished.CommunityIngestError);
         Assert.Single(handler.Requests);
@@ -157,7 +188,7 @@ public sealed class CommunityIngestHookTests : IDisposable
     }
 
     [Fact]
-    public async Task LocalOnlyMode_ZeroHttpCalls_AndNoCommunityFields()
+    public async Task RegistryNotConfigured_JobCompletes_WithDisclosedError_AndZeroHttpCalls()
     {
         var queue = NewQueue();
         var job = EnqueueOne(queue);
@@ -172,11 +203,11 @@ public sealed class CommunityIngestHookTests : IDisposable
         Assert.Equal(GenerationJobStatus.Completed, finished.Status);
         Assert.Null(finished.CommunityDraftId);
         Assert.Null(finished.CommunityFilterId);
-        Assert.Null(finished.CommunityIngestError);
-        Assert.Null(finished.CommunityIngestedUtc);
+        Assert.NotNull(finished.CommunityIngestError);
+        Assert.Contains("not configured", finished.CommunityIngestError);
         Assert.Empty(handler.Requests);
 
-        // Local-only: draft stays on disk exactly as today.
+        // Draft stays on disk exactly as produced.
         Assert.True(File.Exists(finished.DraftPath));
         Assert.Equal(DraftJson, File.ReadAllText(finished.DraftPath!));
     }
@@ -203,6 +234,47 @@ public sealed class CommunityIngestHookTests : IDisposable
     }
 
     [Fact]
+    public async Task ReadOnlyToken_FailsClosed_ZeroHttpCalls_WithErrorRecorded()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var (client, handler) = NewClient();
+
+        await NewRunner(
+                queue,
+                communityClientFactory: () => client,
+                publishTokenResolver: () => new DeviceToken { Token = "t", Scope = TokenScope.Read })
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.Null(finished.CommunityFilterId);
+        Assert.NotNull(finished.CommunityIngestError);
+        Assert.Contains("fail closed", finished.CommunityIngestError);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task PublishMissingToken_FailsClosed_ZeroHttpCalls_WithErrorRecorded()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var (client, handler) = NewClient();
+
+        await NewRunner(
+                queue,
+                communityClientFactory: () => client,
+                publishTokenResolver: () => null)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.Null(finished.CommunityFilterId);
+        Assert.NotNull(finished.CommunityIngestError);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
     public async Task CommunityFields_PersistAcrossQueueReload()
     {
         var queue = NewQueue();
@@ -215,7 +287,8 @@ public sealed class CommunityIngestHookTests : IDisposable
         // A fresh queue instance (e.g. dashboard section) reads the persisted job.
         var reloaded = new GenerationJobQueue(_dir, NewConfigStore(), _time, _ => { });
         var persisted = reloaded.Jobs.Single(j => j.JobId == job.JobId);
-        Assert.Equal("d-1", persisted.CommunityDraftId);
         Assert.Equal("flt-1", persisted.CommunityFilterId);
+        Assert.Equal("rev-1", persisted.CommunityRevisionId);
+        Assert.Equal("PENDING_REVIEW", persisted.CommunityStatus);
     }
 }
