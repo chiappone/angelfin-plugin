@@ -185,19 +185,8 @@ public class AngelFinEndpointsTests : IDisposable
     // ---- PLG-025: dashboard ----
 
     [Fact]
-    public void Dashboard_RendersAllFourSections_AndNoToken()
+    public void Dashboard_RendersFiltersAndGeneration_AndNoToken()
     {
-        SurfaceCandidate();
-        ActivityLog.Shared.Record(new ActivityEvent
-        {
-            TimestampUtc = DateTimeOffset.UtcNow,
-            EventType = "MUTE",
-            SessionId = "sess-1",
-            ItemTitle = "Test Movie",
-            PositionMs = 10_000,
-            ReportOnly = false
-        });
-
         var controller = new AngelFinDashboardController();
         var result = controller.Index() as ContentResult;
 
@@ -205,49 +194,20 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("text/html", result!.ContentType);
         var html = result.Content ?? string.Empty;
         Assert.Contains("<h2>Filters</h2>", html);
-        Assert.Contains("<h2>Bindings", html);
-        Assert.Contains("<h2>Preferences</h2>", html);
         Assert.Contains("<h2>Generation</h2>", html);
-        Assert.Contains("<h2>Activity</h2>", html);
-        Assert.Contains(ItemId.ToString("D"), html); // pending candidate rendered with accept/reject forms
-        Assert.Contains("bindings/accept", html);
-        Assert.Contains("prefs/save", html);
-        Assert.Contains("sess-1", html); // activity event rendered
+        // Bindings, preferences and activity were removed from the dashboard
+        // (2026-12-14, user decision) — the cards must not render.
+        Assert.DoesNotContain("<h2>Bindings", html);
+        Assert.DoesNotContain("<h2>Preferences</h2>", html);
+        Assert.DoesNotContain("<h2>Activity</h2>", html);
+        Assert.DoesNotContain("bindings/accept", html);
+        Assert.DoesNotContain("prefs/save", html);
         Assert.DoesNotContain("Token", html, StringComparison.OrdinalIgnoreCase); // no keys/tokens
 
         // Moonbase design language: stylesheet link + token-driven classes.
         Assert.Contains("/AngelFin/styles.css", html);
         Assert.Contains("topbar-logo", html);
         Assert.Contains("status-pill", html);
-        Assert.Contains("btn btn-p", html); // Moonbase-style primary buttons
-    }
-
-    [Fact]
-    public void Dashboard_MultiRevisionCandidate_RendersRevisionSelector()
-    {
-        // PLG-024 UI: when a candidate carries multiple candidate revisions the
-        // Accept form must offer them (select), not silently bind the first.
-        var multi = Guid.NewGuid();
-        PendingBindingRegistry.Shared.Surface(
-            multi, "ms-multi", 8_000_500, "999", null,
-            new[]
-            {
-                new CandidateRevision { FilterId = "fa", EditionLabel = "theatrical" },
-                new CandidateRevision { FilterId = "fb", EditionLabel = "extended" }
-            },
-            DateTimeOffset.UtcNow);
-
-        var controller = new AngelFinDashboardController();
-        var html = (controller.Index() as ContentResult)?.Content ?? string.Empty;
-
-        Assert.Contains("<select name='filterId'>", html);
-        Assert.Contains("value='fa'", html);
-        Assert.Contains("value='fb'", html);
-
-        // Single-revision candidates keep the simple hidden-input form.
-        SurfaceCandidate();
-        html = (new AngelFinDashboardController().Index() as ContentResult)?.Content ?? string.Empty;
-        Assert.Contains($"<input type='hidden' name='itemId' value='{ItemId:D}'/>", html);
     }
 
     [Fact]
@@ -386,7 +346,7 @@ public class AngelFinEndpointsTests : IDisposable
         // Dashboard inner tab bar: same nav-button idiom (inline SVG icons, no
         // icon-font ligatures), one tab per sub-page.
         Assert.Contains("id=\"afDashTabs\"", settings);
-        foreach (var tab in new[] { "overview", "filters", "bindings", "activity", "generation" })
+        foreach (var tab in new[] { "overview", "filters", "generation" })
         {
             Assert.Contains($"data-tab=\"{tab}\"", settings);
             Assert.Contains($"id=\"afTab-{tab}\"", settings);

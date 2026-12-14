@@ -5,16 +5,18 @@
 // The page hosts the plugin config form PLUS the former standalone Dashboard
 // and Generate Filters menu items, merged in as the "Dashboard" and "Generate
 // Filters" sections. The Dashboard section is further split into INNER TABS
-// (overview / filters / bindings / community / activity) — see AF_DASH_TABS.
-// The cards are LIVE SERVER-RENDERED state (filters, bindings, preferences,
-// generation queue, community, activity) built by the plugin's MVC surface
+// (overview / filters / generation) — see AF_DASH_TABS; bindings, preferences
+// and activity were removed from the dashboard (2026-12-14, user decision —
+// per-user preferences live in the Users settings section).
+// The cards are LIVE SERVER-RENDERED state (filters, generation queue) built
+// by the plugin's MVC surface
 // (GET /AngelFin and GET /AngelFin/generate). Inline scripts never execute
 // inside the Jellyfin shell (config pages are injected into the DOM via
 // innerHTML), so this module fetches that same-origin HTML, strips its
 // <script> blocks, injects the status pills + cards into the tab containers,
 // and wires every behavior here: search picker, Generate, queue polling, and
-// the plugin form posts (bindings accept/reject, prefs/save, community
-// fetch/publish/report) — kept in-shell instead of navigating away.
+// the plugin form posts (community fetch/publish/report) — kept in-shell
+// instead of navigating away.
 
 const AngelFinSettingsConfig = { pluginUniqueId: 'b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10' };
 
@@ -28,16 +30,13 @@ const AF_GEN_URL = '/AngelFin/generate';
 // Dashboard inner tabs: each /AngelFin card lands in its tab's container,
 // lazy-loaded on first activation from ONE cached stripped document.
 const AF_DASH_URL = '/AngelFin';
-const AF_DASH_TABS = ['overview', 'filters', 'bindings', 'activity', 'generation'];
+const AF_DASH_TABS = ['overview', 'filters', 'generation'];
 
 function dashTabOfCard(card) {
     const h2 = card.querySelector('.card-hd h2');
     if (!h2) return null;
     const title = h2.textContent;
     if (title.indexOf('Filters') === 0) return 'filters';
-    // Preferences ride with Bindings: both are per-user matching decisions.
-    if (title.indexOf('Bindings') === 0 || title.indexOf('Preferences') === 0) return 'bindings';
-    if (title.indexOf('Activity') === 0) return 'activity';
     // The Generation card (movie picker + job queue) is its own tab.
     if (title.indexOf('Generation') === 0) return 'generation';
     return null;
