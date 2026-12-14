@@ -325,6 +325,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         {
             var bindings = LoadAllBindings();
             var publishable = CommunityConfigured() ? ListPublishableDrafts() : [];
+            var publishableByWork = PublishableByWork(publishable);
             html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Publish</th></tr>");
             foreach (var doc in documents)
             {
@@ -342,9 +343,12 @@ public sealed class AngelFinDashboardController : ControllerBase
                     $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
 
                 var publication = publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
-                var publishableJob = publishable.FirstOrDefault(j =>
-                    string.Equals(j.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
-                    string.Equals(j.CommunityFilterId, doc.FilterId, StringComparison.Ordinal));
+                var workKey = (doc.Work.Title ?? string.Empty, doc.Work.Year);
+                var publishableJob =
+                    publishable.FirstOrDefault(j =>
+                        string.Equals(j.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
+                        string.Equals(j.CommunityFilterId, doc.FilterId, StringComparison.Ordinal))
+                    ?? publishableByWork.GetValueOrDefault(workKey);
 
                 html.Append("<tr>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
@@ -832,6 +836,52 @@ public sealed class AngelFinDashboardController : ControllerBase
         {
             return [];
         }
+    }
+
+    /// <summary>
+    /// Maps publishable draft jobs to loaded filters. Jobs written before the
+    /// LocalFilterId field existed have it null, so fall back to matching the
+    /// draft document's work title/year against the loaded filter's work.
+    /// Key is (title, year); null key = draft unreadable/unmatched.
+    /// </summary>
+    private static (string Title, int? Year)? DraftWorkKey(string? draftPath)
+    {
+        if (string.IsNullOrWhiteSpace(draftPath) || !System.IO.File.Exists(draftPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(draftPath));
+            var root = doc.RootElement;
+            var title = root.TryGetProperty("work", out var work) && work.TryGetProperty("title", out var t)
+                ? t.GetString()
+                : null;
+            int? year = root.TryGetProperty("work", out var w2) && w2.TryGetProperty("year", out var y) && y.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? y.GetInt32()
+                : null;
+            return string.IsNullOrWhiteSpace(title) ? null : (title.Trim(), year);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Dictionary<(string Title, int? Year), GenerationJob> PublishableByWork(List<GenerationJob> publishable)
+    {
+        var map = new Dictionary<(string, int?), GenerationJob>();
+        foreach (var job in publishable)
+        {
+            var key = DraftWorkKey(job.DraftPath);
+            if (key is not null && !map.ContainsKey(key.Value))
+            {
+                map[key.Value] = job;
+            }
+        }
+
+        return map;
     }
 
     /// <summary>
