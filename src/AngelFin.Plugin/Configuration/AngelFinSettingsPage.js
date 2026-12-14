@@ -46,7 +46,7 @@ function dashTabOfCard(card) {
 const AF_QUEUE_POLL_MS = 15000;
 
 export default function (view, params) {
-    const fields = ['RegistryBaseUrl', 'DeviceToken', 'DeviceTokenScope', 'EnablePlaybackEnforcement',
+    const fields = ['RegistryBaseUrl', 'DeviceToken', 'EnablePlaybackEnforcement',
         'EnforcementMode', 'ClaimSessions', 'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
         'ClusterSkipGapMs', 'UserSeekGraceMs', 'SeekStrategy', 'SeekHttpBaseUrl', 'JellyfinApiKey',
         'EnableLanguage', 'EnableSexNudity', 'EnableViolence', 'EnableSubstances', 'EnableMisc'];

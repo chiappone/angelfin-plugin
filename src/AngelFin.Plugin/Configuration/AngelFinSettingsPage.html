@@ -73,14 +73,7 @@
             <input type="password" id="DeviceToken" placeholder="••••••••">
             <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
             <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token and the registry URL are therefore <strong>required to generate filters</strong>.</div>
-          </div>
-          <div class="field-row">
-            <label for="DeviceTokenScope">Token scope</label>
-            <select id="DeviceTokenScope">
-              <option value="read">read — lookups and deploying approved filters only</option>
-              <option value="publish">read + publish — also allows publishing drafts to Community</option>
-            </select>
-            <div class="field-hint">Publishing to Community requires the publish scope and fails closed otherwise: a missing, revoked or read-only token sends no request at all. Default: read.</div>
+            <div class="field-hint">Create the token with the publish scope (read + publish) — see the sign-up steps above.</div>
           </div>
         </section>
         <section id="afSec-dashboard" data-section="dashboard">

@@ -237,8 +237,10 @@ public class AngelFinPlugin :
     /// <summary>
     /// PLG-053: resolves the device token the dashboard publish action
     /// authorizes with, including its scope/state (ScopeGate). The token
-    /// value is never logged. Scope comes from the DeviceTokenScope config
-    /// (default "read" — publish fails closed until the admin grants it).
+    /// value is never logged. The plugin always claims read+publish for its
+    /// device token (user decision — the scope select was removed); the
+    /// registry still enforces the token's REAL scopes server-side, and a
+    /// read-only token fails there with 403.
     /// </summary>
     private Security.DeviceToken? ResolvePublishToken()
     {
@@ -251,9 +253,7 @@ public class AngelFinPlugin :
         return new Security.DeviceToken
         {
             Token = token,
-            Scope = string.Equals(Configuration.DeviceTokenScope?.Trim(), "publish", StringComparison.OrdinalIgnoreCase)
-                ? Security.TokenScope.Publish
-                : Security.TokenScope.Read
+            Scope = Security.TokenScope.Publish
         };
     }
 
@@ -350,13 +350,6 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Scoped device token for registry authentication (PLG-051).</summary>
     public string DeviceToken { get; set; } = string.Empty;
-
-    /// <summary>
-    /// PLG-053: scope granted to the configured device token — "read" (default;
-    /// publishing to Community fails closed) or "publish" (also allows the
-    /// dashboard publish action). Unknown values are treated as read.
-    /// </summary>
-    public string DeviceTokenScope { get; set; } = "read";
 
     /// <summary>Master toggle for live mute/skip enforcement. TRUE while testing (PLG-012/PLG-014).</summary>
     public bool EnablePlaybackEnforcement { get; set; } = true;
