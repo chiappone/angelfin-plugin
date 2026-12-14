@@ -792,14 +792,24 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
     var html = ""<table><tr><th>Title</th><th>Year</th><th>Filter</th><th>Latest job</th><th></th></tr>"";
     items.forEach(function (it) {
+      var actions = ""<button class='btn btn-p gen-generate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Generate</button>"";
+      // Show Regenerate when a filter is already loaded OR the latest job
+      // completed: plain Generate dedupes against the completed job and
+      // would be a no-op either way.
+      if (it.hasFilter || (it.job && String(it.job.status).toLowerCase() === 'completed')) {
+        actions += "" <button class='btn gen-regenerate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Regenerate</button>"";
+      }
       html += ""<tr><td>"" + esc(it.name) + ""</td><td class='mono'>"" + esc(it.year === null || it.year === undefined ? '-' : it.year) + ""</td>""
         + ""<td>"" + (it.hasFilter ? pill('filter loaded', 'ok') : ""<span class='muted'>no filter</span>"") + ""</td>""
         + ""<td>"" + jobCell(it.job) + ""</td>""
-        + ""<td><button class='btn btn-p gen-generate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Generate</button></td></tr>"";
+        + ""<td>"" + actions + ""</td></tr>"";
     });
     results.innerHTML = html + ""</table>"";
     Array.prototype.forEach.call(results.querySelectorAll('.gen-generate'), function (b) {
       b.addEventListener('click', function () { generate(b.getAttribute('data-item-id')); });
+    });
+    Array.prototype.forEach.call(results.querySelectorAll('.gen-regenerate'), function (b) {
+      b.addEventListener('click', function () { generate(b.getAttribute('data-item-id'), true); });
     });
   }
 
@@ -819,12 +829,12 @@ public sealed class AngelFinDashboardController : ControllerBase
       .catch(function () { statusEl.textContent = 'Search failed.'; });
   }
 
-  function generate(itemId) {
+  function generate(itemId, regenerate) {
     statusEl.textContent = 'Queueing generation…';
     fetch('/AngelFin/generation-jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ itemId: itemId })
+      body: JSON.stringify(regenerate ? { itemId: itemId, regenerate: true } : { itemId: itemId })
     })
       .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
       .then(function (res) {
@@ -833,7 +843,7 @@ public sealed class AngelFinDashboardController : ControllerBase
           return;
         }
         if (res.body.created) {
-          statusEl.textContent = 'Generation job queued — refreshing…';
+          statusEl.textContent = (regenerate ? 'Regeneration' : 'Generation') + ' job queued — refreshing…';
           setTimeout(function () { window.location.reload(); }, 800);
         } else {
           statusEl.textContent = 'Already ' + (res.body.status || 'queued') + ' — duplicate request, nothing new queued.';

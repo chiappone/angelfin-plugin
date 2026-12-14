@@ -37,11 +37,15 @@ public enum GenerationStageStatus
 /// <summary>
 /// What the plugin queues when generation is enabled (spec §6.1 step 2): the
 /// media source, its edition information and the requested categories.
+/// <see cref="ForceRegenerate"/> bypasses the completed-job dedupe so a movie
+/// that already has a filter can be re-generated (an explicit regeneration
+/// request); queued/running jobs still dedupe either way.
 /// </summary>
 public sealed record GenerationJobRequest(
     string ItemId,
     string? EditionInfo,
-    IReadOnlyList<string> RequestedCategories);
+    IReadOnlyList<string> RequestedCategories,
+    bool ForceRegenerate = false);
 
 /// <summary>Persisted state of one pipeline stage inside a job.</summary>
 public sealed record GenerationStageState(

@@ -243,6 +243,31 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
     }
 
     [Fact]
+    public void CreateJob_Regenerate_AfterCompletedJob_CreatesFreshAttempt()
+    {
+        EnableGeneration();
+        var (controller, queue) = NewController(provisioner: DefaultProvisioner());
+
+        var first = Body(controller.CreateCore(
+            new AngelFinGenerationJobsController.GenerationJobCreateRequest(N(MovieGuid))));
+        var job = queue.Jobs.Single();
+        queue.Update(job with { Status = GenerationJobStatus.Completed, DraftPath = "/drafts/x.json" });
+
+        // Plain Generate is still a no-op against the completed job...
+        var duplicate = Body(controller.CreateCore(
+            new AngelFinGenerationJobsController.GenerationJobCreateRequest(N(MovieGuid))));
+        Assert.False(duplicate.GetProperty("created").GetBoolean());
+
+        // ...but Regenerate queues a new attempt.
+        var regen = Body(controller.CreateCore(
+            new AngelFinGenerationJobsController.GenerationJobCreateRequest(N(MovieGuid), Regenerate: true)));
+
+        Assert.True(regen.GetProperty("created").GetBoolean());
+        Assert.Equal("Queued", regen.GetProperty("status").GetString());
+        Assert.Equal(2, queue.Jobs.Count);
+    }
+
+    [Fact]
     public void CreateJob_MissingItemId_Returns400()
     {
         EnableGeneration();

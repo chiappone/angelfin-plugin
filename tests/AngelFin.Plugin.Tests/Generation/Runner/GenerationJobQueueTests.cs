@@ -109,6 +109,35 @@ public sealed class GenerationJobQueueTests : IDisposable
     }
 
     [Fact]
+    public void Enqueue_ForceRegenerate_BypassesCompletedJob_ButStillDedupesQueuedRunning()
+    {
+        var queue = NewQueue(NewConfigStore(generationEnabled: true));
+        var (job, _) = queue.Enqueue(new GenerationJobRequest("item1", null, ["language"]), "fp1");
+        queue.Update(job! with { Status = GenerationJobStatus.Completed, DraftPath = "/drafts/x.json" });
+        _time.Advance(TimeSpan.FromSeconds(5)); // fresh attempt gets a fresh job id
+
+        var (regen, created) = queue.Enqueue(
+            new GenerationJobRequest("item1", null, ["language"], ForceRegenerate: true), "fp1");
+
+        Assert.True(created);
+        Assert.NotEqual(job!.JobId, regen!.JobId);
+        Assert.Equal(GenerationJobStatus.Queued, regen.Status);
+        Assert.Equal(2, queue.Jobs.Count);
+
+        // Queued/running still dedupe even with ForceRegenerate.
+        var (_, duplicateCreated) = queue.Enqueue(
+            new GenerationJobRequest("item1", null, ["language"], ForceRegenerate: true), "fp1");
+        Assert.False(duplicateCreated);
+        Assert.Equal(2, queue.Jobs.Count);
+
+        var running = queue.DequeueNext()!;
+        var (_, runningDuplicateCreated) = queue.Enqueue(
+            new GenerationJobRequest("item1", null, ["language"], ForceRegenerate: true), "fp1");
+        Assert.False(runningDuplicateCreated);
+        Assert.Equal(running.JobId, queue.Jobs.Last().JobId);
+    }
+
+    [Fact]
     public void Enqueue_CompletedJob_IsANoOp()
     {
         var queue = NewQueue(NewConfigStore(generationEnabled: true));

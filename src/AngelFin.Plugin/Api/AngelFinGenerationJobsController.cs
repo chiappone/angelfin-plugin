@@ -190,7 +190,9 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
             if (Request.HasFormContentType)
             {
                 var form = await Request.ReadFormAsync();
-                request = new GenerationJobCreateRequest(form["itemId"].ToString());
+                request = new GenerationJobCreateRequest(
+                    form["itemId"].ToString(),
+                    ParseBool(form["regenerate"].ToString()));
             }
             else
             {
@@ -205,8 +207,11 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
         return CreateCore(request);
     }
 
-    /// <summary>POST body: the movie to queue a generation filter for.</summary>
-    public sealed record GenerationJobCreateRequest(string? ItemId);
+    /// <summary>POST body: the movie to queue a generation filter for.
+    /// <c>regenerate: true</c> re-generates a filter that already exists
+    /// (bypasses the completed-job dedupe; queued/running still dedupe).
+    /// </summary>
+    public sealed record GenerationJobCreateRequest(string? ItemId, bool? Regenerate = null);
 
     /// <summary>
     /// Enqueue core (public for tests; <see cref="CreateJob"/> binds the
@@ -304,7 +309,7 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
             }
 
             var (job, created) = queue.Enqueue(
-                new GenerationJobRequest(item.ItemId, null, categories),
+                new GenerationJobRequest(item.ItemId, null, categories, request.Regenerate == true),
                 fingerprint);
             if (job is null)
             {
@@ -332,6 +337,13 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
 
     private GenerationJobQueue? ResolveJobQueue() =>
         HttpContext?.RequestServices.GetService(typeof(GenerationJobQueue)) as GenerationJobQueue;
+
+    /// <summary>Lenient form-field boolean: absent/empty is false; "true"/"1"/"on"/"yes" are true.</summary>
+    private static bool ParseBool(string? value) => value is not null &&
+        (value.Equals("true", StringComparison.OrdinalIgnoreCase)
+            || value == "1"
+            || value.Equals("on", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("yes", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Queues the generation runner scheduled task via Jellyfin's task

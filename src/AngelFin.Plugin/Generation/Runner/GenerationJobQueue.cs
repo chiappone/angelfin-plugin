@@ -73,6 +73,9 @@ public sealed class GenerationJobQueue
     /// job, <c>(existing, false)</c> when an identical job is already queued,
     /// running or completed (idempotent dedupe — spec §6.1), and
     /// <c>(null, false)</c> when generation is disabled in configuration.
+    /// With <c>request.ForceRegenerate</c>, a COMPLETED job no longer blocks
+    /// the enqueue (explicit regeneration of an existing filter); queued and
+    /// running jobs still dedupe so a regenerate click can never double-run.
     /// </summary>
     public (GenerationJob? Job, bool Created) Enqueue(GenerationJobRequest request, string pipelineConfigurationFingerprint)
     {
@@ -88,9 +91,15 @@ public sealed class GenerationJobQueue
         var dedupeKey = ComputeDedupeKey(request, pipelineConfigurationFingerprint);
         lock (_sync)
         {
+            // A completed job blocks re-enqueue UNLESS the caller explicitly
+            // asked for regeneration (ForceRegenerate on the request) — that
+            // is the "re-generate a filter that already exists" path. Queued
+            // and running jobs always block, regenerate or not.
             var existing = _jobs.FirstOrDefault(j =>
                 string.Equals(j.DedupeKey, dedupeKey, StringComparison.Ordinal) &&
-                j.Status is GenerationJobStatus.Queued or GenerationJobStatus.Running or GenerationJobStatus.Completed);
+                (request.ForceRegenerate
+                    ? j.Status is GenerationJobStatus.Queued or GenerationJobStatus.Running
+                    : j.Status is GenerationJobStatus.Queued or GenerationJobStatus.Running or GenerationJobStatus.Completed));
             if (existing is not null)
             {
                 return (existing, false);
