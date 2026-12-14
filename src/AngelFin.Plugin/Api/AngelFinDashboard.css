@@ -40,7 +40,7 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 .card-hd .icon{width:15px;height:15px;flex-shrink:0;stroke:var(--e-acc);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .card-hd .count{margin-left:auto;font-weight:700;color:var(--e-txt);font-size:11px}
 .card-hd h2{margin:0;font-size:12px;font-weight:700;letter-spacing:.5px;color:var(--e-dim);text-transform:uppercase}
-.card-bd{padding:10px 12px}
+.card-bd{padding:10px 12px;overflow-x:auto;-webkit-overflow-scrolling:touch}
 
 /* Tables */
 table{border-collapse:collapse;width:100%;margin:0}
