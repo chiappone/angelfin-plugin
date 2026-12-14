@@ -813,10 +813,51 @@ export default function (view, params) {
                     if (!res.ok) throw new Error('HTTP ' + res.status);
                     return res.text();
                 })
-                .then(function () { reload(); })
+                .then(function (text) {
+                    // The publish flow's confirm + result pages are full
+                    // documents meant for a native navigation. Render the
+                    // card in place instead of reloading, so "Approve &
+                    // publish" (confirm=yes hidden field) and the outcome
+                    // are actually shown. The submit listener stays bound
+                    // on the scope, so the confirm post flows through here
+                    // too; the result render drops the cached dashboard
+                    // doc so re-entering Filters shows updated state.
+                    const parsed = new DOMParser().parseFromString(text, 'text/html');
+                    const h2 = parsed.querySelector('.card-hd h2');
+                    if (h2 && h2.textContent.indexOf('Publish') !== -1
+                        && h2.textContent.indexOf('Community') !== -1) {
+                        const card = parsed.querySelector('.card');
+                        if (card) {
+                            scope.textContent = '';
+                            scope.appendChild(document.importNode(card, true));
+                            dashDoc = null;
+                            AF_DASH_TABS.forEach(function (tab) {
+                                const embed = dashEmbedOf(tab);
+                                if (embed && embed !== scope) embed.removeAttribute('data-loaded');
+                            });
+                            return;
+                        }
+                    }
+                    reload();
+                })
                 .catch(function (err) {
                     showNote(scope, 'Request failed: ' + (err && err.message ? err.message : err));
                 });
+        });
+        // The confirm/result pages carry a "← back to dashboard" / "Cancel"
+        // link to /AngelFin — in-shell that must not navigate; reload the
+        // tabs instead.
+        scope.addEventListener('click', function (ev) {
+            const a = ev.target && ev.target.closest ? ev.target.closest('a[href="/AngelFin"]') : null;
+            if (!a || !scope.contains(a)) return;
+            ev.preventDefault();
+            dashDoc = null;
+            AF_DASH_TABS.forEach(function (tab) {
+                const embed = dashEmbedOf(tab);
+                if (embed) embed.removeAttribute('data-loaded');
+            });
+            const panel = scope.closest ? scope.closest('[data-tab-panel]') : null;
+            reloadDashTabs(panel ? panel.getAttribute('data-tab-panel') : null);
         });
     }
 
