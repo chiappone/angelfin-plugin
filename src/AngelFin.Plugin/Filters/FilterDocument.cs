@@ -146,6 +146,42 @@ public sealed class FilterMeta
 
     [JsonPropertyName("counts")]
     public MetaCounts? Counts { get; set; }
+
+    /// <summary>
+    /// How this document was produced (§3.4 disclosure): which analyzers ran
+    /// during generation. Lets consumers see at a glance whether vision
+    /// analysis was used — entries from a subtitles-only run carry different
+    /// confidence than visually confirmed ones.
+    /// </summary>
+    [JsonPropertyName("method")]
+    public FilterMethod? Method { get; set; }
+}
+
+/// <summary>Draft/provenance method disclosure (subtitles-only vs vision).</summary>
+public sealed class FilterMethod
+{
+    /// <summary>True when any vision stage ran (confirm and/or sweep).</summary>
+    [JsonPropertyName("vision")]
+    public bool Vision { get; set; }
+
+    [JsonPropertyName("subtitles")]
+    public bool Subtitles { get; set; } = true;
+
+    /// <summary>True when the LLM classification stage ran (consent-gated).</summary>
+    [JsonPropertyName("llm")]
+    public bool Llm { get; set; }
+
+    /// <summary>True when the vision confirm stage ran (per-candidate verification).</summary>
+    [JsonPropertyName("visionConfirm")]
+    public bool? VisionConfirm { get; set; }
+
+    /// <summary>True when the vision sweep stage ran (broad scene scan).</summary>
+    [JsonPropertyName("visionSweep")]
+    public bool? VisionSweep { get; set; }
+
+    /// <summary>Model identifier for the LLM/vision backend, when used.</summary>
+    [JsonPropertyName("model")]
+    public string? Model { get; set; }
 }
 
 public sealed class MetaCounts

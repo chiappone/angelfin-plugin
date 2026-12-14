@@ -291,6 +291,43 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
     // ---- stage 7: assemble draft ------------------------------------------
 
+    private FilterMeta BuildDraftMeta(
+        GenerationConfig config, CoverageGateDecision? decision, List<FilterEntry> entries)
+    {
+        // §3.4 method disclosure: which analyzers actually ran. Vision is the
+        // headline fact — a subtitles-only draft misses what isn't spoken.
+        var visionConfirm = CanRunVision(config, out _) && config.VisionConfirmEnabled;
+        var visionSweep = CanRunVision(config, out _) && config.VisionSweepEnabled;
+        var vision = visionConfirm || visionSweep;
+        var llm = config.LlmGenerationReady && config.ExternalInferenceConsent;
+
+        var methodBits = new List<string> { "subtitles" };
+        if (llm) methodBits.Add("LLM");
+        if (vision) methodBits.Add("vision");
+
+        return new FilterMeta
+        {
+            Label = "Auto-generated (plugin)",
+            Description = "Generated in-plugin from " + string.Join(" + ", methodBits) +
+                (vision ? string.Empty : " — no vision analysis") +
+                (decision is { ExceedsWarning: true } ? " — skip coverage warning" : "") + ".",
+            Method = new FilterMethod
+            {
+                Vision = vision,
+                Subtitles = true,
+                Llm = llm,
+                VisionConfirm = visionConfirm,
+                VisionSweep = visionSweep,
+                Model = config.LlmModel
+            },
+            Counts = new MetaCounts
+            {
+                Mute = entries.Count(e => string.Equals(e.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase)),
+                Skip = entries.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase))
+            }
+        };
+    }
+
     private GenerationStageOutcome ExecuteAssembleDraft(GenerationStageContext context)
     {
         var item = RequireItem(context);
@@ -331,6 +368,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
             }
         }
 
+        var config = context.Config;
         var doc = new FilterDocument
         {
             SchemaVersion = 1,
@@ -343,17 +381,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
             Edition = new EditionInfo { RuntimeMs = runtimeMs },
             Entries = normalized,
             Coverage = BuildCoverage(context, decision),
-            Meta = new FilterMeta
-            {
-                Label = "Auto-generated (plugin)",
-                Description = "Generated in-plugin from subtitles" +
-                    (decision is { ExceedsWarning: true } ? " — skip coverage warning" : "") + ".",
-                Counts = new MetaCounts
-                {
-                    Mute = normalized.Count(e => string.Equals(e.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase)),
-                    Skip = normalized.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase))
-                }
-            }
+            Meta = BuildDraftMeta(config, decision, normalized)
         };
 
         var draftPath = Path.Combine(context.WorkingDirectory, DraftFileName);
