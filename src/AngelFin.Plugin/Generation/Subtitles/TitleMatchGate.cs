@@ -76,6 +76,57 @@ public static class TitleMatchGate
     private static System.Text.RegularExpressions.Regex YearMarker() =>
         new(@"(?:^|\D)(19\d{2}|20\d{2})(?:\D|$)", System.Text.RegularExpressions.RegexOptions.Compiled);
 
+    /// <summary>
+    /// Ranking score for a candidate that passed both gates: higher = more
+    /// likely the right movie. Token match = 1; a name year equal to the
+    /// item's year = +2; the full title as a substring = +1. Wrong-title and
+    /// year/episode-conflicting candidates score int.MinValue (gates reject).
+    /// Live finding: for "Fight Club" the correct "Fight.Club.1999.REMASTERED"
+    /// ranked below a TV episode and "Female Fight Club 2016" under the old
+    /// claimed-language sort — scoring puts the real movie first.
+    /// </summary>
+    public static int Score(string requestTitle, string candidateName, int? itemYear)
+    {
+        if (!Matches(requestTitle, candidateName) || !MatchesYear(candidateName, itemYear))
+        {
+            return int.MinValue;
+        }
+
+        var score = 1;
+        if (itemYear is not null && YearMarker().Match(candidateName) is { Success: true } y
+            && y.Groups[1].Value == itemYear.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
+        {
+            score += 2;
+        }
+
+        var normalizedTitle = Normalize(requestTitle);
+        if (normalizedTitle.Length > 0 && Normalize(candidateName).Contains(normalizedTitle, StringComparison.Ordinal))
+        {
+            score += 1;
+        }
+
+        return score;
+    }
+
+    private static string Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var chars = value.ToLowerInvariant().ToArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            if (!char.IsLetterOrDigit(chars[i]))
+            {
+                chars[i] = ' ';
+            }
+        }
+
+        return string.Join(' ', new string(chars).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
     /// <summary>TV episode markers: S01E10, 1x02 (word-bounded), "Season 1".</summary>
     private static System.Text.RegularExpressions.Regex EpisodeMarker() =>
         new(@"\b[sS]\d{1,2}[\s.\-_]?[eE]\d{1,3}\b|\b\d{1,2}[xX]\d{1,3}\b|\b[sS]eason\s+\d{1,2}\b", System.Text.RegularExpressions.RegexOptions.Compiled);

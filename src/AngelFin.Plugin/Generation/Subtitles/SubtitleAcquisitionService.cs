@@ -61,11 +61,21 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             return SubtitleAcquisitionResult.Empty;
         }
 
-        // Prefer results whose *claimed* source language matches, then by language count.
+        // Rank by title relevance first (see TitleMatchGate.Score), then the
+        // legacy heuristics: claimed source-language match, language count.
         var sorted = results
-            .OrderBy(r => r.SourceLang is not null && SubtitlecatClient.LangMatches(r.SourceLang, request.PreferredLanguage) ? 0 : 1)
-            .ThenByDescending(r => r.LangCount ?? 0)
+            .Select(r => (Result: r, Score: TitleMatchGate.Score(request.Title, r.Name, request.Year)))
+            .Where(x => x.Score > int.MinValue)
+            .OrderByDescending(x => x.Score)
+            .ThenBy(x => x.Result.SourceLang is not null && SubtitlecatClient.LangMatches(x.Result.SourceLang, request.PreferredLanguage) ? 0 : 1)
+            .ThenByDescending(x => x.Result.LangCount ?? 0)
+            .Select(x => x.Result)
             .ToList();
+        if (sorted.Count == 0)
+        {
+            _log?.Invoke($"[subtitlecat] No title-matching candidates for \"{request.Title}\"");
+            return SubtitleAcquisitionResult.Empty;
+        }
 
         foreach (var result in sorted.Take(_options.MaxSubtitlecatResults))
         {

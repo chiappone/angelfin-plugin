@@ -67,4 +67,17 @@ public sealed class TitleMatchGateTests
         Assert.True(TitleMatchGate.MatchesYear("Fight Club 1999", null));
         Assert.False(TitleMatchGate.MatchesYear("Show S01E01", null)); // episode marker still fails
     }
+
+    [Fact]
+    public void Score_RanksCorrectMovieAboveTitleOnlyMatches()
+    {
+        // Live fixture from the "Fight Club" search results page.
+        Assert.Equal(int.MinValue, TitleMatchGate.Score("Fight Club", "Fantasy Island B.J. Farley", 1999));
+        Assert.Equal(int.MinValue, TitleMatchGate.Score("Fight Club", "Schooled S01E10 Theres No Fighting in Fight Club", 1999));
+        Assert.Equal(int.MinValue, TitleMatchGate.Score("Fight Club", "Female.Fight.Squad.A.K.A.Female.Fight.Club.2016.720p", 1999));
+        var correct = TitleMatchGate.Score("Fight Club", "Fight.Club.1999.REMASTERED.BDRip.x264", 1999);
+        var weak = TitleMatchGate.Score("Fight Club", "Fight Club (translated from English)", 1999);
+        Assert.True(correct > weak, $"correct={correct} should outrank weak={weak}");
+        Assert.True(correct >= 3); // token(1) + year(2) + substring(1) — top of the list
+    }
 }
