@@ -5,7 +5,7 @@
 // The page hosts the plugin config form PLUS the former standalone Dashboard
 // and Generate Filters menu items, merged in as the "Dashboard" and "Generate
 // Filters" sections. The Dashboard section is further split into INNER TABS
-// (overview / filters / generation) — see AF_DASH_TABS; bindings, preferences
+// (overview / filters / browse / generation) — see AF_DASH_TABS; bindings, preferences
 // and activity were removed from the dashboard (2026-12-14, user decision —
 // per-user preferences live in the Users settings section).
 // The cards are LIVE SERVER-RENDERED state (filters, generation queue) built
@@ -30,13 +30,17 @@ const AF_GEN_URL = '/AngelFin/generate';
 // Dashboard inner tabs: each /AngelFin card lands in its tab's container,
 // lazy-loaded on first activation from ONE cached stripped document.
 const AF_DASH_URL = '/AngelFin';
-const AF_DASH_TABS = ['overview', 'filters', 'generation'];
+const AF_DASH_TABS = ['overview', 'filters', 'browse', 'generation'];
 
 function dashTabOfCard(card) {
     const h2 = card.querySelector('.card-hd h2');
     if (!h2) return null;
     const title = h2.textContent;
     if (title.indexOf('Filters') === 0) return 'filters';
+    // The Browse Community card (registry search + paste install) is its
+    // own "browse" tab (same cached /AngelFin document; install posts
+    // reuse the community fetch flow).
+    if (title.indexOf('Browse Community') === 0) return 'browse';
     // The Generation card (movie picker + job queue) is its own tab.
     if (title.indexOf('Generation') === 0) return 'generation';
     return null;
@@ -74,6 +78,18 @@ export default function (view, params) {
             sec.style.display = '';
         });
         el('afSearchEmpty').style.display = 'none';
+        // The footer Save bar writes PluginConfiguration ONLY (connection,
+        // enforcement, timing, categories, advanced). Generation and Users
+        // have their own save buttons (POST /AngelFin/generation-config and
+        // /AngelFin/prefs/save), and the Dashboard section is all embedded
+        // cards posting directly — hide the bar there so it is not dead UI.
+        const saveBar = el('afSaveBar');
+        if (saveBar) {
+            saveBar.style.display =
+                ['connection', 'enforcement', 'timing', 'categories', 'advanced'].indexOf(name) >= 0
+                    ? ''
+                    : 'none';
+        }
         // The Dashboard section opens on its Overview inner tab every time.
         if (name === 'dashboard') selectDashTab('overview');
     }
@@ -923,7 +939,31 @@ export default function (view, params) {
                     return res.text();
                 })
                 .then(function (text) {
-                    reload();
+                    // Community flow endpoints (/AngelFin/community/fetch etc.)
+                    // answer with a full-page HTML result document meant for
+                    // native navigation. In-shell: detect the flow page via
+                    // its card heading, import that card in place of the tab
+                    // embed's content, drop the cached dashboard document and
+                    // un-mark the tabs so re-entry shows updated state.
+                    // Ordinary responses just re-render the tabs.
+                    const resultDoc = new DOMParser().parseFromString(text, 'text/html');
+                    const flowCard = Array.prototype.slice
+                        .call(resultDoc.querySelectorAll('.card'))
+                        .filter(function (card) {
+                            const h2 = card.querySelector('.card-hd h2');
+                            return h2 && h2.textContent.indexOf('Deploy from Community') === 0;
+                        })[0];
+                    if (flowCard) {
+                        while (scope.firstChild) scope.removeChild(scope.firstChild);
+                        scope.appendChild(document.importNode(flowCard, true));
+                        dashDoc = null;
+                        AF_DASH_TABS.forEach(function (tab) {
+                            const embed = dashEmbedOf(tab);
+                            if (embed) embed.removeAttribute('data-loaded');
+                        });
+                    } else {
+                        reload();
+                    }
                 })
                 .catch(function (err) {
                     showNote(scope, 'Request failed: ' + (err && err.message ? err.message : err));
@@ -943,6 +983,78 @@ export default function (view, params) {
             });
             const panel = scope.closest ? scope.closest('[data-tab-panel]') : null;
             reloadDashTabs(panel ? panel.getAttribute('data-tab-panel') : null);
+        });
+    }
+
+    // ---- Browse Community card (the /AngelFin inline script's behavior) ----
+    // Search the public Community registry listing via the same-origin
+    // /AngelFin/community/browse proxy (no credential headers — same origin
+    // as Jellyfin) and render rows whose per-row Install form POSTs to the
+    // existing /AngelFin/community/fetch endpoint, flowing through bindForms.
+    // Delegated listeners on the embed scope + a data-browse-bound guard keep
+    // this idempotent across in-place re-renders (mirrors bindForms).
+    function browseSearch(scope) {
+        const input = scope.querySelector('#afBrowseQ');
+        const results = scope.querySelector('#afBrowseResults');
+        if (!input || !results) return;
+
+        function esc(s) {
+            const d = document.createElement('div');
+            d.textContent = s === null || s === undefined ? '' : String(s);
+            return d.innerHTML;
+        }
+
+        function render(data) {
+            const items = data.items || [];
+            if (!items.length) {
+                results.innerHTML = "<p class='muted'>No Community filters matched.</p>";
+                return;
+            }
+            let html = "<p class='muted'>showing " + items.length + " of " +
+                esc(data.total === null || data.total === undefined ? '?' : data.total) + " published filters</p>";
+            html += "<table><tr><th>Title</th><th>Edition</th><th>Mute</th><th>Skip</th><th></th></tr>";
+            items.forEach(function (it, i) {
+                const title = esc(it.title || 'Unknown') + " (" + esc(it.year === null || it.year === undefined ? '-' : it.year) + ")";
+                const install = "<form class='inline' id='afBrowseInstall" + i + "' method='post' action='/AngelFin/community/fetch'>"
+                    + "<input type='hidden' name='filterId' value='" + esc(it.filterId || '') + "'/>"
+                    + "<button class='btn btn-p' type='submit'>Install</button></form>";
+                html += "<tr><td>" + title + "</td><td>" + esc(it.editionName || '-') + "</td>"
+                    + "<td class='mono'>" + esc(it.muteCount === null || it.muteCount === undefined ? '-' : it.muteCount) + "</td>"
+                    + "<td class='mono'>" + esc(it.skipCount === null || it.skipCount === undefined ? '-' : it.skipCount) + "</td>"
+                    + "<td>" + install + "</td></tr>";
+            });
+            results.innerHTML = html + "</table>";
+        }
+
+        results.innerHTML = "<p class='muted'>Searching…</p>";
+        window.fetch('/AngelFin/community/browse?page=1&q=' + encodeURIComponent(input.value.trim()))
+            .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+            .then(function (res) {
+                if (!res.ok || !res.body || !res.body.ok) {
+                    results.innerHTML = "<p class='muted'>" + esc((res.body && res.body.error) || 'Browse failed.') + "</p>";
+                    return;
+                }
+                render(res.body);
+            })
+            .catch(function () { results.innerHTML = "<p class='muted'>Browse failed.</p>"; });
+    }
+
+    function bindBrowse(scope) {
+        if (!scope || scope.getAttribute('data-browse-bound') === '1') return;
+        scope.setAttribute('data-browse-bound', '1');
+        scope.addEventListener('click', function (ev) {
+            if (ev.target && ev.target.id === 'afBrowseGo') {
+                ev.preventDefault();
+                browseSearch(scope);
+            }
+        });
+        // The browse input sits inside AfCfgForm — keep Enter from triggering
+        // the main save or a native form submission.
+        scope.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' && ev.target && ev.target.id === 'afBrowseQ') {
+                ev.preventDefault();
+                browseSearch(scope);
+            }
         });
     }
 
@@ -1039,6 +1151,7 @@ export default function (view, params) {
             return;
         }
         bindPicker(content);
+        bindBrowse(content);
         bindForms(content, function () { reloadDashTabs(tab); });
     }
 

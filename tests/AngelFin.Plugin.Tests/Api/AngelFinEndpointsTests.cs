@@ -325,8 +325,8 @@ public class AngelFinEndpointsTests : IDisposable
 
         // Merged Dashboard + Generate sections: the former standalone menu items
         // are now nav sections of the settings page. The Dashboard section is
-        // split into INNER TABS (overview / filters / bindings / activity /
-        // generation) whose containers are filled by the JS module at runtime,
+        // split into INNER TABS (overview / filters / browse / generation)
+        // whose containers are filled by the JS module at runtime,
         // so the fragment carries the tab bar and the loading shells, not the
         // cards.
         Assert.Contains("data-section=\"dashboard\"", settings);
@@ -355,14 +355,20 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("afNav button:disabled", settings); // locked nav styling
 
         // Dashboard inner tab bar: same nav-button idiom (inline SVG icons, no
-        // icon-font ligatures), one tab per sub-page.
+        // icon-font ligatures), one tab per sub-page. Tab-bar order:
+        // overview / filters / browse / generation.
         Assert.Contains("id=\"afDashTabs\"", settings);
-        foreach (var tab in new[] { "overview", "filters", "generation" })
+        foreach (var tab in new[] { "overview", "filters", "browse", "generation" })
         {
             Assert.Contains($"data-tab=\"{tab}\"", settings);
             Assert.Contains($"id=\"afTab-{tab}\"", settings);
             Assert.Contains($"data-tab-panel=\"{tab}\"", settings);
         }
+        // The Browse tab sits between Filters and Generation.
+        Assert.True(settings.IndexOf("data-tab=\"filters\"", StringComparison.Ordinal)
+            < settings.IndexOf("data-tab=\"browse\"", StringComparison.Ordinal), "filters tab must precede browse");
+        Assert.True(settings.IndexOf("data-tab=\"browse\"", StringComparison.Ordinal)
+            < settings.IndexOf("data-tab=\"generation\"", StringComparison.Ordinal), "browse tab must precede generation");
 
         // The Generation tab hosts the generation card (movie picker + job
         // queue) — no separate Generate Filters section or gen tab bar.

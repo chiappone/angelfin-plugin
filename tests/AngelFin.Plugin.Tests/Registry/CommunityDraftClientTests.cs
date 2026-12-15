@@ -174,6 +174,59 @@ public sealed class CommunityDraftClientTests
     }
 
     [Fact]
+    public async Task FetchLatestAsync_PointerEtag_RevisionGetIsUnconditional()
+    {
+        // Live-verified bug: the /latest pointer's etag was reused as If-None-Match
+        // on the revision-document GET. The registry's revisions route honors
+        // conditional GETs, matched on the SAME revision, and answered 304 —
+        // the plugin could never download a document it had never cached.
+        var (client, handler) = NewClient();
+        handler.Responder = request => request.RequestUri!.PathAndQuery.EndsWith("/latest")
+            ? (HttpStatusCode.OK, """{"revisionId":"rev-3","revision":3,"etag":"W/\"r3\"","status":"APPROVED"}""")
+            : (HttpStatusCode.OK,
+                """{"revisionId":"rev-3","revision":3,"etag":"W/\"r3\"","status":"APPROVED","document":{"schemaVersion":1,"entries":[]}}""");
+
+        var result = await client.FetchLatestAsync("flt-1");
+
+        Assert.False(result.NotModified);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Null(handler.Requests[1].IfNoneMatch);
+        Assert.NotNull(result.DocumentJson);
+    }
+
+    [Fact]
+    public async Task FetchLatestAsync_PointerEtag_CachedCallerEtagStillConditionedOnLatest()
+    {
+        // The CALLER's cached etag (from the plugin's own store) still conditions
+        // the /latest pointer request — only the derived revision GET is unconditional.
+        var (client, handler) = NewClient();
+        var calls = 0;
+        handler.Responder = request =>
+        {
+            calls++;
+            if (request.RequestUri!.PathAndQuery.EndsWith("/latest"))
+            {
+                return calls == 1
+                    ? (HttpStatusCode.OK, """{"revisionId":"rev-3","revision":3,"etag":"W/\"r3\"","status":"APPROVED"}""")
+                    : (HttpStatusCode.NotModified, string.Empty);
+            }
+
+            return (HttpStatusCode.OK,
+                """{"revisionId":"rev-3","revision":3,"etag":"W/\"r3\"","status":"APPROVED","document":{"schemaVersion":1,"entries":[]}}""");
+        };
+
+        await client.FetchLatestAsync("flt-1");
+        var second = await client.FetchLatestAsync("flt-1", cachedEtag: @"W/""r3""");
+
+        Assert.True(second.NotModified);
+        // Requests: [0] latest (OK pointer), [1] revision document (unconditional),
+        // [2] latest re-fetch conditioned with the CALLER's cached etag → 304.
+        Assert.Null(handler.Requests[1].IfNoneMatch);
+        Assert.Equal(@"W/""r3""", handler.Requests[2].IfNoneMatch);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
     public async Task PublishFilterAsync_SendsViaPlugin_AndParsesPendingReviewStatus()
     {
         var (client, handler) = NewClient();

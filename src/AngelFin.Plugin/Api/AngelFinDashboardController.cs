@@ -280,6 +280,7 @@ public sealed class AngelFinDashboardController : ControllerBase
 
         html.Append("<div class='content'>");
         AppendFiltersSection(html, documents);
+        AppendBrowseSection(html);
         AppendGenerationSection(html);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
@@ -721,6 +722,106 @@ public sealed class AngelFinDashboardController : ControllerBase
 })();
 </script>");
     }
+
+    /// <summary>
+    /// "Browse Community" card (dedicated inner "Browse" tab on the settings
+    /// surface): search the PUBLIC Community registry filter listing via
+    /// GET /AngelFin/community/browse and install a result with the per-row
+    /// form POSTing to the existing /AngelFin/community/fetch deploy endpoint.
+    /// A paste-install row lets an admin install a filter by its ID straight
+    /// from the Community site — a real form, so the standalone page works
+    /// natively and the settings embed routes it through its form interceptor
+    /// with zero custom JS. When the Community registry is not configured the
+    /// card degrades to a plain note (local-only mode).
+    /// Inline script is fine here: /AngelFin is a standalone full document;
+    /// the settings fragment strips scripts and re-wires this card in its JS
+    /// module (see AngelFinSettingsPage.js bindBrowse).
+    /// </summary>
+    private static void AppendBrowseSection(StringBuilder html)
+    {
+        html.Append("<div class='card'><div class='card-hd'>")
+            .Append(BrowseIconSvg())
+            .Append("<h2>Browse Community</h2></div><div class='card-bd'>");
+
+        if (AngelFinRuntime.CommunityDraftClientFactory is null)
+        {
+            html.Append("<p class='muted'>Community browse is not configured — set the Community URL and its credentials in Settings → Connection to search and install shared filters.</p>")
+                .Append("</div></div>");
+            return;
+        }
+
+        html.Append("<p class='muted'>Search public filters published by the Community registry and install them directly.</p>")
+            .Append("<div class='gen-search'>")
+            .Append("<input type='text' id='afBrowseQ' placeholder='search Community filters by title or edition…' aria-label='Community filter search'/>")
+            .Append("<button class='btn btn-s' id='afBrowseGo' type='button'>Search</button>")
+            .Append("</div>")
+            .Append("<div class='af-browse-paste'>")
+            .Append("<span class='muted'>Have an ID?</span>")
+            .Append("<form class='inline' method='post' action='/AngelFin/community/fetch'>")
+            .Append("<input type='text' name='filterId' id='afBrowsePasteId' placeholder='Paste a filter ID from the Community site…' aria-label='Community filter ID to install'/>")
+            .Append("<button class='btn btn-s' type='submit'>Install</button>")
+            .Append("</form></div>")
+            .Append("<div id='afBrowseResults' class='muted' role='status'></div>")
+            .Append(@"<script>
+(function () {
+  var input = document.getElementById('afBrowseQ');
+  var btn = document.getElementById('afBrowseGo');
+  var results = document.getElementById('afBrowseResults');
+  if (!input || !btn || !results) { return; }
+
+  function esc(s) {
+    var d = document.createElement('div');
+    d.textContent = s === null || s === undefined ? '' : String(s);
+    return d.innerHTML;
+  }
+
+  function render(data) {
+    var items = data.items || [];
+    if (!items.length) {
+      results.innerHTML = ""<p class='muted'>No Community filters matched.</p>"";
+      return;
+    }
+    var html = ""<p class='muted'>showing "" + items.length + "" of "" + esc(data.total === null || data.total === undefined ? '?' : data.total) + "" published filters</p>"";
+    html += ""<table><tr><th>Title</th><th>Edition</th><th>Mute</th><th>Skip</th><th></th></tr>"";
+    items.forEach(function (it, i) {
+      var title = esc(it.title || 'Unknown') + "" ("" + esc(it.year === null || it.year === undefined ? '-' : it.year) + "")"";
+      var install = ""<form class='inline' id='afBrowseInstall"" + i + ""' method='post' action='/AngelFin/community/fetch'>""
+        + ""<input type='hidden' name='filterId' value='"" + esc(it.filterId || '') + ""'/>""
+        + ""<button class='btn btn-p' type='submit'>Install</button></form>"";
+      html += ""<tr><td>"" + title + ""</td><td>"" + esc(it.editionName || '-') + ""</td>""
+        + ""<td class='mono'>"" + esc(it.muteCount === null || it.muteCount === undefined ? '-' : it.muteCount) + ""</td>""
+        + ""<td class='mono'>"" + esc(it.skipCount === null || it.skipCount === undefined ? '-' : it.skipCount) + ""</td>""
+        + ""<td>"" + install + ""</td></tr>"";
+    });
+    results.innerHTML = html + ""</table>"";
+  }
+
+  function search() {
+    results.innerHTML = ""<p class='muted'>Searching…</p>"";
+    fetch('/AngelFin/community/browse?page=1&q=' + encodeURIComponent(input.value.trim()))
+      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+      .then(function (res) {
+        if (!res.ok || !res.body || !res.body.ok) {
+          results.innerHTML = ""<p class='muted'>"" + esc((res.body && res.body.error) || 'Browse failed.') + ""</p>"";
+          return;
+        }
+        render(res.body);
+      })
+      .catch(function () { results.innerHTML = ""<p class='muted'>Browse failed.</p>""; });
+  }
+
+  btn.addEventListener('click', search);
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); search(); }
+  });
+})();
+</script>")
+            .Append("</div></div>");
+    }
+
+    /// <summary>Inline SVG icon (magnifier) for the Browse Community card.</summary>
+    private static string BrowseIconSvg() =>
+        "<svg class='icon' viewBox='0 0 24 24'><circle cx='11' cy='11' r='7'/><line x1='21' y1='21' x2='16' y2='16'/></svg>";
 
     /// <summary>PLG-105 disclosure notes (local-only default, auto-publish on completion).</summary>
     private static void AppendCommunityNotes(StringBuilder html)

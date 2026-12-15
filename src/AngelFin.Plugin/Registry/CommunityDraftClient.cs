@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -38,6 +39,35 @@ public sealed record CommunityPublishResult(
     string? ETag);
 
 /// <summary>
+/// One row of the public filter listing (GET <c>api/registry/v1/filters</c>):
+/// work/edition identity, recomputed coverage and counts of the latest public
+/// revision, and the chain's revision summary. Every field is nullable — the
+/// registry tolerates partially-known chains.
+/// </summary>
+public sealed record CommunitySearchItem(
+    string? FilterId,
+    string? Title,
+    int? Year,
+    string? EditionName,
+    int? RuntimeMs,
+    int? MuteCount,
+    int? SkipCount,
+    int? RevisionCount,
+    string? LatestRevisionId,
+    string? CreatedAt,
+    IReadOnlyList<string?> Coverage);
+
+/// <summary>
+/// Paginated result of GET <c>api/registry/v1/filters</c> — the registry's
+/// <c>paginated()</c> envelope <c>{ items, total, page, pageSize, hasMore }</c>.
+/// </summary>
+public sealed record CommunitySearchResult(
+    IReadOnlyList<CommunitySearchItem> Items,
+    int? Total,
+    int? Page,
+    int? PageSize);
+
+/// <summary>
 /// Community draft/revision transport for the full plugin → Community → plugin
 /// loop (PLG-105, CONTRACT-wave2 "Plugin side" deliverable 1): ingest a
 /// finished generation draft, fetch the approved latest revision of a filter,
@@ -65,6 +95,15 @@ public interface ICommunityDraftClient
     /// <summary>POST <c>api/registry/v1/filters/{id}/revisions</c> with <c>{ document }</c>.</summary>
     Task<CommunityPublishResult> PublishRevisionAsync(
         string filterId, string jsonDocument, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// GET <c>api/registry/v1/filters</c> — the PUBLIC anonymous filter search
+    /// (rate-limited server-side). No credential header is ever sent: the
+    /// registry credential must not be broadcast to the unauthenticated
+    /// endpoint. Empty/whitespace <paramref name="query"/> omits the <c>q</c>
+    /// parameter; <paramref name="page"/> is clamped to ≥ 1.
+    /// </summary>
+    Task<CommunitySearchResult> SearchAsync(string? query, int page, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -135,7 +174,12 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
             {
                 // The latest envelope may be a pointer only — resolve the document
                 // from the immutable revision endpoint (spec §8 shape).
-                var revision = await FetchRevisionAsync(filterId, result.RevisionId, result.ETag, cancellationToken)
+                // The pointer's etag is NOT a cached precondition: the plugin has
+                // never seen this revision document, so this GET must be
+                // UNCONDITIONAL. Sending If-None-Match with the freshly learned
+                // etag makes the registry answer 304 (match on the same revision)
+                // and the document can never be downloaded (live-verified bug).
+                var revision = await FetchRevisionAsync(filterId, result.RevisionId, null, cancellationToken)
                     .ConfigureAwait(false);
                 return result with { DocumentJson = revision, NotModified = false };
             }
@@ -165,6 +209,123 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
             .ConfigureAwait(false);
         return await ParsePublishAsync(response, cancellationToken).ConfigureAwait(false);
     }
+
+    public async Task<CommunitySearchResult> SearchAsync(
+        string? query, int page, CancellationToken cancellationToken = default)
+    {
+        if (page < 1)
+        {
+            page = 1;
+        }
+
+        var url = $"api/registry/v1/filters?page={page.ToString(System.Globalization.CultureInfo.InvariantCulture)}&pageSize=20";
+        var q = query?.Trim();
+        if (!string.IsNullOrEmpty(q))
+        {
+            url += "&q=" + Uri.EscapeDataString(q);
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        // The filters listing is PUBLIC (anonymous, server-side rate limited):
+        // suppress the client's default credential header for this request so
+        // the registry credential is never broadcast to the unauthenticated
+        // endpoint. Per-request headers cannot remove a default header, so the
+        // default is cleared around the send only and restored afterwards.
+        var savedAuthorization = _http.DefaultRequestHeaders.Authorization;
+        HttpResponseMessage response;
+        try
+        {
+            _http.DefaultRequestHeaders.Authorization = null;
+            response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _http.DefaultRequestHeaders.Authorization = savedAuthorization;
+        }
+
+        using (response)
+        {
+            using var payload = await ParseSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+            return ParseSearchEnvelope(payload.RootElement);
+        }
+    }
+
+    /// <summary>Parses the <c>paginated()</c> envelope: <c>{ items, total, page, pageSize }</c>.</summary>
+    internal static CommunitySearchResult ParseSearchEnvelope(JsonElement root)
+    {
+        var items = new List<CommunitySearchItem>();
+        if (root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty("items", out var list) &&
+            list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in list.EnumerateArray())
+            {
+                items.Add(ParseSearchItem(item));
+            }
+        }
+
+        return new CommunitySearchResult(
+            Items: items,
+            Total: IntAt(root, "total"),
+            Page: IntAt(root, "page"),
+            PageSize: IntAt(root, "pageSize"));
+    }
+
+    private static CommunitySearchItem ParseSearchItem(JsonElement item)
+    {
+        string? title = null;
+        int? year = null;
+        if (item.TryGetProperty("work", out var work) && work.ValueKind == JsonValueKind.Object)
+        {
+            title = StringAt(work, "title");
+            year = IntAt(work, "year");
+        }
+
+        string? editionName = null;
+        int? runtimeMs = null;
+        if (item.TryGetProperty("edition", out var edition) && edition.ValueKind == JsonValueKind.Object)
+        {
+            editionName = StringAt(edition, "name");
+            runtimeMs = IntAt(edition, "runtimeMs");
+        }
+
+        int? muteCount = null;
+        int? skipCount = null;
+        if (item.TryGetProperty("counts", out var counts) && counts.ValueKind == JsonValueKind.Object)
+        {
+            muteCount = IntAt(counts, "mute");
+            skipCount = IntAt(counts, "skip");
+        }
+
+        // Coverage is reported per fixed schema-v1 category, in canonical
+        // order; absent or null entries stay null rather than being invented.
+        var coverage = new string?[CoverageCategories.Length];
+        if (item.TryGetProperty("coverage", out var cov) && cov.ValueKind == JsonValueKind.Object)
+        {
+            for (var i = 0; i < CoverageCategories.Length; i++)
+            {
+                coverage[i] = StringAt(cov, CoverageCategories[i]);
+            }
+        }
+
+        return new CommunitySearchItem(
+            FilterId: StringAt(item, "filterId"),
+            Title: title,
+            Year: year,
+            EditionName: editionName,
+            RuntimeMs: runtimeMs,
+            MuteCount: muteCount,
+            SkipCount: skipCount,
+            RevisionCount: IntAt(item, "revisionCount"),
+            LatestRevisionId: StringAt(item, "latestRevisionId"),
+            CreatedAt: StringAt(item, "createdAt"),
+            Coverage: coverage);
+    }
+
+    private static readonly string[] CoverageCategories =
+    {
+        "language", "sexNudity", "violence", "substances", "misc"
+    };
 
     private async Task<CommunityPublishResult> ParsePublishAsync(HttpResponseMessage response, CancellationToken ct)
     {
@@ -305,6 +466,25 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
             JsonValueKind.String => value.GetString(),
             _ => null
         };
+    }
+
+    private static string? StringAt(JsonElement element, string property)
+    {
+        return element.ValueKind == JsonValueKind.Object &&
+               element.TryGetProperty(property, out var value) &&
+               value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+    }
+
+    private static int? IntAt(JsonElement element, string property)
+    {
+        return element.ValueKind == JsonValueKind.Object &&
+               element.TryGetProperty(property, out var value) &&
+               value.ValueKind == JsonValueKind.Number &&
+               value.TryGetInt32(out var number)
+            ? number
+            : null;
     }
 
     private static JsonElement Element(JsonDocument payload) => payload.RootElement;

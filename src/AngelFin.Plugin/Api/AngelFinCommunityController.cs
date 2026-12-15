@@ -54,6 +54,18 @@ public sealed record CommunityReportOutcome(
     string? Kind = null);
 
 /// <summary>
+/// Outcome of the dashboard Community browse/search action (public registry
+/// filter listing). <see cref="Items"/> is null unless <see cref="Ok"/>.
+/// </summary>
+public sealed record CommunityBrowseOutcome(
+    bool Ok,
+    string Detail,
+    int? Total = null,
+    int? Page = null,
+    int? PageSize = null,
+    IReadOnlyList<CommunitySearchItem>? Items = null);
+
+/// <summary>
 /// PLG-105 dashboard Community actions:
 /// - POST /AngelFin/community/fetch — fetch the APPROVED latest revision of a
 ///   Community filter and feed it into the existing filter-load path (the
@@ -75,6 +87,73 @@ public sealed class AngelFinCommunityController : ControllerBase
     {
         var outcome = await FetchCore(filterId, etag).ConfigureAwait(false);
         return CommunityResultPage("Deploy from Community", outcome.Ok, outcome.Detail, outcome);
+    }
+
+    /// <summary>
+    /// GET /AngelFin/community/browse — proxy over the PUBLIC registry filter
+    /// search for the dashboard "Browse Community" card. Same-origin JSON for
+    /// the dashboard JS: hand-picked camelCase field names (PascalCase DTO
+    /// serialization would break the dashboard scripts). No credential
+    /// material is echoed; the underlying registry request is anonymous.
+    /// </summary>
+    [HttpGet("browse")]
+    public async Task<IActionResult> Browse(string? q, int page = 1)
+    {
+        var outcome = await BrowseCore(q, page).ConfigureAwait(false);
+        if (!outcome.Ok || outcome.Items is null)
+        {
+            return Ok(new { ok = false, error = outcome.Detail });
+        }
+
+        return Ok(new
+        {
+            ok = true,
+            total = outcome.Total,
+            page = outcome.Page,
+            pageSize = outcome.PageSize,
+            items = outcome.Items.Select(i => new
+            {
+                filterId = i.FilterId,
+                title = i.Title,
+                year = i.Year,
+                editionName = i.EditionName,
+                runtimeMs = i.RuntimeMs,
+                muteCount = i.MuteCount,
+                skipCount = i.SkipCount,
+                revisionCount = i.RevisionCount,
+                latestRevisionId = i.LatestRevisionId,
+                createdAt = i.CreatedAt,
+                coverage = i.Coverage
+            }).ToList()
+        });
+    }
+
+    /// <summary>Core browse logic shared by the endpoint and tests. [NonAction] keeps the optional complex-type parameter out of ASP.NET binding inference.</summary>
+    [NonAction]
+    public async Task<CommunityBrowseOutcome> BrowseCore(string? query, int page, ICommunityDraftClient? client = null)
+    {
+        if (page < 1)
+        {
+            page = 1;
+        }
+
+        client ??= AngelFinRuntime.CommunityDraftClientFactory?.Invoke();
+        if (client is null)
+        {
+            return new CommunityBrowseOutcome(false,
+                "Community registry is not configured (local-only mode) — set the Community URL and credentials in Settings → Connection first.");
+        }
+
+        try
+        {
+            var result = await client.SearchAsync(query, page).ConfigureAwait(false);
+            return new CommunityBrowseOutcome(true, "ok",
+                Total: result.Total, Page: result.Page, PageSize: result.PageSize, Items: result.Items);
+        }
+        catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or JsonException)
+        {
+            return new CommunityBrowseOutcome(false, $"Community browse failed: {ex.Message}");
+        }
     }
 
     [HttpPost("publish")]
