@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.67.0",
+        "changelog": "v0.4.67.0: show the AngelFin logo in the Jellyfin plugin list\n\n- assets/icon.png: 256x256 PNG rendered from angelfin-site/favicon.svg\n  (dark rounded tile, mint fin, lavender halo).\n- plugin-repo.py package: ships icon.png at the zip root and writes\n  meta.json imagePath=icon.png, so the installed plugin reports\n  HasImage=true and serves GET /Plugins/{id}/{version}/Image.\n- plugin.json gains imageUrl (https://chiappone.github.io/angelfin-plugin/icon.png);\n  the manifest upsert writes it at the package level (catalog card + the URL\n  Jellyfin downloads the image from at install).\n- release workflow publishes assets/icon.png to gh-pages beside manifest.json.\n- Bump version 0.4.66.0 -> 0.4.67.0; README + PLG-070 evidence updated.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.67.0/AngelFin_0.4.67.0.zip",
+        "checksum": "B70955B4EC4B6A803FD244B97F047F86",
+        "timestamp": "2026-12-15T19:48:36Z"
+      },
+      {
         "version": "0.4.66.0",
         "changelog": "v0.4.66.0: PLG-070 \u2014 plugin packaging, repository manifest, release CI\n\n- plugin.json: plugin identity for packaging (guid, name, description,\n  overview, owner, category, targetAbi 12.4.0.0, GitHub repository).\n- scripts/plugin-repo.py (stdlib only): 'version' reads Directory.Build.props;\n  'package' builds deterministic dist/AngelFin_<version>.zip (DLL + deps.json\n  + meta.json) with MD5 checksum and dist/package.json; 'manifest' upserts the\n  release idempotently into a Jellyfin plugin-repository manifest.json.\n- .github/workflows/release.yml: every push to main builds Release, runs the\n  test suite and packages; when v<version> has no GitHub release yet it creates\n  the release with the zip attached and pushes the updated manifest.json to\n  gh-pages, served as the Jellyfin repository URL\n  https://chiappone.github.io/angelfin-plugin/manifest.json.\n- README: Install in Jellyfin section (repository URL, catalog flow) and\n  packaging/release docs; scripts/README.md dev-loop path fixed + release note.\n- Tests: GenerationRunnerTaskTests stage-progress assertion now uses a\n  synchronous IProgress instead of Progress<T> (thread-pool callbacks raced\n  the assertion and flaked the suite).\n- Bump version 0.4.65.0 -> 0.4.66.0; tick PLG-070 in BACKLOG-plugin.md.",
         "targetAbi": "12.4.0.0",
@@ -15,6 +23,7 @@
         "checksum": "E783FDA5E3EAAB67D73333CDD7B62C04",
         "timestamp": "2026-12-15T19:25:09Z"
       }
-    ]
+    ],
+    "imageUrl": "https://chiappone.github.io/angelfin-plugin/icon.png"
   }
 ]
