@@ -34,17 +34,17 @@ public static class AngelFinRuntime
     public static string? FilterDataDirectory { get; set; }
 
     /// <summary>
-    /// PLG-105: resolves a Community draft client when the registry URL + token
-    /// are configured (live configuration — re-read on every call), null in
-    /// local-only mode; null factory = Community actions unavailable.
+    /// PLG-105: resolves a Community draft client when a device token is
+    /// configured (the registry URL is the hardcoded production app), null
+    /// when no token is configured; null factory = Community actions unavailable.
     /// </summary>
     public static Func<ICommunityDraftClient?>? CommunityDraftClientFactory { get; set; }
 
     /// <summary>
-    /// PLG-055: resolves a Community report client when the registry URL + token
-    /// are configured (live configuration — re-read on every call), null in
-    /// local-only mode (zero outbound report calls); null factory = report
-    /// action unavailable.
+    /// PLG-055: resolves a Community report client when a device token is
+    /// configured (the registry URL is the hardcoded production app), null
+    /// when no token is configured (zero outbound report calls); null factory =
+    /// report action unavailable.
     /// </summary>
     public static Func<ICommunityReportClient?>? CommunityReportClientFactory { get; set; }
 

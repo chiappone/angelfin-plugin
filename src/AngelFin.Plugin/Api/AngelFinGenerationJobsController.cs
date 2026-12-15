@@ -243,18 +243,17 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
             }
             // Community publication is NOT optional (open-source flow): every
             // generated filter is auto-published to the Community registry for
-            // review when the job completes, so generation requires a configured
-            // registry URL AND a publish-scoped device token — fail closed BEFORE
-            // the item is resolved or any job is queued. A client factory null
-            // means the registry URL or token is missing from configuration; a
-            // read-scoped/absent token fails the ScopeGate the same way the
+            // review when the job completes, so generation requires a device
+            // token — fail closed BEFORE the item is resolved or any job is
+            // queued. A client factory null means no device token is configured;
+            // a read-scoped/absent token fails the ScopeGate the same way the
             // dashboard publish action does.
             var communityClient = AngelFinRuntime.CommunityDraftClientFactory?.Invoke();
             if (communityClient is null)
             {
                 return BadRequest(new
                 {
-                    error = "a Community registry URL and device token are required to generate filters (generated filters are published to Community automatically) — configure them in Settings → Connection"
+                    error = "a Community device token is required to generate filters (generated filters are published to the Community registry automatically) — add it in Settings → Connection"
                 });
             }
 

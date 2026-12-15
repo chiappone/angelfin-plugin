@@ -30,6 +30,13 @@ public class AngelFinPlugin :
 {
     public const string PluginGuid = "b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10";
 
+    /// <summary>
+    /// Production AngelFin Community registry origin. Not user-configurable —
+    /// all registry communication (browse, fetch, match, publish, reports,
+    /// connection test) targets this single hosted app.
+    /// </summary>
+    public const string CommunityRegistryBaseUrl = "https://community.angelfin.app";
+
     private readonly ILogger<AngelFinPlugin> _logger;
     private readonly FilterLoader _filterLoader;
     private readonly PlaybackEnforcementCoordinator? _coordinator;
@@ -74,7 +81,7 @@ public class AngelFinPlugin :
 
         logger.LogInformation(
             "AngelFin plugin initialized. registryBaseUrl={RegistryBaseUrl} deviceToken={HasToken}",
-            Configuration.RegistryBaseUrl,
+            CommunityRegistryBaseUrl,
             !string.IsNullOrWhiteSpace(Configuration.DeviceToken));
 
         // Eager-load filter documents from the plugin data dir; invalid docs are quarantined.
@@ -198,16 +205,16 @@ public class AngelFinPlugin :
 
     public Func<Registry.ICommunityDraftClient?> CreateCommunityDraftClientFactory() => () =>
     {
-        var baseUrl = Configuration.RegistryBaseUrl?.Trim().TrimEnd('/');
         var token = Configuration.DeviceToken?.Trim();
-        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token) ||
-            !Uri.TryCreate(baseUrl + "/", UriKind.Absolute, out var baseUri) ||
-            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        if (string.IsNullOrWhiteSpace(token))
         {
             return null;
         }
 
-        var http = new System.Net.Http.HttpClient { BaseAddress = baseUri };
+        var http = new System.Net.Http.HttpClient
+        {
+            BaseAddress = new Uri(CommunityRegistryBaseUrl + "/")
+        };
         Registry.JellyfinCommunityRegistryClient.ApplyTokenHeader(http, new Security.DeviceToken { Token = token });
         return new Registry.JellyfinCommunityDraftClient(http);
     };
@@ -221,16 +228,16 @@ public class AngelFinPlugin :
     /// </summary>
     private Func<Registry.ICommunityReportClient?> CreateCommunityReportClientFactory() => () =>
     {
-        var baseUrl = Configuration.RegistryBaseUrl?.Trim().TrimEnd('/');
         var token = Configuration.DeviceToken?.Trim();
-        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token) ||
-            !Uri.TryCreate(baseUrl + "/", UriKind.Absolute, out var baseUri) ||
-            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        if (string.IsNullOrWhiteSpace(token))
         {
             return null;
         }
 
-        var http = new System.Net.Http.HttpClient { BaseAddress = baseUri };
+        var http = new System.Net.Http.HttpClient
+        {
+            BaseAddress = new Uri(CommunityRegistryBaseUrl + "/")
+        };
         return new Registry.JellyfinCommunityReportClient(http, new Security.DeviceToken { Token = token });
     };
 
@@ -345,9 +352,6 @@ public class AngelFinPlugin :
 /// </summary>
 public class PluginConfiguration : BasePluginConfiguration
 {
-    /// <summary>Base URL of the AngelFin Community registry.</summary>
-    public string RegistryBaseUrl { get; set; } = string.Empty;
-
     /// <summary>Scoped device token for registry authentication (PLG-051).</summary>
     public string DeviceToken { get; set; } = string.Empty;
 

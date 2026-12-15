@@ -57,22 +57,22 @@
           <div class="af-callout">
             <span class="callout-lead">New to AngelFin Community? Sign up here:</span>
             <ol class="af-signup-steps">
-              <li>Open the Community site — the registry base URL below (create an account if you don't have one; email or GitHub sign-in both work).</li>
+              <li>Open the Community site at <a href="https://community.angelfin.app" target="_blank" rel="noopener">https://community.angelfin.app</a> (create an account if you don't have one; email or GitHub sign-in both work).</li>
               <li>Open your <strong>Account</strong> page and create a <strong>device token</strong> with the <em>publish</em> scope checked.</li>
               <li>Copy the token — it is shown only once — into the Device token field below, then Save.</li>
             </ol>
           </div>
           <div class="field-row">
-            <label for="RegistryBaseUrl">Community registry base URL</label>
-            <input type="text" id="RegistryBaseUrl" placeholder="https://registry.example.com">
-            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="registry" data-test-input="RegistryBaseUrl">Test connection</button><span class="af-test-status" id="afTestStatus-registry"></span></div>
-            <div class="field-hint">Used for match lookups, deploying approved Community filters, and the automatic publishing of generated filters. Leave empty to disable generation — a Community URL and token are required to generate filters.</div>
+            <label>Community registry</label>
+            <div class="af-registry-fixed"><a id="afCommunityUrl" href="https://community.angelfin.app" target="_blank" rel="noopener">https://community.angelfin.app</a></div>
+            <div class="af-test-row"><button type="button" class="af-test-btn" data-test-target="registry">Test connection</button><span class="af-test-status" id="afTestStatus-registry"></span></div>
+            <div class="field-hint">Built in — match lookups, deploying approved Community filters, and the automatic publishing of generated filters all use this production registry. A device token is required to generate filters.</div>
           </div>
           <div class="field-row">
             <label for="DeviceToken">Device token</label>
             <input type="password" id="DeviceToken" placeholder="••••••••">
             <div class="af-callout"><span class="callout-lead">Validation:</span> used only for Community registry auth — never sent elsewhere.</div>
-            <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token and the registry URL are therefore <strong>required to generate filters</strong>.</div>
+            <div class="af-callout"><span class="callout-lead">Disclosure:</span> every completed generation draft is published to the Community registry automatically (it lands PENDING_REVIEW for community review) — this token is therefore <strong>required to generate filters</strong>.</div>
             <div class="field-hint">Create the token with the publish scope (read + publish) — see the sign-up steps above.</div>
           </div>
         </section>
@@ -304,6 +304,10 @@
 #AngelFinSettingsPage #afNav button:disabled { opacity: .35; cursor: not-allowed; }
 #AngelFinSettingsPage #afNav button:disabled:hover { background: transparent; }
 #AngelFinSettingsPage .af-conn-gate { border: 1px solid var(--af-border); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--af-muted); margin-bottom: 13px; }
+#AngelFinSettingsPage .af-registry-fixed { background: var(--af-input); border: 1px solid var(--af-border); border-radius: 7px; padding: 8px 10px; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; max-width: var(--af-col); }
+#AngelFinSettingsPage .af-registry-fixed a { color: var(--af-accent-bright); text-decoration: none; }
+#AngelFinSettingsPage .af-registry-fixed a:hover { text-decoration: underline; }
+#AngelFinSettingsPage .af-signup-steps a { color: var(--af-accent-bright); }
 #AngelFinSettingsPage .af-conn-gate.ok { border-color: rgba(79,216,143,.45); color: #4fd88f; }
 #AngelFinSettingsPage .af-conn-gate.err { border-color: rgba(255,122,122,.4); color: #ff7a7a; }
 #AngelFinSettingsPage .af-signup-steps { margin: 6px 0 2px; padding-left: 20px; }

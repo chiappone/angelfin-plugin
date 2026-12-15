@@ -8,7 +8,7 @@ namespace AngelFin.Plugin.Api;
 /// <summary>Remote endpoints the settings page can test.</summary>
 public enum ConnectionTarget
 {
-    /// <summary>AngelFin Community registry base URL + optional device token.</summary>
+    /// <summary>AngelFin Community registry (hardcoded production URL) + optional device token.</summary>
     Registry = 0,
 
     /// <summary>Jellyfin API base URL + API key (query-param seek transport).</summary>
@@ -20,7 +20,8 @@ public sealed class ConnectionTestRequest
     /// <summary>Which endpoint family to probe.</summary>
     public string Target { get; set; } = string.Empty;
 
-    /// <summary>Base URL taken from the CURRENT settings form (may be unsaved).</summary>
+    /// <summary>Base URL for the target. Ignored for <see cref="ConnectionTarget.Registry"/>:
+    /// the production Community registry URL is hardcoded in the plugin.</summary>
     public string BaseUrl { get; set; } = string.Empty;
 
     /// <summary>Credential for the target (device token / Jellyfin API key). Never echoed back.</summary>
@@ -193,7 +194,12 @@ public sealed class AngelFinConnectionTestController : ControllerBase
             });
         }
 
-        if (string.IsNullOrWhiteSpace(request!.BaseUrl))
+        // The registry target always probes the production Community app —
+        // the URL is not configurable, only the device token is user-supplied.
+        var baseUrl = target.Value == ConnectionTarget.Registry
+            ? AngelFinPlugin.CommunityRegistryBaseUrl
+            : request!.BaseUrl;
+        if (string.IsNullOrWhiteSpace(baseUrl))
         {
             return Task.FromResult(new ConnectionTestResult
             {
@@ -204,7 +210,7 @@ public sealed class AngelFinConnectionTestController : ControllerBase
         }
 
         probe ??= new HttpConnectionProbe(new HttpClient());
-        return probe.ProbeAsync(target.Value, request.BaseUrl, request.Credential ?? string.Empty);
+        return probe.ProbeAsync(target.Value, baseUrl, request!.Credential ?? string.Empty);
     }
 
     private static ConnectionTarget? ParseTarget(string? value) => value?.Trim().ToLowerInvariant() switch

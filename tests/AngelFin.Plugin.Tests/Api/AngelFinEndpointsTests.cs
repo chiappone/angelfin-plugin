@@ -268,7 +268,7 @@ public class AngelFinEndpointsTests : IDisposable
         // Every PluginConfiguration property is represented on the settings page.
         foreach (var field in new[]
                  {
-                     "RegistryBaseUrl", "DeviceToken", "EnablePlaybackEnforcement",
+                     "DeviceToken", "EnablePlaybackEnforcement",
                      "EnforcementMode", "ClaimSessions", "MuteLeadMs", "MuteTailMs", "SkipLeadMs",
                      "SkipLandingMs", "ClusterSkipGapMs", "UserSeekGraceMs", "SeekStrategy",
                      "SeekHttpBaseUrl", "JellyfinApiKey", "EnableLanguage", "EnableSexNudity",
@@ -277,6 +277,20 @@ public class AngelFinEndpointsTests : IDisposable
         {
             Assert.Contains($"id=\"{field}\"", settings);
         }
+
+        // The Community registry URL is hardcoded to the production app — it is
+        // NOT a configurable PluginConfiguration field anymore; the Connection
+        // section shows it as a link and the test-connection button still works
+        // with the device token.
+        Assert.Null(typeof(global::AngelFin.Plugin.PluginConfiguration).GetProperty("RegistryBaseUrl"));
+        Assert.DoesNotContain("id=\"RegistryBaseUrl\"", settings);
+        Assert.DoesNotContain("RegistryBaseUrl", settingsJs);
+        Assert.Contains("id=\"afCommunityUrl\"", settings);
+        Assert.Contains(AngelFinPlugin.CommunityRegistryBaseUrl, settings);
+        Assert.Contains("communityRegistryUrl", settingsJs);
+        Assert.Contains("data-test-target=\"registry\"", settings);
+        Assert.DoesNotContain("data-test-input=\"RegistryBaseUrl\"", settings);
+        Assert.Contains("data-test-input=\"SeekHttpBaseUrl\"", settings);
 
         // The settings page must be a DASHBOARD FRAGMENT, not a full HTML document:
         // Jellyfin 12.x injects configuration pages into the dashboard shell via

@@ -52,8 +52,9 @@ Requires **Jellyfin 12.4** (plugin ABI `12.4.0.0`, .NET 10).
 2. Open **Plugins → Catalog**, find **AngelFin** (category *General*), and click **Install**.
 3. Restart Jellyfin when prompted.
 4. Open **Dashboard → Plugins → AngelFin** and configure **AngelFin Settings → Connection**
-   (Community registry URL + device token — the page walks through Community sign-up and
-   token creation; generation stays locked until the connection test passes).
+   (the Community registry is the built-in production app — enter a device token; the page
+   walks through Community sign-up and token creation; generation stays locked until the
+   connection test passes).
 
 Updates arrive through the same repository. To install manually instead, download the zip from the [Releases page](https://github.com/chiappone/angelfin-plugin/releases) and extract it into Jellyfin's `plugins/` directory (one folder per version), then restart.
 

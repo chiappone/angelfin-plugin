@@ -50,12 +50,21 @@ function dashTabOfCard(card) {
 const AF_QUEUE_POLL_MS = 15000;
 
 export default function (view, params) {
-    const fields = ['RegistryBaseUrl', 'DeviceToken', 'EnablePlaybackEnforcement',
+    const fields = ['DeviceToken', 'EnablePlaybackEnforcement',
         'EnforcementMode', 'ClaimSessions', 'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
         'ClusterSkipGapMs', 'UserSeekGraceMs', 'SeekStrategy', 'SeekHttpBaseUrl', 'JellyfinApiKey',
         'EnableLanguage', 'EnableSexNudity', 'EnableViolence', 'EnableSubstances', 'EnableMisc'];
 
     function el(id) { return view.querySelector('#' + id); }
+
+    // The Community registry URL is hardcoded in the plugin (production app) —
+    // the Connection section renders it as a link (#afCommunityUrl) rather than
+    // an editable field. The server also ignores any baseUrl sent for the
+    // registry probe and uses its own constant.
+    function communityRegistryUrl() {
+        const link = el('afCommunityUrl');
+        return link ? (link.getAttribute('href') || '').trim() : '';
+    }
 
     function setStatus(msg, cls) {
         const s = el('AfCfgStatus');
@@ -398,10 +407,13 @@ export default function (view, params) {
         el('afSections').querySelectorAll('.af-test-btn').forEach(function (btn) {
             btn.addEventListener('click', function () {
                 const target = btn.getAttribute('data-test-target');
-                const input = el(btn.getAttribute('data-test-input'));
-                const baseUrl = input ? input.value.trim() : '';
+                const inputId = btn.getAttribute('data-test-input');
+                const input = inputId ? el(inputId) : null;
+                const baseUrl = target === 'registry'
+                    ? communityRegistryUrl()
+                    : (input ? input.value.trim() : '');
                 if (!baseUrl) {
-                    setTestStatus(target, 'Enter a base URL first.', 'err');
+                    setTestStatus(target, target === 'registry' ? 'Registry URL is not configured.' : 'Enter a base URL first.', 'err');
                     return;
                 }
                 const credField = AF_TEST_CREDENTIAL_FIELD[target];
@@ -469,9 +481,8 @@ export default function (view, params) {
     }
 
     function checkConnectionGate() {
-        const baseUrlEl = el('RegistryBaseUrl');
+        const baseUrl = communityRegistryUrl();
         const credEl = el('DeviceToken');
-        const baseUrl = baseUrlEl ? baseUrlEl.value.trim() : '';
         const credential = credEl ? credEl.value : '';
         if (!baseUrl) { applyConnectionGate(false, 'no registry URL configured'); return; }
         if (!credential.trim()) { applyConnectionGate(false, 'no device token configured'); return; }

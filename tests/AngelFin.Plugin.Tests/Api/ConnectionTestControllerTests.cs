@@ -217,10 +217,46 @@ public sealed class ConnectionTestControllerTests
         var probe = new StubProbe();
         var controller = new AngelFinConnectionTestController();
 
-        var result = await controller.TestCore(new ConnectionTestRequest { Target = "registry", BaseUrl = "" }, probe);
+        var result = await controller.TestCore(new ConnectionTestRequest { Target = "jellyfinApi", BaseUrl = "" }, probe);
 
         Assert.False(result.Ok);
         Assert.Null(probe.SeenTarget);
         Assert.Contains("empty", result.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task TestCore_RegistryTarget_UsesHardcodedCommunityUrl_AndDeviceToken()
+    {
+        var probe = new StubProbe();
+        var controller = new AngelFinConnectionTestController();
+
+        await controller.TestCore(new ConnectionTestRequest
+        {
+            Target = "registry",
+            BaseUrl = "https://request-supplied.example.com",
+            Credential = "device-token"
+        }, probe);
+
+        Assert.Equal(ConnectionTarget.Registry, probe.SeenTarget);
+        Assert.Equal("https://community.angelfin.app", probe.SeenBaseUrl);
+        Assert.Equal(AngelFinPlugin.CommunityRegistryBaseUrl, probe.SeenBaseUrl);
+        Assert.Equal("device-token", probe.SeenCredential);
+    }
+
+    [Fact]
+    public async Task TestCore_RegistryTarget_EmptyBaseUrl_UsesHardcodedCommunityUrl()
+    {
+        var probe = new StubProbe();
+        var controller = new AngelFinConnectionTestController();
+
+        var result = await controller.TestCore(new ConnectionTestRequest
+        {
+            Target = "registry",
+            BaseUrl = "",
+            Credential = "device-token"
+        }, probe);
+
+        Assert.True(result.Ok);
+        Assert.Equal(AngelFinPlugin.CommunityRegistryBaseUrl, probe.SeenBaseUrl);
     }
 }
