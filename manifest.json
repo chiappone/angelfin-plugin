@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.68.0",
+        "changelog": "v0.4.68.0: hardcode production Community registry URL\n\nThe Community registry base URL is no longer a configurable\nPluginConfiguration field: the plugin targets the production app at\nhttps://community.angelfin.app. The Connection section shows the URL as\na read-only link and keeps the Test connection button working with the\ndevice token; the registry probe always uses the hardcoded URL.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.68.0/AngelFin_0.4.68.0.zip",
+        "checksum": "10FB14314E98FF499829A0F889AC5EB0",
+        "timestamp": "2026-12-15T20:03:54Z"
+      },
+      {
         "version": "0.4.67.0",
         "changelog": "v0.4.67.0: show the AngelFin logo in the Jellyfin plugin list\n\n- assets/icon.png: 256x256 PNG rendered from angelfin-site/favicon.svg\n  (dark rounded tile, mint fin, lavender halo).\n- plugin-repo.py package: ships icon.png at the zip root and writes\n  meta.json imagePath=icon.png, so the installed plugin reports\n  HasImage=true and serves GET /Plugins/{id}/{version}/Image.\n- plugin.json gains imageUrl (https://chiappone.github.io/angelfin-plugin/icon.png);\n  the manifest upsert writes it at the package level (catalog card + the URL\n  Jellyfin downloads the image from at install).\n- release workflow publishes assets/icon.png to gh-pages beside manifest.json.\n- Bump version 0.4.66.0 -> 0.4.67.0; README + PLG-070 evidence updated.",
         "targetAbi": "12.4.0.0",
