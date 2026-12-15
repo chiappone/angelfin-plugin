@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.69.0",
+        "changelog": "v0.4.69.0: vision method disclosure requires trickplay sheets\n\nBuildDraftMeta derived method.vision/visionConfirm/visionSweep from config\ntoggles alone, so an item with no trickplay sheets (vision stages\nshort-circuited to done) still produced vision:true and the community\nreview queue showed \"vision confirmed\". Vision flags now also require\ntrickplay sheets to be located for the item; otherwise vision is false\nand the description says \"no vision analysis\".",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.69.0/AngelFin_0.4.69.0.zip",
+        "checksum": "5247EE64B8028D3CA498DC59410EBA49",
+        "timestamp": "2026-12-15T21:31:13Z"
+      },
+      {
         "version": "0.4.68.0",
         "changelog": "v0.4.68.0: hardcode production Community registry URL\n\nThe Community registry base URL is no longer a configurable\nPluginConfiguration field: the plugin targets the production app at\nhttps://community.angelfin.app. The Connection section shows the URL as\na read-only link and keeps the Test connection button working with the\ndevice token; the registry probe always uses the hardcoded URL.",
         "targetAbi": "12.4.0.0",
