@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Analysis;
+using AngelFin.Plugin.Generation.Analysis.Llm;
+using AngelFin.Plugin.Generation.Analysis.Trickplay;
+using AngelFin.Plugin.Generation.Analysis.Vision;
+using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
+using AngelFin.Plugin.Generation.Runner;
+using AngelFin.Plugin.Generation.Subtitles;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace AngelFin.Plugin.Tests.Generation.GateMatrix;
+
+/// <summary>
+/// §3.4 method disclosure must reflect what actually ran: configured vision
+/// toggles are not the same as vision analysis. On an item without trickplay
+/// sheets the vision stages short-circuit, so the draft must NOT claim vision
+/// (reported live 2026-12-15: a Titanic draft with no trickplay said
+/// vision/visionConfirm/visionSweep=true and the community review queue
+/// showed "vision confirmed").
+/// </summary>
+public sealed class DraftMethodMetaTests : GateMatrixHarness
+{
+    private static readonly string TestSrt = Srt(
+        (1_000, 2_000, "What the hell"),
+        (5_000, 6_500, "Get out of my way, damn it"));
+
+    /// <summary>Answers every chat/vision request with an empty JSON array.</summary>
+    private sealed class EmptyArrayHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"choices\":[{\"message\":{\"content\":\"[]\"}}]}",
+                    Encoding.UTF8, "application/json")
+            });
+    }
+
+    private GenerationConfigStore NewLlmConfigStore()
+    {
+        var store = new GenerationConfigStore(Dir);
+        store.Save(new GenerationConfig
+        {
+            GenerationEnabled = true,
+            LlmEndpointUrl = "http://llm.test/v1",
+            LlmModel = "test-model",
+            VisionConfirmEnabled = true,
+            VisionSweepEnabled = true
+        });
+        return store;
+    }
+
+    private static GenerationPipeline NewLlmPipeline(
+        GenerationConfigStore store, string dataDir, ISubtitleAcquisitionService subtitles)
+    {
+        var llm = new LlmChatClient(new HttpClient(new EmptyArrayHandler()));
+        var trickplay = new TrickplaySheetReader();
+        return new GenerationPipeline(
+            subtitles,
+            new FakeItemProvisioner(MovieItem()),
+            trickplay,
+            new SceneMergeService(),
+            llm,
+            new VisionConfirmService(trickplay, llm),
+            new VisionSweepService(trickplay, llm),
+            store,
+            dataDir,
+            NullLogger<GenerationPipeline>.Instance);
+    }
+
+    private async Task<FilterDocument> RunAllStages(GenerationPipeline pipeline, GenerationConfigStore store)
+    {
+        var job = new GenerationJob(
+            "job-meta", "item1", null, ["language", "violence"], "dedupe",
+            GenerationJobStatus.Running, DateTimeOffset.UnixEpoch, null, [], null);
+        var workDir = Path.Combine(Dir, "job-meta");
+        Directory.CreateDirectory(workDir);
+        var completed = new Dictionary<string, GenerationStageState>(StringComparer.Ordinal);
+        string? draftPath = null;
+
+        foreach (var stage in pipeline.Stages)
+        {
+            var outcome = await pipeline.ExecuteStageAsync(
+                new GenerationStageContext(job, store.Get(), stage, completed, workDir),
+                CancellationToken.None);
+            Assert.True(outcome.Succeeded, $"{stage.StageId}: {outcome.Detail}");
+            completed[stage.StageId] = new GenerationStageState(
+                stage.StageId, GenerationStageStatus.Completed, outcome.Detail, DateTimeOffset.UnixEpoch);
+            if (outcome.DraftPath is not null) draftPath = outcome.DraftPath;
+        }
+
+        Assert.NotNull(draftPath);
+        Assert.True(File.Exists(draftPath));
+        return JsonSerializer.Deserialize<FilterDocument>(File.ReadAllText(draftPath!))!;
+    }
+
+    private void WriteTrickplay()
+    {
+        var dir = Path.Combine(Dir, "trickplay", "it", "item1", "320 - 8x8");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "metadata.json"),
+            "{\"tileWidth\":8,\"tileHeight\":8,\"width\":236,\"height\":132," +
+            "\"interval\":4000,\"thumbnailCount\":4}");
+        File.WriteAllBytes(Path.Combine(dir, "0.jpg"), Convert.FromBase64String(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAAYACABAREAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q=="));
+    }
+
+    [Fact]
+    public async Task Draft_WithoutTrickplay_DoesNotClaimVision()
+    {
+        var store = NewLlmConfigStore();
+        var pipeline = NewLlmPipeline(store, Dir, new FakeSubtitleAcquisition(TestSrt));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var method = Assert.IsType<FilterMethod>(doc.Meta!.Method);
+        Assert.False(method.Vision, "no trickplay sheets → no vision stage ran");
+        Assert.False(method.VisionConfirm);
+        Assert.False(method.VisionSweep);
+        Assert.True(method.Llm, "LLM classification stage did run");
+        Assert.True(method.Subtitles);
+        Assert.Contains("no vision analysis", doc.Meta.Description);
+        Assert.DoesNotContain("+ vision", doc.Meta.Description);
+    }
+
+    [Fact]
+    public async Task Draft_WithTrickplay_ClaimsVisionAndStages()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore();
+        var pipeline = NewLlmPipeline(store, Dir, new FakeSubtitleAcquisition(TestSrt));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var method = Assert.IsType<FilterMethod>(doc.Meta!.Method);
+        Assert.True(method.Vision);
+        Assert.True(method.VisionConfirm);
+        Assert.True(method.VisionSweep);
+        Assert.DoesNotContain("no vision analysis", doc.Meta.Description);
+    }
+}

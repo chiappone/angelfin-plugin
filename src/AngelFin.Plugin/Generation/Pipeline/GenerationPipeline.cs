@@ -293,12 +293,16 @@ public sealed class GenerationPipeline : IGenerationPipeline
     // ---- stage 7: assemble draft ------------------------------------------
 
     private FilterMeta BuildDraftMeta(
-        GenerationConfig config, CoverageGateDecision? decision, List<FilterEntry> entries)
+        GenerationConfig config, CoverageGateDecision? decision, List<FilterEntry> entries, bool hasTrickplay)
     {
         // §3.4 method disclosure: which analyzers actually ran. Vision is the
         // headline fact — a subtitles-only draft misses what isn't spoken.
-        var visionConfirm = CanRunVision(config, out _) && config.VisionConfirmEnabled;
-        var visionSweep = CanRunVision(config, out _) && config.VisionSweepEnabled;
+        // A configured path is not the same as a path that ran: the vision
+        // stages short-circuit to "done" when the item has no trickplay
+        // sheets, so an item without trickplay must not claim vision.
+        var visionAvailable = CanRunVision(config, out _) && hasTrickplay;
+        var visionConfirm = visionAvailable && config.VisionConfirmEnabled;
+        var visionSweep = visionAvailable && config.VisionSweepEnabled;
         var vision = visionConfirm || visionSweep;
         var llm = config.LlmGenerationReady;
 
@@ -382,7 +386,9 @@ public sealed class GenerationPipeline : IGenerationPipeline
             Edition = new EditionInfo { RuntimeMs = runtimeMs },
             Entries = normalized,
             Coverage = BuildCoverage(context, decision),
-            Meta = BuildDraftMeta(config, decision, normalized)
+            Meta = BuildDraftMeta(
+                config, decision, normalized,
+                hasTrickplay: _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId) is not null)
         };
 
         var draftPath = Path.Combine(context.WorkingDirectory, DraftFileName);
