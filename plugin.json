@@ -1,0 +1,10 @@
+{
+  "guid": "b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10",
+  "name": "AngelFin",
+  "description": "Community-powered content filtering: mute or skip unwanted content during playback.",
+  "overview": "Playback enforcement and filter generation for AngelFin filters in Jellyfin 12.4.",
+  "owner": "chiappone",
+  "category": "General",
+  "targetAbi": "12.4.0.0",
+  "repository": "chiappone/angelfin-plugin"
+}

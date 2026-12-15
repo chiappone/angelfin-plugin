@@ -1,0 +1,110 @@
+name: Release
+
+# PLG-070: build + test on every push to main; when Directory.Build.props names
+# a version that has no `v<version>` GitHub release yet, package the plugin zip,
+# cut the release, and publish the updated Jellyfin plugin-repository manifest
+# to the gh-pages branch (served at
+# https://chiappone.github.io/angelfin-plugin/manifest.json).
+#
+# Version bumps therefore cut releases: bump <Version> in Directory.Build.props,
+# commit and push to main. Commits that do not bump the version still run the
+# build/test gate but do not cut a new release or touch the manifest.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: plugin-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve version
+        id: version
+        run: |
+          VERSION=$(python3 scripts/plugin-repo.py version)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "AngelFin.Plugin version: $VERSION"
+
+      - name: Build (Release)
+        run: dotnet build -c Release
+
+      - name: Test
+        run: dotnet test tests/AngelFin.Plugin.Tests -c Release --no-build --nologo
+
+      - name: Package plugin archive
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          CHANGELOG="$(git log -1 --pretty='%s%n%n%b')"
+          python3 scripts/plugin-repo.py package \
+            --version "$VERSION" \
+            --timestamp "$(git log -1 --format=%cI)" \
+            --changelog "$CHANGELOG"
+
+      - name: Check for existing release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$VERSION already exists."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub release
+        if: steps.release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "dist/AngelFin_$VERSION.zip" \
+            --title "AngelFin $VERSION" \
+            --notes "$(git log -1 --pretty='%s%n%n%b')"
+
+      - name: Update plugin repository manifest (gh-pages)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REPO_DIR="$(mktemp -d)/plugin-repo"
+          if git fetch origin gh-pages:refs/remotes/origin/gh-pages 2>/dev/null; then
+            git worktree add --detach "$REPO_DIR" origin/gh-pages
+          else
+            echo "gh-pages branch does not exist yet — bootstrapping it."
+            git worktree add --detach "$REPO_DIR" HEAD
+            git -C "$REPO_DIR" checkout --orphan gh-pages
+            git -C "$REPO_DIR" rm -rf .
+          fi
+          python3 scripts/plugin-repo.py manifest \
+            --manifest "$REPO_DIR/manifest.json" \
+            --package-json dist/package.json
+          git -C "$REPO_DIR" add manifest.json
+          if git -C "$REPO_DIR" diff --cached --quiet; then
+            echo "Manifest already contains AngelFin $VERSION — nothing to commit."
+          else
+            git -C "$REPO_DIR" commit -m "manifest: AngelFin $VERSION"
+            git -C "$REPO_DIR" push origin HEAD:gh-pages
+          fi

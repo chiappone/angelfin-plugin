@@ -86,6 +86,21 @@ public sealed class GenerationRunnerTaskTests : IDisposable
 
     private static Progress<double> NoProgress => new(_ => { });
 
+    /// <summary>
+    /// Synchronous <see cref="IProgress{T}"/> for assertions: <see cref="Progress{T}"/>
+    /// posts every Report to the thread pool, so callbacks can be reordered or still
+    /// queued when ExecuteAsync returns — that race made the stage-progress assertion
+    /// intermittently observe only [0, 100].
+    /// </summary>
+    private sealed class SyncProgress : IProgress<double>
+    {
+        private readonly List<double> _values;
+
+        public SyncProgress(List<double> values) => _values = values;
+
+        public void Report(double value) => _values.Add(value);
+    }
+
     private GenerationJob EnqueueOne(GenerationJobQueue queue, string itemId = "item1")
     {
         var (job, _) = queue.Enqueue(new GenerationJobRequest(itemId, "edition-a", ["language", "violence"]), "fp1");
@@ -107,7 +122,7 @@ public sealed class GenerationRunnerTaskTests : IDisposable
         };
 
         var reported = new List<double>();
-        await NewRunner(queue, pipeline).ExecuteAsync(new Progress<double>(reported.Add), CancellationToken.None);
+        await NewRunner(queue, pipeline).ExecuteAsync(new SyncProgress(reported), CancellationToken.None);
 
         Assert.Equal(["wordlist", "llm", "merge"], pipeline.ExecutedStageIds);
         var finished = queue.Jobs.Single(j => j.JobId == job.JobId);

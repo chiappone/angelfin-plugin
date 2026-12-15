@@ -113,7 +113,7 @@ Spec v0.2.4: Studio retired — two products (Plugin: execution + generation; Co
 
 ## Epic PLG-7 — Distribution & Docs (P3 — Phase 4)
 
-- [ ] **PLG-070** Plugin packaging + custom Jellyfin plugin repository manifest; GitHub releases CI (§11: repo first, official catalog later).
+- [x] **PLG-070** Plugin packaging + custom Jellyfin plugin repository manifest; GitHub releases CI (§11: repo first, official catalog later). *Implemented — `plugin.json` holds the plugin identity (guid/name/description/owner/category/targetAbi/repository); `scripts/plugin-repo.py` builds the deterministic plugin archive `dist/AngelFin_<version>.zip` (DLL + deps.json + `meta.json`) with its MD5 checksum and upserts the version entry in the Jellyfin repository `manifest.json`; `.github/workflows/release.yml` runs build + tests on every push to `main`, cuts the `v<version>` GitHub release with the zip attached when the version has no release yet, and pushes the updated manifest to the `gh-pages` branch served at `https://chiappone.github.io/angelfin-plugin/manifest.json`; README §Install in Jellyfin documents the repository URL + catalog install flow.*
 - [ ] **PLG-071** Consumer setup guide: install → point at Community registry (or self-hosted) → token → per-user prefs. Target: <5 min, no Studio.
 - [ ] **PLG-072** Contributor guide: Studio setup, draft review, publication flow, licensing (CC-BY-4.0 draft default).
 - [ ] **PLG-073** Opt-in telemetry hook for install/active-session metrics (spec §1) — default OFF, documented.

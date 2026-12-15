@@ -4,7 +4,7 @@
 
 [Website](https://angelfin.app) · [Architecture](https://github.com/chiappone/angelfin-plugin/blob/main/docs/ARCHITECTURE-v2.md) · [Development backlog](https://github.com/chiappone/angelfin-plugin/blob/main/docs/BACKLOG-plugin.md) · [Issues](https://github.com/chiappone/angelfin-plugin/issues)
 
-> **Development status:** AngelFin is under active development and is **not yet a general-purpose, officially distributed Jellyfin plugin**. Playback has been validated primarily with Moonfin; support and timing accuracy vary by client. Don't assume every scene or category has been analyzed or that filtering is infallible.
+> **Development status:** AngelFin is under active development and is **not yet a general-purpose, officially distributed Jellyfin plugin**. It can be installed from the project's own plugin repository (see [Install from the plugin repository](#install-from-the-plugin-repository)), but it is not in the official Jellyfin catalog. Playback has been validated primarily with Moonfin; support and timing accuracy vary by client. Don't assume every scene or category has been analyzed or that filtering is infallible.
 
 ## How it works
 
@@ -39,9 +39,27 @@ The initial playback proof of concept and the generation gate have passed docume
 - [Architecture and roadmap](https://github.com/chiappone/angelfin-plugin/blob/main/docs/ARCHITECTURE-v2.md)
 - [Open development tasks](https://github.com/chiappone/angelfin-plugin/issues)
 
+## Install from the plugin repository
+
+Requires **Jellyfin 12.4** (plugin ABI `12.4.0.0`, .NET 10).
+
+1. In the Jellyfin dashboard open **Plugins → Repositories**, click **+**, and add:
+
+   | Repository name | Repository URL |
+   | --- | --- |
+   | `AngelFin` | `https://chiappone.github.io/angelfin-plugin/manifest.json` |
+
+2. Open **Plugins → Catalog**, find **AngelFin** (category *General*), and click **Install**.
+3. Restart Jellyfin when prompted.
+4. Open **Dashboard → Plugins → AngelFin** and configure **AngelFin Settings → Connection**
+   (Community registry URL + device token — the page walks through Community sign-up and
+   token creation; generation stays locked until the connection test passes).
+
+Updates arrive through the same repository. To install manually instead, download the zip from the [Releases page](https://github.com/chiappone/angelfin-plugin/releases) and extract it into Jellyfin's `plugins/` directory (one folder per version), then restart.
+
 ## Getting started (development build)
 
-**Requirements:** .NET **10 SDK** and a compatible **Jellyfin 12.4** development/test server. The project targets `net10.0` and Jellyfin 12.4.0 packages. This is a source-build workflow, **not a published one-click installation**.
+**Requirements:** .NET **10 SDK** and a compatible **Jellyfin 12.4** development/test server. The project targets `net10.0` and Jellyfin 12.4.0 packages. This is the source-build workflow; for a packaged install use the plugin repository above.
 
 ```bash
 git clone https://github.com/chiappone/angelfin-plugin.git
@@ -66,6 +84,17 @@ For a test Jellyfin instance:
 4. Open the AngelFin settings/dashboard in Jellyfin, configure your local filter source or Community connection as appropriate, and test with **report-only** mode first.
 
 The repository's [development deployment guide](https://github.com/chiappone/angelfin-plugin/blob/main/scripts/README.md) documents a specific maintainer test environment; its hostnames, paths, and version examples are **not** general installation defaults.
+
+### Releasing (maintainers)
+
+`plugin.json` holds the plugin identity (guid, name, description, owner, category, `targetAbi`, repository) and `Directory.Build.props` `<Version>` is the release version. Pushing a version bump to `main` runs `.github/workflows/release.yml`: build + tests, package `dist/AngelFin_<version>.zip` (DLL + deps.json + `meta.json`), create the `v<version>` GitHub release with the zip attached, and upsert the version into `manifest.json` on the `gh-pages` branch — the file served at the repository URL above. Commits that do not bump the version still run the build/test gate but cut no release.
+
+The packaging steps are available locally:
+
+```bash
+python3 scripts/plugin-repo.py package --changelog "what changed"
+python3 scripts/plugin-repo.py manifest --manifest manifest.json --package-json dist/package.json
+```
 
 ## Using AngelFin
 
@@ -137,7 +166,9 @@ src/AngelFin.Plugin/
   Session/         Playback-session events
 tests/              Automated tests and fixtures
 docs/               Specs, backlog, gate evidence
-scripts/            Maintainer deployment/debug notes
+scripts/            Maintainer deployment/debug notes + plugin-repo.py packaging/manifest tool
+plugin.json         Plugin identity for package metadata + Jellyfin repository manifest
+.github/workflows/  Release CI (build, test, package, GitHub release, manifest gh-pages)
 ```
 
 ## Contributing

@@ -2,6 +2,13 @@
 
 Full loop: build → deploy to the live Jellyfin 12.4 server (`system76-pc`, docker compose) → restart → verify load.
 
+> **Releasing to users:** bump `<Version>` in `Directory.Build.props` and push to `main`.
+> CI (`.github/workflows/release.yml`) builds, tests, cuts the `v<version>` GitHub release
+> with `dist/AngelFin_<version>.zip`, and updates the plugin-repository manifest served at
+> `https://chiappone.github.io/angelfin-plugin/manifest.json`. The manual loop below is
+> only for deploying a local build to the dev server. Packaging helpers:
+> `scripts/plugin-repo.py` (`version` / `package` / `manifest`).
+
 ## Prerequisites
 
 - .NET 10 SDK: `~/.dotnet/dotnet` (repo TFM is `net10.0`, packages Jellyfin.Controller/Model/Common 12.4.0).
@@ -20,8 +27,8 @@ Full loop: build → deploy to the live Jellyfin 12.4 server (`system76-pc`, doc
 ## 1. Build + test
 
 ```bash
-cd /home/edb_spark/.openclaw/workspace/angelfin-plugin
-~/.dotnet/dotnet test                      # expect 91/91 passing
+cd ~/Projects/AngelFin/angelfin-plugin
+~/.dotnet/dotnet test tests/AngelFin.Plugin.Tests
 ~/.dotnet/dotnet build src/AngelFin.Plugin -c Release
 # artifacts: src/AngelFin.Plugin/bin/Release/net10.0/{AngelFin.Plugin.dll,AngelFin.Plugin.deps.json,AngelFin.Plugin.pdb}
 ```
