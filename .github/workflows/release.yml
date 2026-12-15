@@ -101,7 +101,9 @@ jobs:
           python3 scripts/plugin-repo.py manifest \
             --manifest "$REPO_DIR/manifest.json" \
             --package-json dist/package.json
-          git -C "$REPO_DIR" add manifest.json
+          # Plugin logo served next to the manifest on Pages (manifest imageUrl).
+          cp assets/icon.png "$REPO_DIR/icon.png"
+          git -C "$REPO_DIR" add manifest.json icon.png
           if git -C "$REPO_DIR" diff --cached --quiet; then
             echo "Manifest already contains AngelFin $VERSION — nothing to commit."
           else

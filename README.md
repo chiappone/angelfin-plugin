@@ -87,7 +87,9 @@ The repository's [development deployment guide](https://github.com/chiappone/ang
 
 ### Releasing (maintainers)
 
-`plugin.json` holds the plugin identity (guid, name, description, owner, category, `targetAbi`, repository) and `Directory.Build.props` `<Version>` is the release version. Pushing a version bump to `main` runs `.github/workflows/release.yml`: build + tests, package `dist/AngelFin_<version>.zip` (DLL + deps.json + `meta.json`), create the `v<version>` GitHub release with the zip attached, and upsert the version into `manifest.json` on the `gh-pages` branch — the file served at the repository URL above. Commits that do not bump the version still run the build/test gate but cut no release.
+`plugin.json` holds the plugin identity (guid, name, description, owner, category, `targetAbi`, repository, logo `imageUrl`) and `Directory.Build.props` `<Version>` is the release version. Pushing a version bump to `main` runs `.github/workflows/release.yml`: build + tests, package `dist/AngelFin_<version>.zip` (DLL + deps.json + `icon.png` + `meta.json`), create the `v<version>` GitHub release with the zip attached, and upsert the version into `manifest.json` on the `gh-pages` branch — the file served at the repository URL above. Commits that do not bump the version still run the build/test gate but cut no release.
+
+The plugin logo (`assets/icon.png`, 256×256 PNG rendered from the site favicon) ships inside the zip with `meta.json` `imagePath: "icon.png"` (Jellyfin serves it at `/Plugins/{id}/{version}/Image` once installed) and is published next to the manifest on the same Pages site for the manifest entry's `imageUrl` (shown in the catalog and used as the download source).
 
 The packaging steps are available locally:
 
@@ -167,6 +169,7 @@ src/AngelFin.Plugin/
 tests/              Automated tests and fixtures
 docs/               Specs, backlog, gate evidence
 scripts/            Maintainer deployment/debug notes + plugin-repo.py packaging/manifest tool
+assets/icon.png     Plugin logo shipped in the zip (meta.json imagePath) + published as manifest imageUrl
 plugin.json         Plugin identity for package metadata + Jellyfin repository manifest
 .github/workflows/  Release CI (build, test, package, GitHub release, manifest gh-pages)
 ```

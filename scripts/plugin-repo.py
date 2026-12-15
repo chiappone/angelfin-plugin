@@ -40,6 +40,12 @@ DEFAULT_OUT_DIR = ROOT / "dist"
 # supplies the Jellyfin.* framework assemblies itself, so only the plugin's own
 # assembly + deps.json are shipped (pdb is dev-only).
 RELEASE_FILES = ("AngelFin.Plugin.dll", "AngelFin.Plugin.deps.json")
+# Plugin logo: shipped at the archive root as icon.png (meta.json imagePath) so
+# the installed plugin serves it at GET /Plugins/{id}/{version}/Image, and also
+# published on the gh-pages Pages site for the manifest entry's imageUrl (shown
+# in the catalog before install and used as the download source).
+ICON_SOURCE = ROOT / "assets" / "icon.png"
+ICON_NAME = "icon.png"
 REQUIRED_METADATA = (
     "guid",
     "name",
@@ -49,6 +55,7 @@ REQUIRED_METADATA = (
     "category",
     "targetAbi",
     "repository",
+    "imageUrl",
 )
 # Deterministic zip entries (fixed mtime + mode) so rebuilding the same commit
 # yields a byte-identical archive and therefore a stable MD5 that still matches
@@ -104,6 +111,9 @@ def write_archive(path: Path, bin_dir: Path, meta_document: dict) -> None:
         if not source.is_file():
             die(f"build output missing: {source} — run `dotnet build -c Release` first")
         entries.append((name, source.read_bytes()))
+    if not ICON_SOURCE.is_file():
+        die(f"plugin icon missing: {ICON_SOURCE}")
+    entries.append((ICON_NAME, ICON_SOURCE.read_bytes()))
     meta_json = json.dumps(meta_document, indent=4) + "\n"
     entries.append(("meta.json", meta_json.encode("utf-8")))
 
@@ -140,6 +150,7 @@ def cmd_package(args: argparse.Namespace) -> int:
         "overview": meta["overview"],
         "owner": meta["owner"],
         "targetAbi": meta["targetAbi"],
+        "imagePath": ICON_NAME,
         "timestamp": timestamp,
         "version": version,
     }
@@ -206,6 +217,7 @@ def cmd_manifest(args: argparse.Namespace) -> int:
     entry["overview"] = meta["overview"]
     entry["owner"] = meta["owner"]
     entry["category"] = meta["category"]
+    entry["imageUrl"] = meta["imageUrl"]
 
     versions = entry.setdefault("versions", [])
     existing = next((v for v in versions if v.get("version") == version), None)

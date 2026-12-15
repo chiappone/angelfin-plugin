@@ -6,5 +6,6 @@
   "owner": "chiappone",
   "category": "General",
   "targetAbi": "12.4.0.0",
-  "repository": "chiappone/angelfin-plugin"
+  "repository": "chiappone/angelfin-plugin",
+  "imageUrl": "https://chiappone.github.io/angelfin-plugin/icon.png"
 }
