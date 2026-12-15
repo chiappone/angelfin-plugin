@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10",
+    "name": "AngelFin",
+    "description": "Community-powered content filtering: mute or skip unwanted content during playback.",
+    "overview": "Playback enforcement and filter generation for AngelFin filters in Jellyfin 12.4.",
+    "owner": "chiappone",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.4.66.0",
+        "changelog": "v0.4.66.0: PLG-070 \u2014 plugin packaging, repository manifest, release CI\n\n- plugin.json: plugin identity for packaging (guid, name, description,\n  overview, owner, category, targetAbi 12.4.0.0, GitHub repository).\n- scripts/plugin-repo.py (stdlib only): 'version' reads Directory.Build.props;\n  'package' builds deterministic dist/AngelFin_<version>.zip (DLL + deps.json\n  + meta.json) with MD5 checksum and dist/package.json; 'manifest' upserts the\n  release idempotently into a Jellyfin plugin-repository manifest.json.\n- .github/workflows/release.yml: every push to main builds Release, runs the\n  test suite and packages; when v<version> has no GitHub release yet it creates\n  the release with the zip attached and pushes the updated manifest.json to\n  gh-pages, served as the Jellyfin repository URL\n  https://chiappone.github.io/angelfin-plugin/manifest.json.\n- README: Install in Jellyfin section (repository URL, catalog flow) and\n  packaging/release docs; scripts/README.md dev-loop path fixed + release note.\n- Tests: GenerationRunnerTaskTests stage-progress assertion now uses a\n  synchronous IProgress instead of Progress<T> (thread-pool callbacks raced\n  the assertion and flaked the suite).\n- Bump version 0.4.65.0 -> 0.4.66.0; tick PLG-070 in BACKLOG-plugin.md.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.66.0/AngelFin_0.4.66.0.zip",
+        "checksum": "E783FDA5E3EAAB67D73333CDD7B62C04",
+        "timestamp": "2026-12-15T19:25:09Z"
+      }
+    ]
+  }
+]
