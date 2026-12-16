@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.71.0",
+        "changelog": "v0.4.71.0: attach cropped trickplay evidence frames to published revisions\n\nAfter the runner publishes a draft (PENDING_REVIEW), upload one cropped\ntrickplay thumbnail per surviving vision hit so reviewers see the frame\ninline under the matching entry in the Community review queue.\n\n- TrickplayTileCropper (SkiaSharp 3.119.4, matching the Jellyfin 12.4\n  server; the plugin references it but does not ship SkiaSharp.dll)\n- VisionEvidenceBuilder: confirm candidates (VisionConfirmResult now\n  carries ConfirmedEntries), sweep hits artifact, evidence/frame-NNNN.jpg\n  + evidence.json written at assemble-draft (cap 100 frames, 3 hits per\n  sweep entry, skip entries only, deduped, ascending)\n- ICommunityDraftClient.UploadEvidenceAsync (chunks 64 items/request);\n  CommunityEvidenceUploader best-effort, guards paths, never throws\n- Runner uploads after publish only for PENDING_REVIEW and records\n  GenerationJob.CommunityEvidenceError on failure; manual retry publish\n  path also uploads\n- ARCHITECTURE-v2 v0.2.6 documents the ephemeral reviewer-evidence\n  exception; plugin-repo.py notes SkiaSharp is server-supplied\n- 26 new tests (876 total)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.71.0/AngelFin_0.4.71.0.zip",
+        "checksum": "03447C61E13A539245E6C594D687A8C8",
+        "timestamp": "2026-12-16T20:52:23Z"
+      },
+      {
         "version": "0.4.70.0",
         "changelog": "v0.4.70.0: disable reasoning on classification/vision LLM calls\n\nReasoning models (DeepSeek-V4.1-Flash on the DGX Spark endpoint) spent\nthe entire max_tokens budget on hidden reasoning and returned EMPTY\nmessage.content with finish_reason=length. Every vision-sweep sheet\nparsed as 'no hits' and llm-classify returned 0 entries while the job\nstill reported all stages Completed \u2014 regenerating Fight Club produced\n68 language mutes and 0 skips despite a full 17-sheet vision run.\n\n- LlmChatClient sends reasoning_effort=none on OpenAI-compatible text\n  and vision requests; strict servers that 400/422 on the field get one\n  retry without it and the rejection is remembered per endpoint+model.\n- VisionSweepService.SweepWithStatsAsync reports SheetsTotal /\n  SheetsAnalyzed / SheetsFailed; the vision-sweep stage detail now says\n  'N/M sheet(s) analyzed \u2014 X failed/unparseable' instead of a bare\n  0-hit summary.\n- Vision services get the warning logger wired via DI so per-sheet\n  failures land in the Jellyfin log.\n- Tests for reasoning_effort payloads, the retry+remember path, and\n  sheet accounting.",
         "targetAbi": "12.4.0.0",
