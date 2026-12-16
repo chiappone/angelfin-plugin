@@ -75,25 +75,43 @@ public sealed class VisionSweepService
         string endpointUrl,
         string apiKey,
         CancellationToken ct,
+        string? provider = null) =>
+        (await SweepWithStatsAsync(set, model, endpointUrl, apiKey, ct, provider).ConfigureAwait(false)).Hits;
+
+    /// <summary>
+    /// Same sweep as <see cref="SweepAsync"/> but returns sheet-level
+    /// accounting (<see cref="VisionSweepResult"/>) so the pipeline can tell
+    /// the truth about sheets that were skipped or returned unusable replies.
+    /// </summary>
+    public async Task<VisionSweepResult> SweepWithStatsAsync(
+        TrickplaySheetSet? set,
+        string model,
+        string endpointUrl,
+        string apiKey,
+        CancellationToken ct,
         string? provider = null)
     {
         var hits = new List<VisionSweepHit>();
+        var totalSheets = set?.SheetPaths.Count ?? 0;
         if (set is null || set.IntervalMs <= 0 || set.TileWidth <= 0 || set.TileHeight <= 0 ||
             set.SheetPaths.Count == 0)
         {
-            return hits;
+            return new VisionSweepResult(hits, totalSheets, 0, totalSheets);
         }
 
         var cols = set.TileWidth;
         var rows = set.TileHeight;
         var tilesPerSheet = (long)cols * rows;
         var prompt = BuildSweepPrompt(cols, rows, set.IntervalMs);
+        var analyzed = 0;
+        var failed = 0;
 
         for (var sheetIndex = 0; sheetIndex < set.SheetPaths.Count; sheetIndex++)
         {
             var dataUrl = _reader.SheetBase64(set, sheetIndex);
             if (dataUrl.Length == 0)
             {
+                failed++;
                 _log?.Invoke($"[sweep] sheet {sheetIndex}: missing/unreadable sheet, skipped");
                 continue;
             }
@@ -106,6 +124,7 @@ public sealed class VisionSweepService
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                failed++;
                 _log?.Invoke($"[sweep] sheet {sheetIndex} failed: {ex.Message}");
                 continue;
             }
@@ -113,10 +132,12 @@ public sealed class VisionSweepService
             var parsed = ParseSweepReply(reply, rows, cols);
             if (parsed is null)
             {
-                _log?.Invoke($"[sweep] sheet {sheetIndex}: unparseable response");
+                failed++;
+                _log?.Invoke($"[sweep] sheet {sheetIndex}: unparseable response ({reply.Length} char(s))");
                 continue;
             }
 
+            analyzed++;
             foreach (var h in parsed)
             {
                 // Absolute timestamps from the ACTUAL geometry (TS hardcoded
@@ -127,7 +148,7 @@ public sealed class VisionSweepService
             }
         }
 
-        return hits;
+        return new VisionSweepResult(hits, set.SheetPaths.Count, analyzed, failed);
     }
 
     /// <summary>

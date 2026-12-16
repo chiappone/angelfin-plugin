@@ -100,6 +100,25 @@ public sealed class VisionSweepServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SweepWithStats_CountsUnparseableRepliesAsFailed()
+    {
+        // A reasoning model that exhausts max_tokens returns empty content:
+        // the sheet never really got analyzed and must NOT read as "0 hits".
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 128, sheetsOnDisk: 2);
+        var handler = new FakeVisionHandler();
+        handler.Reply(string.Empty); // empty content → unparseable → failed
+        handler.Reply("""{"hits": []}"""); // genuine "none" → analyzed
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        Assert.Empty(result.Hits);
+        Assert.Equal(2, result.SheetsTotal);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(1, result.SheetsFailed);
+    }
+
+    [Fact]
     public async Task Sweep_GarbageReplyWithoutHitsKey_SkipsSheet_Continues()
     {
         var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 128, sheetsOnDisk: 2);

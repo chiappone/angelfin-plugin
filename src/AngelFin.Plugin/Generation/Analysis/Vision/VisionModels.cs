@@ -29,3 +29,18 @@ public sealed record VisionSweepHit(
     string Type,
     double Confidence,
     string Description);
+
+/// <summary>
+/// Outcome of a whole-movie sweep: the hits plus honest sheet accounting.
+/// A sheet counts as ANALYZED only when the model replied with a parseable
+/// answer (a genuine empty <c>{"hits": []}</c> counts; an empty or garbled
+/// reply counts as FAILED — a reasoning model that spends its whole token
+/// budget on hidden thinking returns empty content and every sheet lands
+/// here). Callers surface <c>SheetsFailed</c> so a sweep that never really
+/// looked at anything cannot read as "0 hits = clean movie".
+/// </summary>
+public sealed record VisionSweepResult(
+    IReadOnlyList<VisionSweepHit> Hits,
+    int SheetsTotal,
+    int SheetsAnalyzed,
+    int SheetsFailed);

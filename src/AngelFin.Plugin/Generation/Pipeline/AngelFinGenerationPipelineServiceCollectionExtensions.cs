@@ -43,8 +43,14 @@ public static class AngelFinGenerationPipelineServiceCollectionExtensions
 
         // Vision chat completions can take minutes per sheet (TS used 180s).
         services.AddSingleton(_ => new LlmChatClient(timeout: TimeSpan.FromSeconds(180)));
-        services.AddSingleton<VisionConfirmService>();
-        services.AddSingleton<VisionSweepService>();
+        services.AddSingleton(sp => new VisionConfirmService(
+            sp.GetRequiredService<TrickplaySheetReader>(),
+            sp.GetRequiredService<LlmChatClient>(),
+            Log(sp)));
+        services.AddSingleton(sp => new VisionSweepService(
+            sp.GetRequiredService<TrickplaySheetReader>(),
+            sp.GetRequiredService<LlmChatClient>(),
+            Log(sp)));
 
         services.AddSingleton<ISubtitleAcquisitionService>(sp =>
         {

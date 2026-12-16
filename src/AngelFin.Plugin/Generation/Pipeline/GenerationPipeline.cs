@@ -268,15 +268,20 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 "No trickplay sheets for this item — whole-movie sweep unavailable.");
         }
 
-        var hits = await _visionSweep.SweepAsync(
+        var sweep = await _visionSweep.SweepWithStatsAsync(
             set, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
             config.LlmProvider).ConfigureAwait(false);
+        var hits = sweep.Hits;
         var sweepEntries = _visionSweep.HitsToEntries(set, hits, current);
         var merged = current.Concat(sweepEntries).ToList();
 
         WriteArtifact(context.WorkingDirectory, "vision-sweep.json", merged);
+        var failedDetail = sweep.SheetsFailed > 0
+            ? $" — {sweep.SheetsFailed} sheet(s) failed/unparseable"
+            : string.Empty;
         return new GenerationStageOutcome(true,
-            $"Sweep added {sweepEntries.Count} entry(ies) from {hits.Count} hit(s).");
+            $"Sweep added {sweepEntries.Count} entry(ies) from {hits.Count} hit(s); " +
+            $"{sweep.SheetsAnalyzed}/{sweep.SheetsTotal} sheet(s) analyzed{failedDetail}.");
     }
 
     // ---- stage 6: scene merge ---------------------------------------------

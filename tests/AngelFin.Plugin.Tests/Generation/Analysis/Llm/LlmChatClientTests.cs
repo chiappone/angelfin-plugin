@@ -24,15 +24,23 @@ public sealed class LlmChatClientTests
         public string LastBody { get; private set; } = string.Empty;
         public HttpStatusCode StatusCode { get; set; } = HttpStatusCode.OK;
         public string ResponseBody { get; set; } = ChatReply;
+        /// <summary>Optional one-shot replies consumed before StatusCode/ResponseBody.</summary>
+        public Queue<(HttpStatusCode Status, string Body)> Responses { get; } = new();
+        /// <summary>Every request body sent, in order.</summary>
+        public List<string> Bodies { get; } = new();
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             LastRequest = request;
             LastBody = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
-            return Task.FromResult(new HttpResponseMessage(StatusCode)
+            Bodies.Add(LastBody);
+            var (status, body) = Responses.Count > 0
+                ? Responses.Dequeue()
+                : (StatusCode, ResponseBody);
+            return Task.FromResult(new HttpResponseMessage(status)
             {
-                Content = new StringContent(ResponseBody, Encoding.UTF8, "application/json"),
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
             });
         }
     }
@@ -146,6 +154,53 @@ public sealed class LlmChatClientTests
     }
 
     [Fact]
+    public async Task CompleteAsync_OpenAi_SendsReasoningEffortNone()
+    {
+        // A reasoning model left on its default effort spends the whole
+        // max_tokens budget on hidden reasoning and returns EMPTY content —
+        // every classifier/sweep call parses as "nothing found".
+        using var handler = new RecordingHandler();
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        await client.CompleteAsync("http://llm.local/v1", "m1", "k", "sys", "user", default);
+
+        Assert.Contains("\"reasoning_effort\":\"none\"", handler.LastBody);
+    }
+
+    [Fact]
+    public async Task CompleteVisionAsync_OpenAi_SendsReasoningEffortNone()
+    {
+        using var handler = new RecordingHandler();
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        await client.CompleteVisionAsync(
+            "http://llm.local/v1", "m1", "k", ["data:image/jpeg;base64,AAAA"], "p", default);
+
+        Assert.Contains("\"reasoning_effort\":\"none\"", handler.LastBody);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_ReasoningEffortRejected_RetriesWithoutItAndRemembers()
+    {
+        using var handler = new RecordingHandler();
+        handler.Responses.Enqueue((HttpStatusCode.BadRequest, "{\"error\":\"Unknown parameter: reasoning_effort\"}"));
+        handler.Responses.Enqueue((HttpStatusCode.OK, ChatReply));
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        var content = await client.CompleteAsync("http://llm.local/v1", "m1", "k", "s", "u", default);
+
+        Assert.Equal("hello from the model", content);
+        Assert.Equal(2, handler.Bodies.Count);
+        Assert.Contains("\"reasoning_effort\":\"none\"", handler.Bodies[0]);
+        Assert.DoesNotContain("reasoning_effort", handler.Bodies[1]);
+
+        // Remembered for this endpoint+model: the next call omits the field outright.
+        await client.CompleteAsync("http://llm.local/v1", "m1", "k", "s", "u", default);
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.DoesNotContain("reasoning_effort", handler.Bodies[2]);
+    }
+
+    [Fact]
     public async Task CompleteVisionAsync_NonSuccessThrowsClearException()
     {
         using var handler = new RecordingHandler
@@ -189,6 +244,18 @@ public sealed class LlmChatClientTests
         Assert.DoesNotContain("\"role\":\"system\"", handler.LastBody);
         Assert.Contains("\"role\":\"user\"", handler.LastBody);
         Assert.Contains("\"max_tokens\":4096", handler.LastBody);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_Anthropic_DoesNotSendReasoningEffort()
+    {
+        using var handler = new RecordingHandler { ResponseBody = AnthropicReply };
+        using var client = new LlmChatClient(new HttpClient(handler));
+
+        await client.CompleteAsync(
+            "https://api.anthropic.com", "claude-x", "sk-a", "s", "u", default, provider: "anthropic");
+
+        Assert.DoesNotContain("reasoning_effort", handler.LastBody);
     }
 
     [Fact]

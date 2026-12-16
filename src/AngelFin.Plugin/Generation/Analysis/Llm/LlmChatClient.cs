@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -28,6 +29,18 @@ public sealed class LlmChatClient : IDisposable
     /// <summary>Anthropic API version header value (x-api-key auth).</summary>
     public const string AnthropicVersion = "2023-06-01";
 
+    /// <summary>
+    /// Value sent as <c>reasoning_effort</c> on OpenAI-compatible requests.
+    /// Classification and vision prompts want a direct answer, not hidden
+    /// chain-of-thought: a reasoning model that spends its whole
+    /// <c>max_tokens</c> budget on reasoning returns EMPTY
+    /// <c>message.content</c> with <c>finish_reason: "length"</c>. Every
+    /// sweep sheet then parses as "no hits", every text call as zero
+    /// entries, and the job still reports the vision stages Completed — the
+    /// draft silently ships with 0 skips.
+    /// </summary>
+    public const string ReasoningEffortNone = "none";
+
     private const int TextMaxTokens = 4096;
     private const int VisionMaxTokens = 2000;
     private const int MaxErrorBodyChars = 500;
@@ -39,6 +52,15 @@ public sealed class LlmChatClient : IDisposable
     private readonly HttpClient _httpClient;
     private readonly bool _ownsClient;
     private readonly TimeSpan _timeout;
+
+    /// <summary>
+    /// Endpoint|model keys known to reject <c>reasoning_effort</c> (strict
+    /// OpenAI-compatible servers answer 400/422 for unknown request fields).
+    /// Once probed, later calls skip the field rather than pay a failed
+    /// round-trip each time.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _reasoningEffortUnsupported =
+        new(StringComparer.OrdinalIgnoreCase);
 
     /// <param name="httpClient">
     /// Optional externally-owned client (e.g. with a proxy or base address).
@@ -67,36 +89,44 @@ public sealed class LlmChatClient : IDisposable
         CancellationToken ct,
         string? provider = null)
     {
-        string payload;
-        if (IsAnthropic(provider))
+        var anthropic = IsAnthropic(provider);
+
+        string BuildPayload(bool includeReasoningEffort)
         {
-            // Anthropic /v1/messages: system is a top-level string, not a message.
-            payload = JsonSerializer.Serialize(new
+            if (anthropic)
             {
-                model,
-                max_tokens = TextMaxTokens,
-                system = systemPrompt,
-                messages = new object[]
+                // Anthropic /v1/messages: system is a top-level string, not a message.
+                return JsonSerializer.Serialize(new
                 {
-                    new { role = "user", content = userPrompt },
-                },
-            });
-        }
-        else
-        {
-            payload = JsonSerializer.Serialize(new
+                    model,
+                    max_tokens = TextMaxTokens,
+                    system = systemPrompt,
+                    messages = new object[]
+                    {
+                        new { role = "user", content = userPrompt },
+                    },
+                });
+            }
+
+            var payload = new Dictionary<string, object?>
             {
-                model,
-                max_tokens = TextMaxTokens,
-                messages = new object[]
+                ["model"] = model,
+                ["max_tokens"] = TextMaxTokens,
+                ["messages"] = new object[]
                 {
                     new { role = "system", content = systemPrompt },
                     new { role = "user", content = userPrompt },
                 },
-            });
+            };
+            if (includeReasoningEffort)
+            {
+                payload["reasoning_effort"] = ReasoningEffortNone;
+            }
+
+            return JsonSerializer.Serialize(payload);
         }
 
-        return SendAsync(endpointUrl, apiKey, payload, ct, provider);
+        return SendAsync(endpointUrl, model, apiKey, provider, BuildPayload, ct);
     }
 
     /// <summary>
@@ -115,36 +145,37 @@ public sealed class LlmChatClient : IDisposable
         CancellationToken ct,
         string? provider = null)
     {
-        object payload;
-        if (IsAnthropic(provider))
+        var anthropic = IsAnthropic(provider);
+
+        string BuildPayload(bool includeReasoningEffort)
         {
-            // Anthropic image blocks: {type:"image",source:{type:"base64",media_type,data}}.
             var content = new List<object>(imageDataUrls.Count + 1);
-            foreach (var dataUrl in imageDataUrls)
+            if (anthropic)
             {
-                var (mediaType, data) = SplitDataUrl(dataUrl);
-                content.Add(new
+                // Anthropic image blocks: {type:"image",source:{type:"base64",media_type,data}}.
+                foreach (var dataUrl in imageDataUrls)
                 {
-                    type = "image",
-                    source = new { type = "base64", media_type = mediaType, data }
+                    var (mediaType, data) = SplitDataUrl(dataUrl);
+                    content.Add(new
+                    {
+                        type = "image",
+                        source = new { type = "base64", media_type = mediaType, data }
+                    });
+                }
+
+                content.Add(new { type = "text", text = prompt });
+
+                return JsonSerializer.Serialize(new
+                {
+                    model,
+                    max_tokens = VisionMaxTokens,
+                    messages = new object[]
+                    {
+                        new { role = "user", content },
+                    },
                 });
             }
 
-            content.Add(new { type = "text", text = prompt });
-
-            payload = new
-            {
-                model,
-                max_tokens = VisionMaxTokens,
-                messages = new object[]
-                {
-                    new { role = "user", content },
-                },
-            };
-        }
-        else
-        {
-            var content = new List<object>(imageDataUrls.Count + 1);
             foreach (var dataUrl in imageDataUrls)
             {
                 content.Add(new { type = "image_url", image_url = new { url = dataUrl } });
@@ -152,27 +183,42 @@ public sealed class LlmChatClient : IDisposable
 
             content.Add(new { type = "text", text = prompt });
 
-            payload = new
+            var payload = new Dictionary<string, object?>
             {
-                model,
-                max_tokens = VisionMaxTokens,
-                messages = new object[]
+                ["model"] = model,
+                ["max_tokens"] = VisionMaxTokens,
+                ["messages"] = new object[]
                 {
                     new { role = "user", content },
                 },
             };
+            if (includeReasoningEffort)
+            {
+                payload["reasoning_effort"] = ReasoningEffortNone;
+            }
+
+            return JsonSerializer.Serialize(payload);
         }
 
-        return SendAsync(endpointUrl, apiKey, JsonSerializer.Serialize(payload), ct, provider);
+        return SendAsync(endpointUrl, model, apiKey, provider, BuildPayload, ct);
     }
 
     /// <summary>
     /// Provider-aware POST core: URL and auth headers differ per provider
     /// (OpenAI-compatible /chat/completions with Bearer auth; Anthropic
     /// /v1/messages with x-api-key + anthropic-version), then error mapping.
+    /// For OpenAI-compatible endpoints the payload carries
+    /// <c>reasoning_effort: "none"</c>; a strict server that rejects the
+    /// field (400/422) gets ONE retry without it and the rejection is
+    /// remembered per endpoint+model.
     /// </summary>
     private async Task<string> SendAsync(
-        string endpointUrl, string apiKey, string payload, CancellationToken ct, string? provider)
+        string endpointUrl,
+        string model,
+        string apiKey,
+        string? provider,
+        Func<bool, string> buildPayload,
+        CancellationToken ct)
     {
         var anthropic = IsAnthropic(provider);
         // OpenAI-compatible: baseUrl.TrimEnd('/') + '/chat/completions' (legacy TS).
@@ -184,27 +230,50 @@ public sealed class LlmChatClient : IDisposable
                 : trimmed + "/v1/messages")
             : trimmed + "/chat/completions";
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, url);
-        request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-        ApplyAuth(request, anthropic, apiKey);
+        var cacheKey = trimmed + "|" + model;
+        var includeReasoningEffort = !anthropic && !_reasoningEffortUnsupported.ContainsKey(cacheKey);
+        var retriedWithoutReasoningEffort = false;
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(_timeout);
-
-        using var response = await _httpClient
-            .SendAsync(request, cts.Token)
-            .ConfigureAwait(false);
-        var body = await response.Content
-            .ReadAsStringAsync(cts.Token)
-            .ConfigureAwait(false);
-
-        if (!response.IsSuccessStatusCode)
+        while (true)
         {
+            var payload = buildPayload(includeReasoningEffort);
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            ApplyAuth(request, anthropic, apiKey);
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(_timeout);
+
+            using var response = await _httpClient
+                .SendAsync(request, cts.Token)
+                .ConfigureAwait(false);
+            var body = await response.Content
+                .ReadAsStringAsync(cts.Token)
+                .ConfigureAwait(false);
+
+            if (response.IsSuccessStatusCode)
+            {
+                if (retriedWithoutReasoningEffort)
+                {
+                    _reasoningEffortUnsupported.TryAdd(cacheKey, 0);
+                }
+
+                return anthropic ? ExtractAnthropicContent(body) : ExtractContent(body);
+            }
+
+            // Strict OpenAI-compatible server rejecting the unknown field —
+            // retry once without reasoning_effort, then remember.
+            if (includeReasoningEffort && (int)response.StatusCode is 400 or 422)
+            {
+                includeReasoningEffort = false;
+                retriedWithoutReasoningEffort = true;
+                continue;
+            }
+
             throw new HttpRequestException(
                 $"LLM API error {(int)response.StatusCode}: {Truncate(body)}");
         }
-
-        return anthropic ? ExtractAnthropicContent(body) : ExtractContent(body);
     }
 
     /// <summary>Auth headers per provider: Bearer (OpenAI-compatible) or x-api-key + version (Anthropic).</summary>
