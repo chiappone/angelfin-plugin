@@ -113,6 +113,13 @@ public sealed record GenerationJob(
     DateTimeOffset? CommunityIngestedUtc = null,
 
     /// <summary>
+    /// Community reviewer evidence: non-null when uploading the cropped
+    /// trickplay evidence frames failed. Evidence is best-effort — its upload
+    /// never fails the job or the publication.
+    /// </summary>
+    string? CommunityEvidenceError = null,
+
+    /// <summary>
     /// Local auto-deploy: filterId of the filter document written into the
     /// plugin's filter data directory when the job completed (the draft is
     /// published locally as a filter). Null when no deploy was attempted,

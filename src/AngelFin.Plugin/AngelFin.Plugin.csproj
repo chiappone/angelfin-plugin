@@ -16,6 +16,11 @@
     <PackageReference Include="Jellyfin.Controller" Version="12.4.0" />
     <PackageReference Include="Jellyfin.Model" Version="12.4.0" />
     <PackageReference Include="Jellyfin.Common" Version="12.4.0" />
+    <!-- Trickplay tile cropping for reviewer evidence thumbnails. The plugin
+         does NOT ship SkiaSharp.dll: the Jellyfin 12.4 server already carries
+         SkiaSharp 3.119.4 + libSkiaSharp.so and resolves it from the server's
+         default load context (same mechanism as Jellyfin.Controller). -->
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
   </ItemGroup>
 
   <ItemGroup>

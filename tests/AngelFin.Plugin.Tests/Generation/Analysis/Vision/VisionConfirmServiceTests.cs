@@ -58,6 +58,11 @@ public sealed class VisionConfirmServiceTests : IDisposable
         Assert.Equal("skip", review.RecommendedAction);
         Assert.Equal("swearing", language.Label); // non-review entry untouched
         Assert.Equal("mute", language.RecommendedAction);
+        // Evidence candidate recorded at the confirmed entry's start timestamp.
+        var confirmedEntry = Assert.Single(result.ConfirmedEntries!);
+        Assert.Equal(review.StartMs, confirmedEntry.HitStartMs);
+        Assert.Equal("sexNudity", confirmedEntry.Type);
+        Assert.Equal(0.9, confirmedEntry.Confidence);
     }
 
     [Fact]

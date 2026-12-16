@@ -417,8 +417,31 @@ public sealed class AngelFinCommunityController : ControllerBase
                 }
             }
 
+            // Reviewer evidence frames: same best-effort upload as the runner's
+            // auto-publish. The job's work directory sits next to the draft, so
+            // a manual retry publish also attaches evidence when the pipeline
+            // wrote any. Never fails the publish.
+            var evidenceNote = string.Empty;
+            if (string.Equals(result.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(publicationFilterId) &&
+                !string.IsNullOrWhiteSpace(result.RevisionId) &&
+                !string.IsNullOrWhiteSpace(job.DraftPath))
+            {
+                var (uploaded, evidenceError) = await CommunityEvidenceUploader
+                    .TryUploadAsync(client, publicationFilterId, result.RevisionId, Path.GetDirectoryName(job.DraftPath))
+                    .ConfigureAwait(false);
+                if (evidenceError is not null)
+                {
+                    evidenceNote = $" Evidence upload failed: {evidenceError}.";
+                }
+                else if (uploaded is > 0)
+                {
+                    evidenceNote = $" Uploaded {uploaded.Value} evidence frame(s).";
+                }
+            }
+
             return (new CommunityPublishOutcome(true,
-                    $"Published {publishMode} revision {result.RevisionId ?? "-"} (ETag {result.ETag ?? "-"}){statusNote}.{persistedNote}",
+                    $"Published {publishMode} revision {result.RevisionId ?? "-"} (ETag {result.ETag ?? "-"}){statusNote}.{persistedNote}{evidenceNote}",
                     FilterId: result.FilterId, RevisionId: result.RevisionId, Revision: result.Revision,
                     Status: result.Status, ETag: result.ETag),
                 job, null);

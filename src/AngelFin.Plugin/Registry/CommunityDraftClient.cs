@@ -39,6 +39,21 @@ public sealed record CommunityPublishResult(
     string? ETag);
 
 /// <summary>
+/// One reviewer-evidence frame upload: a cropped trickplay thumbnail (JPEG,
+/// base64) tied to the vision hit timestamp inside a PENDING_REVIEW revision.
+/// The registry shows these to reviewers/moderators only and deletes them the
+/// moment the revision is approved, corrected or rejected.
+/// </summary>
+public sealed record CommunityEvidenceUploadItem(
+    long HitStartMs,
+    string? Type,
+    double? Confidence,
+    string ImageBase64);
+
+/// <summary>Result of POST <c>.../revisions/{revisionId}/evidence</c> (registry answers <c>{ revisionId, saved }</c>).</summary>
+public sealed record CommunityEvidenceUploadResult(int Saved);
+
+/// <summary>
 /// One row of the public filter listing (GET <c>api/registry/v1/filters</c>):
 /// work/edition identity, recomputed coverage and counts of the latest public
 /// revision, and the chain's revision summary. Every field is nullable — the
@@ -95,6 +110,17 @@ public interface ICommunityDraftClient
     /// <summary>POST <c>api/registry/v1/filters/{id}/revisions</c> with <c>{ document }</c>.</summary>
     Task<CommunityPublishResult> PublishRevisionAsync(
         string filterId, string jsonDocument, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// POST <c>api/registry/v1/filters/{filterId}/revisions/{revisionId}/evidence</c>
+    /// with <c>{ items: [{ hitStartMs, type?, confidence?, imageBase64 }] }</c>
+    /// (publish scope; the registry caps 64 items per request so larger lists
+    /// are chunked). Reviewer-only, ephemeral frames for a PENDING_REVIEW
+    /// revision — rejected with 400 once the revision is decided.
+    /// </summary>
+    Task<CommunityEvidenceUploadResult> UploadEvidenceAsync(
+        string filterId, string revisionId, IReadOnlyList<CommunityEvidenceUploadItem> items,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// GET <c>api/registry/v1/filters</c> — the PUBLIC anonymous filter search
@@ -208,6 +234,71 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
             .PostAsync($"api/registry/v1/filters/{Uri.EscapeDataString(filterId)}/revisions", content, cancellationToken)
             .ConfigureAwait(false);
         return await ParsePublishAsync(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<CommunityEvidenceUploadResult> UploadEvidenceAsync(
+        string filterId, string revisionId, IReadOnlyList<CommunityEvidenceUploadItem> items,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filterId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(revisionId);
+        ArgumentNullException.ThrowIfNull(items);
+
+        const int maxPerRequest = 64; // registry MAX_EVIDENCE_PER_REQUEST
+        var url = $"api/registry/v1/filters/{Uri.EscapeDataString(filterId)}/revisions/{Uri.EscapeDataString(revisionId)}/evidence";
+        var saved = 0;
+        for (var offset = 0; offset < items.Count; offset += maxPerRequest)
+        {
+            var chunk = new List<CommunityEvidenceUploadItem>();
+            for (var i = offset; i < items.Count && i < offset + maxPerRequest; i++)
+            {
+                chunk.Add(items[i]);
+            }
+
+            using var content = new StringContent(BuildEvidenceEnvelope(chunk), System.Text.Encoding.UTF8, "application/json");
+            var response = await _http.PostAsync(url, content, cancellationToken).ConfigureAwait(false);
+            using var payload = await ParseSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+            saved += IntOr(payload, "saved") ?? chunk.Count;
+        }
+
+        return new CommunityEvidenceUploadResult(saved);
+    }
+
+    /// <summary>
+    /// Builds the evidence upload body <c>{ items: [{ hitStartMs, type?, confidence?, imageBase64 }] }</c>.
+    /// Null type/confidence are omitted so the registry stores nulls (the UI
+    /// simply shows nothing for them).
+    /// </summary>
+    internal static string BuildEvidenceEnvelope(IReadOnlyList<CommunityEvidenceUploadItem> items)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteStartArray("items");
+            foreach (var item in items)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("hitStartMs", item.HitStartMs);
+                if (item.Type is not null)
+                {
+                    writer.WriteString("type", item.Type);
+                }
+
+                if (item.Confidence is not null)
+                {
+                    writer.WriteNumber("confidence", item.Confidence.Value);
+                }
+
+                writer.WriteString("imageBase64", item.ImageBase64);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
     }
 
     public async Task<CommunitySearchResult> SearchAsync(

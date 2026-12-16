@@ -269,4 +269,131 @@ public sealed class CommunityPublishHookTests : IDisposable
         Assert.Equal("rev-1", persisted.CommunityRevisionId);
         Assert.Equal("PENDING_REVIEW", persisted.CommunityStatus);
     }
+
+    // ---- reviewer evidence upload (best-effort, after publish) ---------------
+
+    private static readonly byte[] EvidenceJpegBytes = [0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02];
+
+    private GenerationRunnerTask NewEvidenceRunner(
+        GenerationJobQueue queue, Func<ICommunityDraftClient?> communityClientFactory)
+    {
+        return new GenerationRunnerTask(
+            queue,
+            new FakePipeline("assemble")
+            {
+                Behaviors =
+                {
+                    ["assemble"] = context =>
+                    {
+                        Directory.CreateDirectory(context.WorkingDirectory);
+                        var draftPath = Path.Combine(context.WorkingDirectory, "draft.json");
+                        File.WriteAllText(draftPath, DraftJson);
+                        var framesDir = Path.Combine(context.WorkingDirectory, "evidence");
+                        Directory.CreateDirectory(framesDir);
+                        File.WriteAllBytes(Path.Combine(framesDir, "frame-0000.jpg"), EvidenceJpegBytes);
+                        File.WriteAllText(
+                            Path.Combine(context.WorkingDirectory, "evidence.json"),
+                            """[{"hitStartMs":300000,"type":"violence","confidence":0.74,"file":"evidence/frame-0000.jpg"}]""");
+                        return new GenerationStageOutcome(true, Detail: "draft + evidence", DraftPath: draftPath);
+                    }
+                }
+            },
+            NewConfigStore(),
+            _time,
+            _registry,
+            _dir,
+            NullLogger<GenerationRunnerTask>.Instance,
+            communityClientFactory,
+            new FakeItemProvisioner(new GenerationItemInfo(
+                "item1", "Movie", 2021, "Video", 7_200_000,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "555368" })),
+            filterDataDirectory: null);
+    }
+
+    private static (JellyfinCommunityDraftClient Client, StubCommunityHandler Handler) NewEvidenceClient(
+        Func<HttpRequestMessage, (HttpStatusCode Status, string Body)> responder)
+    {
+        var handler = new StubCommunityHandler { Responder = responder };
+        var http = new HttpClient(handler) { BaseAddress = new Uri("http://registry.test/") };
+        JellyfinCommunityRegistryClient.ApplyTokenHeader(http, new DeviceToken { Token = "secret-token" });
+        return (new JellyfinCommunityDraftClient(http), handler);
+    }
+
+    private const string PublishOkBody =
+        """{"filterId":"flt-1","revisionId":"rev-1","revision":1,"status":"PENDING_REVIEW","etag":"\"e1\""}""";
+
+    [Fact]
+    public async Task CompletionWithEvidenceManifest_UploadsFramesToThePublishedRevision()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var (client, handler) = NewEvidenceClient(request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/evidence", StringComparison.Ordinal)
+                ? (HttpStatusCode.Created, """{"revisionId":"rev-1","saved":1}""")
+                : (HttpStatusCode.Created, PublishOkBody));
+
+        await NewEvidenceRunner(queue, () => client)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.Equal("flt-1", finished.CommunityFilterId);
+        Assert.Equal("rev-1", finished.CommunityRevisionId);
+        Assert.Null(finished.CommunityEvidenceError);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("/api/registry/v1/filters", handler.Requests[0].Path);
+        var evidence = handler.Requests[1];
+        Assert.Equal(HttpMethod.Post, evidence.Method);
+        Assert.Equal("/api/registry/v1/filters/flt-1/revisions/rev-1/evidence", evidence.Path);
+        Assert.Equal("Bearer secret-token", evidence.Authorization);
+
+        using var body = JsonDocument.Parse(evidence.Body!);
+        var item = Assert.Single(body.RootElement.GetProperty("items").EnumerateArray().ToList());
+        Assert.Equal(300000, item.GetProperty("hitStartMs").GetInt64());
+        Assert.Equal("violence", item.GetProperty("type").GetString());
+        Assert.Equal(0.74, item.GetProperty("confidence").GetDouble());
+        Assert.Equal(Convert.ToBase64String(EvidenceJpegBytes), item.GetProperty("imageBase64").GetString());
+    }
+
+    [Fact]
+    public async Task EvidenceUploadFailure_JobStaysCompleted_PublishKept_ErrorRecorded()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var (client, handler) = NewEvidenceClient(request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/evidence", StringComparison.Ordinal)
+                ? (HttpStatusCode.InternalServerError, """{"error":{"code":"internal","message":"evidence boom"}}""")
+                : (HttpStatusCode.Created, PublishOkBody));
+
+        await NewEvidenceRunner(queue, () => client)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        // Evidence upload is best-effort: job completed, publication identity kept.
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.Equal("flt-1", finished.CommunityFilterId);
+        Assert.Equal("rev-1", finished.CommunityRevisionId);
+        Assert.NotNull(finished.CommunityEvidenceError);
+        Assert.Contains("500", finished.CommunityEvidenceError);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task EvidenceUploadSkipped_WhenRegistryDoesNotAnswerPendingReview()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var (client, handler) = NewEvidenceClient(_ =>
+            (HttpStatusCode.Created,
+                """{"filterId":"flt-1","revisionId":"rev-1","revision":1,"status":"APPROVED","etag":"\"e1\""}"""));
+
+        await NewEvidenceRunner(queue, () => client)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.Null(finished.CommunityEvidenceError);
+        Assert.Single(handler.Requests); // publish only — no evidence POST for a non-pending revision
+    }
 }

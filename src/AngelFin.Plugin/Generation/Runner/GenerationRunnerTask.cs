@@ -493,6 +493,37 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 result.FilterId,
                 result.RevisionId,
                 result.Status);
+
+            // Reviewer evidence: upload the cropped trickplay frames the
+            // pipeline wrote next to the draft, tied to the fresh revision.
+            // Best-effort — failure is recorded on the job and logged, but
+            // never fails the completed job or the publication. (The registry
+            // only accepts evidence while PENDING_REVIEW and serves it to
+            // reviewers only; it deletes the frames on any review decision.)
+            if (string.Equals(result.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase))
+            {
+                var workDir = Path.GetDirectoryName(draftPath);
+                var (uploaded, evidenceError) = await CommunityEvidenceUploader
+                    .TryUploadAsync(client, result.FilterId, result.RevisionId, workDir, cancellationToken)
+                    .ConfigureAwait(false);
+                if (evidenceError is not null)
+                {
+                    UpdateJob(job.JobId, j => j with { CommunityEvidenceError = evidenceError });
+                    _logger.LogWarning(
+                        "AngelFin generation job {Job}: evidence frame upload failed ({Detail}); job stays completed.",
+                        job.JobId,
+                        evidenceError);
+                }
+                else if (uploaded is > 0)
+                {
+                    UpdateJob(job.JobId, j => j with { CommunityEvidenceError = null });
+                    _logger.LogInformation(
+                        "AngelFin generation job {Job}: uploaded {Count} evidence frame(s) for revision {RevisionId}.",
+                        job.JobId,
+                        uploaded.Value,
+                        result.RevisionId);
+                }
+            }
         }
         catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or InvalidOperationException or JsonException)
         {

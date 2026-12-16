@@ -38,7 +38,10 @@ DEFAULT_BIN_DIR = ROOT / "src" / "AngelFin.Plugin" / "bin" / "Release" / "net10.
 DEFAULT_OUT_DIR = ROOT / "dist"
 # Files copied from the Release build output into the plugin archive. Jellyfin
 # supplies the Jellyfin.* framework assemblies itself, so only the plugin's own
-# assembly + deps.json are shipped (pdb is dev-only).
+# assembly + deps.json are shipped (pdb is dev-only). SkiaSharp (trickplay tile
+# cropping) is also supplied by the Jellyfin 12.4 server (same ALC fallback as
+# Jellyfin.Controller) — the plugin references it but deliberately does NOT
+# ship SkiaSharp.dll or its native assets.
 RELEASE_FILES = ("AngelFin.Plugin.dll", "AngelFin.Plugin.deps.json")
 # Plugin logo: shipped at the archive root as icon.png (meta.json imagePath) so
 # the installed plugin serves it at GET /Plugins/{id}/{version}/Image, and also

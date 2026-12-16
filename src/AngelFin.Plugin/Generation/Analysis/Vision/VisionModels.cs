@@ -7,12 +7,21 @@ namespace AngelFin.Plugin.Generation.Analysis.Vision;
 /// legacy TS <c>visionConfirmEntries</c> return shape): the surviving entries
 /// (dropped false alarms removed, confirmed entries rewritten in place) plus
 /// the three counters.
+///
+/// <see cref="ConfirmedEntries"/> lists the entries this pass CONFIRMED with
+/// the vision model (entry start timestamp + category + verdict confidence) —
+/// the review queue shows the trickplay frame at each timestamp as evidence.
+/// Optional so artifacts persisted before it existed still deserialize.
 /// </summary>
 public sealed record VisionConfirmResult(
     IReadOnlyList<FilterEntry> Entries,
     int Confirmed,
     int Dropped,
-    int Unverified);
+    int Unverified,
+    IReadOnlyList<VisionConfirmedEntry>? ConfirmedEntries = null);
+
+/// <summary>One entry confirmed by the vision model: where the evidence frame sits and why.</summary>
+public sealed record VisionConfirmedEntry(long HitStartMs, string Type, double Confidence);
 
 /// <summary>
 /// One whole-movie sweep hit with ABSOLUTE timestamps. Timestamps are

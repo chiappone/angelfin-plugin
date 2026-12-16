@@ -476,6 +476,12 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
         public Task<AngelFin.Plugin.Registry.CommunitySearchResult> SearchAsync(
             string? query, int page, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException("generation enqueue must not call Community");
+
+        public Task<AngelFin.Plugin.Registry.CommunityEvidenceUploadResult> UploadEvidenceAsync(
+            string filterId, string revisionId,
+            IReadOnlyList<AngelFin.Plugin.Registry.CommunityEvidenceUploadItem> items,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("generation enqueue must not call Community");
     }
 
     private sealed class StubProvisioner : IGenerationItemProvisioner

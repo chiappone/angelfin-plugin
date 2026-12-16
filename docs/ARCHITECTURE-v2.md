@@ -1,8 +1,8 @@
 # AngelFin Platform Architecture & Specification
 
 > **Status:** DRAFT — for review  
-> **Version:** 0.2.5 (2026-12-14)  
-> **Supersedes:** v0.2.4 (2026-12-10)  
+> **Version:** 0.2.6 (2026-12-16)  
+> **Supersedes:** v0.2.5 (2026-12-14)  
 > **Architecture decision:** two deployable products — Plugin (execution + generation) and Community (distribution + the single UI).  
 > **Review checklist:** §12
 
@@ -273,7 +273,7 @@ Basic profanity analysis must run on CPU without an LLM (wordlist path). Port th
 - Default proposed visual scope: PG-13, R, NC-17 and unrated/unknown movies; optional PG scanning. Ratings are imperfect hints, not safety guarantees; allow overrides. Profanity scanning can run across all ratings.
 - Existing 10-second thumbnails are useful for initial sweeps, but may miss brief content. Prefer configurable denser sampling for generation where justified; use local temporary frame extraction if supported and necessary, then delete temporary inputs. No need to regenerate an entire library solely for AngelFin.
 - Combine subtitle context with lightweight visual classification and optional vision-model review. Refine candidate boundaries when denser inputs are available. Subtitle gaps are weak evidence, not proof of visual content.
-- Keep all Trickplay images local; no frame contribution endpoints or central image repository in v1. Record sampling limitations rather than claiming complete detection.
+- Keep Trickplay images local by default; no public frame repository or general frame contribution endpoints in v1. Ephemeral reviewer evidence is the exception (v0.2.6): for a PENDING_REVIEW revision the plugin may attach one cropped trickplay thumbnail per surviving vision hit, readable ONLY by reviewers/moderators and deleted the moment the revision is approved, corrected or rejected. Record sampling limitations rather than claiming complete detection.
 
 ### 6.3 Porting rules from the TypeScript pipeline (normative)
 
@@ -302,7 +302,7 @@ Filters are playback-control data; treat them as untrusted input.
 - Separate provenance, entry review, whole-timeline review, match confidence and coverage. Model confidence alone is not a trust guarantee.
 - Use scoped revocable tokens, TLS for Community, payload limits, rate limits, audit logs and safe rendering of user-supplied metadata. No executable code or arbitrary URLs in filter documents.
 - Provide local report-only mode and visible enforcement capability/coverage status. No guarantee of objectionable-content-free playback, particularly on unsupported clients or incompletely analyzed editions.
-- Default to metadata-only Community storage. Contributor terms, licensing and privacy policy need review before public launch; owning a movie does not by itself authorize distribution of its frames.
+- Default to metadata-only Community storage. Contributor terms, licensing and privacy policy need review before public launch; owning a movie does not by itself authorize distribution of its frames. Ephemeral reviewer evidence (§6.2/§8.1: reviewer-only, deleted on decision) is the single bounded exception.
 
 ---
 
@@ -326,7 +326,7 @@ Base `/api/registry/v1`. Hosted Community is the default registry; a compatible 
 | PUT | `/me/saved-filters/{filterId}` | Save or pin a filter |
 | DELETE | `/me/saved-filters/{filterId}` | Remove saved filter |
 
-Moderator endpoints for verification/revocation are internal or privileged. No `/frames` or subtitle upload endpoints. Registry never calls users' Jellyfin servers. Drafts are local by default; no hosted draft *generation* in v1 (Community-side timestamp editing and review of existing documents is defined in §8.1 and does not violate this — no subtitles, frames or inference are hosted). Define pagination, request size limits, error format, idempotency, token lifecycle and revocation freshness before publishing the API contract.
+Moderator endpoints for verification/revocation are internal or privileged. No `/frames` or subtitle upload endpoints for public consumption — reviewer evidence is the bounded exception: `POST /filters/{filterId}/revisions/{revisionId}/evidence` (publish scope; revision author or reviewer; PENDING_REVIEW only; JPEG ≤60 KB, ≤64 items/request, idempotent per hit timestamp) stores cropped trickplay thumbnails, `GET /reviews/{revisionId}/evidence[/{evidenceId}]` serves metadata/bytes to reviewers/moderators only (`Cache-Control: private, no-store`), and the frames are deleted whenever the revision is approved, corrected or rejected. Registry never calls users' Jellyfin servers. Drafts are local by default; no hosted draft *generation* in v1 (Community-side timestamp editing and review of existing documents is defined in §8.1 and does not violate this — no subtitles or inference are hosted). Define pagination, request size limits, error format, idempotency, token lifecycle and revocation freshness before publishing the API contract.
 
 ### 8.1 Community review queue and fork/derive model (v0.2.2)
 
@@ -347,7 +347,7 @@ All review and editing happens in the Community web UI (§8.1) — there is no o
 
 Fork rules: the fork editor must keep the document schema-valid and must not alter edition identity (`tmdbId`, `edition.runtimeMs`, edition label) — the editor warns or blocks edits that would break the §3.3 matching predicate. Forks never inherit verification status; each published revision is verified on its own merits (§3.4). Abuse controls (§7) apply: fork spam, mass-derivative flooding and attribution stripping are reportable/moderatable offenses.
 
-**Scope guard.** §8.1 adds timestamp/metadata *editing and review* to Community. It does not add generation (no subtitle ingest, no trickplay, no inference, no media hosting); producing a filter from media inputs happens in the user's plugin.
+**Scope guard.** §8.1 adds timestamp/metadata *editing and review* to Community. It does not add generation (no subtitle ingest, no trickplay generation, no inference, no media hosting); producing a filter from media inputs happens in the user's plugin. Reviewer evidence frames (cropped from the plugin's local trickplay sheets, uploaded with a pending revision, reviewer-only and deleted on any decision) are review metadata for that pass and are not media hosting.
 
 ---
 
@@ -444,7 +444,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 ## 12. Review Checklist
 
 - [ ] Confirm Plugin is the primary product AND the generation engine (v0.2.4); Community metadata-only registry + single UI; no Studio service.
-- [ ] Confirm no hosted frame/subtitle storage and no hosted inference in v1.
+- [ ] Confirm no persisted hosted frame/subtitle storage and no hosted inference in v1 (ephemeral reviewer evidence frames: reviewer-only, deleted on decision — §6.2/§8.1).
 - [ ] Validate unmodified Moonfin playback feasibility and decide acceptable timing/error thresholds.
 - [ ] Approve schema: edition identity, coverage, recommended actions, overlap handling and immutable revisions.
 - [ ] Finalize LLM endpoint configuration, external AI consent policy and in-plugin generation resource limits (§6.4).
@@ -454,6 +454,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 
 ### Revision history
 
+- **v0.2.6 (2026-12-16):** Reviewer evidence frames. A PENDING_REVIEW revision may carry one cropped trickplay thumbnail per surviving vision hit (confirm-confirmed entries + sweep hits inside vision-sweep skip entries), uploaded by the plugin after publish (`POST /filters/{filterId}/revisions/{revisionId}/evidence`) and shown inline under the matching entry in the Community review editor. Reviewer/moderator-only, served private/no-store, deleted the instant the revision is approved, corrected or rejected; the plugin does not ship hosted frames otherwise. §6.2, §7, §8 and §8.1 amended accordingly.
 - **v0.2.5 (2026-12-14):** Generation→Community flow change (open-source community growth): every generated filter is **published to Community automatically** on job completion — the plugin posts the mapped draft as a NEW filter chain (`via: "plugin"`), which lands PENDING_REVIEW for review per §8.1 — replacing the private-draft + explicit-publish flow (the private `/ingest` endpoint and manual approval step are retired for the plugin's generation path; the manual Publish action remains as a retry/revision fallback). Local auto-deploy on completion is unchanged, so the generating user is enforced without waiting for review. Because publishing is mandatory, generation now REQUIRES a configured Community registry URL and a publish-scoped device token: enqueue fails closed without them (local-only generation mode is removed). §6/§6.1 rewritten accordingly.
 - **v0.2.4:** Studio retired entirely — **two products remain**: Plugin (execution + generation) and Community (distribution + single UI). Generation pipeline moves into the C# plugin as serialized idle-priority Jellyfin scheduled tasks, reading subtitles/Trickplay from local disk and calling a user-configured LLM endpoint; §6 rewritten with normative porting rules from the legacy TypeScript pipeline (§6.3: subtitle fallback/English gate, lenient LLM JSON parsing, action contract, merge rules, validation gates) and generation configuration (§6.4). `/api/studio/v1` (old §6.3) deleted; PLG-052's Studio-client surface becomes internal. Migration: AngelFinApp retires only after plugin generation + Community review/deploy verified end-to-end.
 - **v0.2.3:** Removed the local Studio editor entirely — Studio is a headless API-only worker; the Next.js timeline component is donated to Community as the platform's single user-facing interface. Studio drafts submit to the author's Community account as private drafts, edited in the browser; the authorReviewed flag is dropped. Local-only mode (no Community) has no editor: report-only until opted in, or the plugin dashboard binding flow as minimal approval. Phase 3 roadmap updated.

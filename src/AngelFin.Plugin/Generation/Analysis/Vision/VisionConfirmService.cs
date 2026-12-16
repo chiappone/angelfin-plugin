@@ -106,7 +106,7 @@ public sealed class VisionConfirmService
 
         if (reviewIdx.Count == 0)
         {
-            return new VisionConfirmResult(entries, 0, 0, 0);
+            return new VisionConfirmResult(entries, 0, 0, 0, Array.Empty<VisionConfirmedEntry>());
         }
 
         var hasUsableSet = set is not null && set.IntervalMs > 0 && set.TileWidth > 0 &&
@@ -132,6 +132,7 @@ public sealed class VisionConfirmService
         var dropped = 0;
         var unverified = 0;
         var droppedIdx = new HashSet<int>();
+        var confirmedEntries = new List<VisionConfirmedEntry>();
 
         foreach (var group in groups)
         {
@@ -188,6 +189,10 @@ public sealed class VisionConfirmService
 
                     e.RecommendedAction = "skip";
                     confirmed++;
+                    // Evidence candidate: the trickplay frame at the confirmed
+                    // window's start is what the review queue shows the reviewer.
+                    confirmedEntries.Add(new VisionConfirmedEntry(
+                        e.StartMs, e.Category, verdict.Value.Confidence));
                 }
                 else if (!hasContent && confident)
                 {
@@ -212,7 +217,7 @@ public sealed class VisionConfirmService
             }
         }
 
-        return new VisionConfirmResult(finalEntries, confirmed, dropped, unverified);
+        return new VisionConfirmResult(finalEntries, confirmed, dropped, unverified, confirmedEntries);
     }
 
     /// <summary>

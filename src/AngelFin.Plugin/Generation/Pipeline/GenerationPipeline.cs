@@ -225,6 +225,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         {
             WriteArtifact(context.WorkingDirectory, "vision-confirm.json",
                 new VisionConfirmResult(pre, 0, 0, 0));
+            VisionEvidenceBuilder.WriteCandidates(
+                context.WorkingDirectory, Array.Empty<VisionEvidenceCandidate>());
             return new GenerationStageOutcome(true, $"Vision confirmation skipped ({confirmReason}).");
         }
 
@@ -233,6 +235,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         {
             WriteArtifact(context.WorkingDirectory, "vision-confirm.json",
                 new VisionConfirmResult(pre, 0, 0, 0));
+            VisionEvidenceBuilder.WriteCandidates(
+                context.WorkingDirectory, Array.Empty<VisionEvidenceCandidate>());
             return new GenerationStageOutcome(true,
                 "No trickplay sheets for this item — visual entries left unverified.");
         }
@@ -242,6 +246,11 @@ public sealed class GenerationPipeline : IGenerationPipeline
             config.LlmProvider).ConfigureAwait(false);
 
         WriteArtifact(context.WorkingDirectory, "vision-confirm.json", result);
+        // Evidence candidates: one per entry the vision model confirmed.
+        VisionEvidenceBuilder.WriteCandidates(
+            context.WorkingDirectory,
+            (result.ConfirmedEntries ?? Array.Empty<VisionConfirmedEntry>())
+                .Select(c => new VisionEvidenceCandidate(c.HitStartMs, c.Type, c.Confidence)));
         return new GenerationStageOutcome(true,
             $"Vision confirm: {result.Confirmed} confirmed, {result.Dropped} dropped, {result.Unverified} unverified.");
     }
@@ -257,6 +266,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         if (!CanRunVision(config, out var sweepReason) || !config.VisionSweepEnabled)
         {
             WriteArtifact(context.WorkingDirectory, "vision-sweep.json", current);
+            VisionEvidenceBuilder.WriteSweepHits(context.WorkingDirectory, Array.Empty<VisionSweepHit>());
             return new GenerationStageOutcome(true, $"Vision sweep skipped ({sweepReason}).");
         }
 
@@ -264,6 +274,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         if (set is null)
         {
             WriteArtifact(context.WorkingDirectory, "vision-sweep.json", current);
+            VisionEvidenceBuilder.WriteSweepHits(context.WorkingDirectory, Array.Empty<VisionSweepHit>());
             return new GenerationStageOutcome(true,
                 "No trickplay sheets for this item — whole-movie sweep unavailable.");
         }
@@ -276,6 +287,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         var merged = current.Concat(sweepEntries).ToList();
 
         WriteArtifact(context.WorkingDirectory, "vision-sweep.json", merged);
+        // Raw hits for evidence matching at assemble time (absolute timestamps).
+        VisionEvidenceBuilder.WriteSweepHits(context.WorkingDirectory, hits);
         var failedDetail = sweep.SheetsFailed > 0
             ? $" — {sweep.SheetsFailed} sheet(s) failed/unparseable"
             : string.Empty;
@@ -399,11 +412,21 @@ public sealed class GenerationPipeline : IGenerationPipeline
         var draftPath = Path.Combine(context.WorkingDirectory, DraftFileName);
         File.WriteAllText(draftPath, JsonSerializer.Serialize(doc, ArtifactJson));
 
+        // Reviewer evidence: crop one trickplay frame per surviving vision hit
+        // and write evidence/ + evidence.json next to the draft. The runner
+        // uploads them to the Community revision after publishing (reviewer-only,
+        // deleted when the reviewer approves/corrects/rejects).
+        var evidenceFrames = VisionEvidenceBuilder.WriteFrames(
+            context.WorkingDirectory, normalized, _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId));
+        var evidenceNote = evidenceFrames.Count > 0
+            ? $"; {evidenceFrames.Count} evidence frame(s)"
+            : string.Empty;
+
         var detail = decision is null
-            ? $"Draft written with {normalized.Count} entry(ies); runtime unknown — coverage gates not evaluated."
+            ? $"Draft written with {normalized.Count} entry(ies); runtime unknown — coverage gates not evaluated{evidenceNote}."
             : decision.ExceedsWarning
-                ? $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0} (warning threshold)."
-                : $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0}.";
+                ? $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0} (warning threshold){evidenceNote}."
+                : $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0}{evidenceNote}.";
 
         return new GenerationStageOutcome(true, detail, draftPath);
     }
