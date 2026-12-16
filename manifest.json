@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.72.0",
+        "changelog": "v0.4.72.0: keep drafts schema-valid (zero-width LLM spans)\n\nA live Fight Club regeneration (v0.4.71.0) was rejected by the Community\nregistry 400: the LLM echoed startMs == endMs for 27 cue entries and\nschema v1 requires 0 <= startMs < endMs \u2014 so the draft never published\nand no evidence frames could attach.\n\n- LlmResponseParser: zero-width/reversed model spans expand to\n  [startMs, startMs + MinSpanMs (1000 ms)]\n- GenerationPipeline.NormalizeForDraft (assemble-draft): drops degenerate\n  spans, clamps entries to the edition runtime, sorts and splits >600 s\n- 9 new tests (885 total)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.72.0/AngelFin_0.4.72.0.zip",
+        "checksum": "266AB3F15BD9BD3557AED811A07115B7",
+        "timestamp": "2026-12-16T21:07:43Z"
+      },
+      {
         "version": "0.4.71.0",
         "changelog": "v0.4.71.0: attach cropped trickplay evidence frames to published revisions\n\nAfter the runner publishes a draft (PENDING_REVIEW), upload one cropped\ntrickplay thumbnail per surviving vision hit so reviewers see the frame\ninline under the matching entry in the Community review queue.\n\n- TrickplayTileCropper (SkiaSharp 3.119.4, matching the Jellyfin 12.4\n  server; the plugin references it but does not ship SkiaSharp.dll)\n- VisionEvidenceBuilder: confirm candidates (VisionConfirmResult now\n  carries ConfirmedEntries), sweep hits artifact, evidence/frame-NNNN.jpg\n  + evidence.json written at assemble-draft (cap 100 frames, 3 hits per\n  sweep entry, skip entries only, deduped, ascending)\n- ICommunityDraftClient.UploadEvidenceAsync (chunks 64 items/request);\n  CommunityEvidenceUploader best-effort, guards paths, never throws\n- Runner uploads after publish only for PENDING_REVIEW and records\n  GenerationJob.CommunityEvidenceError on failure; manual retry publish\n  path also uploads\n- ARCHITECTURE-v2 v0.2.6 documents the ephemeral reviewer-evidence\n  exception; plugin-repo.py notes SkiaSharp is server-supplied\n- 26 new tests (876 total)",
         "targetAbi": "12.4.0.0",
