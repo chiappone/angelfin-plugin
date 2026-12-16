@@ -356,26 +356,11 @@ public sealed class GenerationPipeline : IGenerationPipeline
         var item = RequireItem(context);
         var entries = LoadPostVisionEntries(context.WorkingDirectory);
 
-        // Normalize: sort by startMs, split any interval above the 600s cap
-        // (spec §3.2 — the loader quarantines documents violating it).
-        var normalized = new List<FilterEntry>();
-        foreach (var e in entries.OrderBy(e => e.StartMs).ThenBy(e => e.EndMs))
-        {
-            if (e.EndMs - e.StartMs > MaxIntervalMs)
-            {
-                var start = e.StartMs;
-                while (start < e.EndMs)
-                {
-                    var end = Math.Min(start + MaxIntervalMs, e.EndMs);
-                    normalized.Add(CloneEntry(e, start, end));
-                    start = end;
-                }
-            }
-            else
-            {
-                normalized.Add(e);
-            }
-        }
+        // Normalize: sort by startMs, guarantee schema-valid spans (0 <=
+        // startMs < endMs, entries clamped to the edition runtime) and split
+        // any interval above the 600s cap (spec §3.2 — the loader quarantines
+        // documents violating it; Community rejects them with 400).
+        var normalized = NormalizeForDraft(entries, item.RuntimeMs ?? 0);
 
         // Coverage gates at draft time (§6.3/§7): 15% warn, 30% hard cap.
         var runtimeMs = item.RuntimeMs ?? 0;
@@ -506,6 +491,53 @@ public sealed class GenerationPipeline : IGenerationPipeline
         Label = e.Label,
         Provenance = e.Provenance
     };
+
+    /// <summary>
+    /// Final schema-validity pass for the assembled draft (spec §3.2 — the
+    /// Community registry rejects any entry without 0 &lt;= startMs &lt; endMs
+    /// and rejects endMs beyond the edition runtime; the local loader
+    /// quarantines such documents). Drops degenerate spans, clamps to the
+    /// known runtime when there is one, sorts by startMs and splits intervals
+    /// over the 600 s cap.
+    /// </summary>
+    internal static List<FilterEntry> NormalizeForDraft(IEnumerable<FilterEntry> entries, long runtimeMs)
+    {
+        var normalized = new List<FilterEntry>();
+        foreach (var e in entries.OrderBy(e => e.StartMs).ThenBy(e => e.EndMs))
+        {
+            var start = Math.Max(0, e.StartMs);
+            var end = e.EndMs;
+            if (runtimeMs > 0 && end > runtimeMs)
+            {
+                end = runtimeMs; // clamp to the edition runtime
+            }
+
+            if (end <= start)
+            {
+                continue; // degenerate span (zero-length/reversed/beyond runtime) — not publishable
+            }
+
+            if (end - start > MaxIntervalMs)
+            {
+                while (start < end)
+                {
+                    var chunkEnd = Math.Min(start + MaxIntervalMs, end);
+                    normalized.Add(CloneEntry(e, start, chunkEnd));
+                    start = chunkEnd;
+                }
+            }
+            else if (start != e.StartMs || end != e.EndMs)
+            {
+                normalized.Add(CloneEntry(e, start, end));
+            }
+            else
+            {
+                normalized.Add(e);
+            }
+        }
+
+        return normalized;
+    }
 
     private static T RequireArtifact<T>(string dir, string name)
     {

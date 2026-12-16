@@ -24,6 +24,12 @@ namespace AngelFin.Plugin.Generation.Analysis.Llm;
 /// </remarks>
 public static class LlmResponseParser
 {
+    /// <summary>
+    /// Minimum span (ms) for a candidate whose model-emitted start/end is
+    /// zero-width or reversed — schema v1 requires 0 &lt;= startMs &lt; endMs.
+    /// </summary>
+    public const long MinSpanMs = 1000;
+
     /// <summary>Legacy TS: <c>text.replace(/&lt;think&gt;[\s\S]*?&lt;\/think&gt;/g, '')</c>.</summary>
     private static readonly Regex ThinkBlock =
         new(@"<think>[\s\S]*?</think>", RegexOptions.Compiled);
@@ -137,6 +143,18 @@ public static class LlmResponseParser
         // Legacy TS: startMs: Math.max(0, cue.start) — never negative.
         var clampedStart = Math.Max(0, startMs.Value);
 
+        // The LLM prompt asks the model to echo the cue's start/end ms, but
+        // models sometimes emit a zero-width (or reversed) span. Schema v1
+        // (and the Community/loader validators) require 0 <= startMs < endMs,
+        // and a real draft was rejected 400 with 27 zero-length LLM entries
+        // (live, 2026-12-16) — give any non-positive span a minimal window so
+        // the entry stays enforceable and the draft always publishes.
+        var clampedEnd = endMs.Value;
+        if (clampedEnd <= clampedStart)
+        {
+            clampedEnd = clampedStart + MinSpanMs;
+        }
+
         // Legacy TS: Math.min(5, Math.max(1, Math.round(f.severity || 3))).
         var severity = MatchNumber(SeverityField, obj);
         var severityValue = severity is null or 0
@@ -171,7 +189,7 @@ public static class LlmResponseParser
 
         candidate = new LlmEntryCandidate(
             clampedStart,
-            endMs.Value,
+            clampedEnd,
             category,
             severityValue,
             subcategory,

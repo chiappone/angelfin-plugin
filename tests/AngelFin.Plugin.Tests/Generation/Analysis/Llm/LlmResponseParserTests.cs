@@ -260,4 +260,48 @@ public sealed class LlmResponseParserTests
         Assert.Equal(300, candidates[1].StartMs);
         Assert.Equal("skip", candidates[1].Action);
     }
+
+    [Fact]
+    public void Extract_ZeroWidthSpan_ExpandsToMinSpan()
+    {
+        // Live 2026-12-16: the model echoed startMs == endMs and the Community
+        // schema rejected the published draft 400 (27 entries). A zero-width
+        // span becomes [startMs, startMs + MinSpanMs).
+        const string reply = """
+            [{"startMs":1463550,"endMs":1463550,"category":"misc","severity":2,"label":"ass or the crotch"},
+             {"startMs":0,"endMs":0,"category":"language","severity":2,"label":"zero at origin"}]
+            """;
+
+        var candidates = LlmResponseParser.ExtractEntryCandidates(reply);
+
+        Assert.Equal(2, candidates.Count);
+        Assert.Equal(1463550, candidates[0].StartMs);
+        Assert.Equal(1463550 + LlmResponseParser.MinSpanMs, candidates[0].EndMs);
+        Assert.Equal(0, candidates[1].StartMs);
+        Assert.Equal(LlmResponseParser.MinSpanMs, candidates[1].EndMs);
+    }
+
+    [Fact]
+    public void Extract_ReversedSpan_ExpandsToMinSpan()
+    {
+        const string reply = """[{"startMs":5000,"endMs":4000,"category":"violence","severity":3}]""";
+
+        var candidates = LlmResponseParser.ExtractEntryCandidates(reply);
+
+        var entry = Assert.Single(candidates);
+        Assert.Equal(5000, entry.StartMs);
+        Assert.Equal(5000 + LlmResponseParser.MinSpanMs, entry.EndMs);
+    }
+
+    [Fact]
+    public void Extract_ValidSpan_IsUnchanged()
+    {
+        const string reply = """[{"startMs":5000,"endMs":5120,"category":"language","severity":2}]""";
+
+        var candidates = LlmResponseParser.ExtractEntryCandidates(reply);
+
+        var entry = Assert.Single(candidates);
+        Assert.Equal(5000, entry.StartMs);
+        Assert.Equal(5120, entry.EndMs);
+    }
 }
