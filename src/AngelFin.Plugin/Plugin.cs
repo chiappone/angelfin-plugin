@@ -35,7 +35,7 @@ public class AngelFinPlugin :
     /// all registry communication (browse, fetch, match, publish, reports,
     /// connection test) targets this single hosted app.
     /// </summary>
-    public const string CommunityRegistryBaseUrl = "https://community.angelfin.app";
+    public const string CommunityRegistryBaseUrl = "https://angelfin.media";
 
     private readonly ILogger<AngelFinPlugin> _logger;
     private readonly FilterLoader _filterLoader;

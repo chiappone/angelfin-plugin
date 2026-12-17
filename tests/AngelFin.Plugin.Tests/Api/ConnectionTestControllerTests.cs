@@ -238,7 +238,7 @@ public sealed class ConnectionTestControllerTests
         }, probe);
 
         Assert.Equal(ConnectionTarget.Registry, probe.SeenTarget);
-        Assert.Equal("https://community.angelfin.app", probe.SeenBaseUrl);
+        Assert.Equal("https://angelfin.media", probe.SeenBaseUrl);
         Assert.Equal(AngelFinPlugin.CommunityRegistryBaseUrl, probe.SeenBaseUrl);
         Assert.Equal("device-token", probe.SeenCredential);
     }
