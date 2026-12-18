@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace AngelFin.Plugin.Generation.Subtitles;
@@ -33,11 +32,14 @@ public interface ISubtitlecatClient
 
 /// <summary>
 /// HttpClient-based subtitlecat.com client, port of the legacy TypeScript subtitlecat module.
-/// Detail-page paths are percent-encoded before request (spec §6.3).
+/// Detail-page paths are percent-encoded before request (spec §6.3); encoding is idempotent so
+/// hrefs that subtitlecat already percent-encodes (%20, %5B, %5D) are not double-encoded (%2520).
 /// </summary>
 public sealed partial class SubtitlecatClient : ISubtitlecatClient
 {
     public const string BaseUrl = "https://subtitlecat.com";
+
+    private const string HtmlAccept = "text/html,application/xhtml+xml";
 
     private static readonly string UserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -116,18 +118,36 @@ public sealed partial class SubtitlecatClient : ISubtitlecatClient
     [GeneratedRegex(@"<a[^>]*href=""([^""]+)""[^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex Anchor();
 
-    [GeneratedRegex(@"-([a-z]{2,3}(?:-[a-z]+)?)\.srt$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<a\b([^>]*?)\bhref=""([^""]+)""([^>]*)>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex DetailAnchor();
+
+    [GeneratedRegex(@"(?:^|\s)id\s*=\s*""download_([^""]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex DownloadAnchorId();
+
+    [GeneratedRegex(@"-([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?)\.srt$", RegexOptions.IgnoreCase)]
     private static partial Regex UrlLangCode();
 
-    [GeneratedRegex(@"<img[^>]*class=""[^""]*flag[^""]*""[^>]*alt=""([^""]*)""", RegexOptions.IgnoreCase)]
-    private static partial Regex FlagAlt();
+    [GeneratedRegex(@"(?:^|\s)class\s*=\s*""([^""]*)""", RegexOptions.IgnoreCase)]
+    private static partial Regex ClassAttr();
+
+    [GeneratedRegex(@"(?:^|\s)alt\s*=\s*""([^""]*)""", RegexOptions.IgnoreCase)]
+    private static partial Regex AltAttr();
+
+    [GeneratedRegex(@"<img\b([^>]*)>", RegexOptions.IgnoreCase)]
+    private static partial Regex ImgTag();
 
     [GeneratedRegex(@"<span[^>]*>([^<]*)</span>", RegexOptions.IgnoreCase)]
     private static partial Regex SpanText();
 
+    [GeneratedRegex(@"translate_from_server_folder\(\s*['""]([^'""]*)['""]\s*,\s*['""]([^'""]+)['""]\s*,\s*['""]([^'""]+)['""]\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex TranslateFromServerFolder();
+
     /// <summary>
-    /// Builds the full detail-page URL from a search-result href, percent-encoding the path
-    /// segments (names on subtitlecat can contain spaces and reserved characters).
+    /// Builds the full detail-page URL from a search-result or download href, percent-encoding
+    /// each path segment. Encoding is idempotent: subtitlecat search-result hrefs are already
+    /// percent-encoded (e.g. <c>%20</c>, <c>%5B</c>), while detail-page .srt hrefs carry raw
+    /// spaces/parens — per segment the value is unescaped first (best-effort) then escaped, so
+    /// already-encoded input round-trips unchanged and raw input is encoded exactly once.
     /// </summary>
     public static string BuildDetailUrl(string href)
     {
@@ -149,8 +169,26 @@ public sealed partial class SubtitlecatClient : ISubtitlecatClient
         }
 
         var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var encoded = string.Join("/", segments.Select(Uri.EscapeDataString));
+        var encoded = string.Join("/", segments.Select(EncodePathSegment));
         return $"{BaseUrl}/{encoded}{query}";
+    }
+
+    private static string EncodePathSegment(string segment)
+    {
+        string decoded;
+        try
+        {
+            // Cancels an existing percent-encoding (%20 -> space, %5B -> '[') so the
+            // subsequent escape never turns it into %2520/%255B. Invalid escapes are
+            // left as-is by Uri.UnescapeDataString, so a literal '%' still becomes %25.
+            decoded = Uri.UnescapeDataString(segment);
+        }
+        catch (Exception)
+        {
+            decoded = segment;
+        }
+
+        return Uri.EscapeDataString(decoded);
     }
 
     public async Task<IReadOnlyList<SubtitlecatResult>> SearchAsync(string title, CancellationToken cancellationToken = default)
@@ -161,7 +199,11 @@ public sealed partial class SubtitlecatClient : ISubtitlecatClient
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(_requestTimeout);
 
-            using var response = await _http.GetAsync(searchUrl, cts.Token).ConfigureAwait(false);
+            using var request = new HttpRequestMessage(HttpMethod.Get, searchUrl);
+            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            request.Headers.Accept.ParseAdd(HtmlAccept);
+
+            using var response = await _http.SendAsync(request, cts.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return [];
@@ -232,7 +274,11 @@ public sealed partial class SubtitlecatClient : ISubtitlecatClient
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(_requestTimeout);
 
-            using var response = await _http.GetAsync(detailUrl, cts.Token).ConfigureAwait(false);
+            using var request = new HttpRequestMessage(HttpMethod.Get, detailUrl);
+            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            request.Headers.Accept.ParseAdd(HtmlAccept);
+
+            using var response = await _http.SendAsync(request, cts.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return [];
@@ -249,57 +295,88 @@ public sealed partial class SubtitlecatClient : ISubtitlecatClient
     }
 
     /// <summary>
-    /// HTML parsing for detail pages: every .srt anchor, language name from the surrounding
-    /// sub-single block (text span, falling back to the flag img alt), source = first entry.
+    /// HTML parsing for detail pages: every .srt anchor inside a <c>sub-single</c> block is a
+    /// language candidate (language name from the block's text span, falling back to the flag
+    /// img alt; lang code from the anchor's <c>id="download_&lt;code&gt;"</c>, falling back to
+    /// the URL suffix). The original uploaded subtitle is discovered from the page's
+    /// <c>translate_from_server_folder(...)</c> handler and emitted FIRST with
+    /// <see cref="SubtitlecatLanguage.IsSource"/> set — anchor entries are never marked source.
     /// </summary>
     public static IReadOnlyList<SubtitlecatLanguage> ParseDetailLanguages(string html)
     {
         var languages = new List<SubtitlecatLanguage>();
-        var seenUrls = new HashSet<string>();
+        var seenUrls = new HashSet<string>(StringComparer.Ordinal);
 
-        var anchorMatches = Anchor().Matches(html);
-        for (var i = 0; i < anchorMatches.Count; i++)
+        foreach (var block in SplitSubSingleBlocks(html))
         {
-            var m = anchorMatches[i];
-            var href = m.Groups[1].Value;
-            if (!href.Contains(".srt", StringComparison.OrdinalIgnoreCase))
+            foreach (Match anchor in DetailAnchor().Matches(block))
             {
-                continue;
+                var href = anchor.Groups[2].Value;
+                if (!href.Contains(".srt", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var fullUrl = href.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? href
+                    : BuildDetailUrl(href);
+
+                if (!seenUrls.Add(fullUrl))
+                {
+                    continue;
+                }
+
+                // Language name lives in the enclosing sub-single block, before the anchor.
+                var lang = ExtractLanguageName(block[..anchor.Index]);
+
+                var attributes = anchor.Groups[1].Value + " " + anchor.Groups[3].Value;
+                var idMatch = DownloadAnchorId().Match(attributes);
+                string langCode;
+                if (idMatch.Success)
+                {
+                    langCode = idMatch.Groups[1].Value;
+                }
+                else
+                {
+                    var urlLangMatch = UrlLangCode().Match(href);
+                    langCode = urlLangMatch.Success ? urlLangMatch.Groups[1].Value : string.Empty;
+                }
+
+                languages.Add(new SubtitlecatLanguage(lang, langCode, fullUrl, IsSource: false));
             }
-
-            var fullUrl = href.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                ? href
-                : BuildDetailUrl(href);
-
-            if (!seenUrls.Add(fullUrl))
-            {
-                continue;
-            }
-
-            // Language name lives in the enclosing sub-single block, before the anchor.
-            var contextStart = i == 0 ? 0 : anchorMatches[i - 1].Index + anchorMatches[i - 1].Length;
-            var blockStart = html.LastIndexOf("sub-single", m.Index, StringComparison.OrdinalIgnoreCase);
-            if (blockStart < contextStart)
-            {
-                blockStart = contextStart;
-            }
-
-            var block = html.Substring(blockStart, m.Index - blockStart);
-            var lang = ExtractLanguageName(block);
-
-            var urlLangMatch = UrlLangCode().Match(href);
-            var langCode = urlLangMatch.Success ? urlLangMatch.Groups[1].Value : string.Empty;
-
-            languages.Add(new SubtitlecatLanguage(lang, langCode, fullUrl, IsSource: false));
         }
 
-        // The first .srt link is the uploaded original.
-        if (languages.Count > 0)
+        var original = FindOriginalSubtitle(html);
+        if (original is not null)
         {
-            languages[0] = languages[0] with { IsSource = true };
+            // Emit exactly one source entry first; drop any anchor that pointed at the same URL.
+            languages.RemoveAll(l => string.Equals(l.Url, original.Url, StringComparison.Ordinal));
+            languages.Insert(0, original);
         }
 
         return languages;
+    }
+
+    private static SubtitlecatLanguage? FindOriginalSubtitle(string html)
+    {
+        var match = TranslateFromServerFolder().Match(html);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var fileName = match.Groups[2].Value;
+        var folder = match.Groups[3].Value;
+        if (string.IsNullOrWhiteSpace(fileName) || string.IsNullOrWhiteSpace(folder))
+        {
+            return null;
+        }
+
+        var relative = folder.TrimEnd('/') + "/" + fileName.TrimStart('/');
+        var url = BuildDetailUrl(relative);
+        // Display lang "Original" / empty code never exact-matches a real language name or code;
+        // the acquisition service logs/fills the source language from the search result.
+        return new SubtitlecatLanguage("Original", string.Empty, url, IsSource: true);
     }
 
     private static string ExtractLanguageName(string block)
@@ -321,8 +398,23 @@ public sealed partial class SubtitlecatClient : ISubtitlecatClient
             }
         }
 
-        var flag = FlagAlt().Match(block);
-        return flag.Success ? flag.Groups[1].Value : string.Empty;
+        foreach (Match img in ImgTag().Matches(block))
+        {
+            var attributes = img.Groups[1].Value;
+            var cls = ClassAttr().Match(attributes);
+            if (!cls.Success || !cls.Groups[1].Value.Contains("flag", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var alt = AltAttr().Match(attributes);
+            if (alt.Success)
+            {
+                return alt.Groups[1].Value;
+            }
+        }
+
+        return string.Empty;
     }
 
     public async Task<string?> DownloadSrtAsync(string url, CancellationToken cancellationToken = default)
@@ -352,9 +444,27 @@ public sealed partial class SubtitlecatClient : ISubtitlecatClient
         }
     }
 
+    private static IEnumerable<string> SplitSubSingleBlocks(string html)
+    {
+        const string marker = "sub-single";
+        var starts = new List<int>();
+        var index = 0;
+        while ((index = html.IndexOf(marker, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            starts.Add(index);
+            index += marker.Length;
+        }
+
+        for (var i = 0; i < starts.Count; i++)
+        {
+            var end = i + 1 < starts.Count ? starts[i + 1] : html.Length;
+            yield return html[starts[i]..end];
+        }
+    }
+
     private static IEnumerable<string> SplitRows(string html)
     {
-        // Table rows carry the "(translated from X)" and "N languages" metadata.
+        // Table rows carry the "translated from X" and "N languages" metadata.
         var parts = html.Split("<tr", StringSplitOptions.RemoveEmptyEntries);
         foreach (var part in parts)
         {

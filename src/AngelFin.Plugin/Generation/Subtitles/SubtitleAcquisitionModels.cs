@@ -55,8 +55,13 @@ public sealed class SubtitleAcquisitionOptions
     /// <summary>Timeout for the subtitlecat .srt download specifically.</summary>
     public TimeSpan SubtitlecatDownloadTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Maximum subtitlecat search results tried before giving up (legacy: 3; widened 2026-12-14 — wrong-title junk crowds the top of fuzzy search results).</summary>
-    public int MaxSubtitlecatResults { get; init; } = 5;
+    /// <summary>
+    /// Maximum subtitlecat search results tried before giving up (legacy: 3; widened to 5 on
+    /// 2026-12-14 — wrong-title junk crowds the top of fuzzy search results; widened to 10
+    /// because a single detail page can now try several language candidates and genuine
+    /// originals often sit below ad-stub/machine-translation entries).
+    /// </summary>
+    public int MaxSubtitlecatResults { get; init; } = 10;
 
     /// <summary>Enable the subtitlecat fallback (plugin preference, §6.4).</summary>
     public bool SubtitleFallbackEnabled { get; init; } = true;

@@ -10,6 +10,12 @@ public sealed class SubtitleAcquisitionServiceTests
         "3\n00:00:05,000 --> 00:00:06,000\nShe was there when they found the one thing you can see.\n\n" +
         "4\n00:00:07,000 --> 00:00:08,000\nSo get it done, this is what we came for at the end.\n\n";
 
+    private const string AltEnglishSrt =
+        "1\n00:00:01,000 --> 00:00:02,000\nThis is another English line for the anchor file.\n\n" +
+        "2\n00:00:03,000 --> 00:00:04,000\nThe anchor copy is not the original upload they said.\n\n" +
+        "3\n00:00:05,000 --> 00:00:06,000\nWe were there when they said it was the one thing for you.\n\n" +
+        "4\n00:00:07,000 --> 00:00:08,000\nGet it done and tell him this is what we came for.\n\n";
+
     private const string ArabicSrt =
         "1\n00:00:01,000 --> 00:00:02,000\nلا أعرف ماذا تريد مني الآن\n\n" +
         "2\n00:00:03,000 --> 00:00:04,000\nهذا ليس ما قلته لك من قبل\n\n" +
@@ -50,6 +56,7 @@ public sealed class SubtitleAcquisitionServiceTests
     {
         public List<string> SearchedTitles { get; } = [];
         public List<string> RequestedDetailUrls { get; } = [];
+        public List<string> RequestedDownloadUrls { get; } = [];
 
         public Task<IReadOnlyList<SubtitlecatResult>> SearchAsync(string title, CancellationToken cancellationToken = default)
         {
@@ -64,8 +71,11 @@ public sealed class SubtitleAcquisitionServiceTests
             return Task.FromResult(SubtitlecatClient.ParseDetailLanguages(html));
         }
 
-        public Task<string?> DownloadSrtAsync(string url, CancellationToken cancellationToken = default) =>
-            Task.FromResult(downloads.TryGetValue(url, out var text) ? text : null);
+        public Task<string?> DownloadSrtAsync(string url, CancellationToken cancellationToken = default)
+        {
+            RequestedDownloadUrls.Add(url);
+            return Task.FromResult(downloads.TryGetValue(url, out var text) ? text : null);
+        }
     }
 
     private sealed class SubtitlecatClientStubBuilder
@@ -261,6 +271,151 @@ public sealed class SubtitleAcquisitionServiceTests
 
         Assert.Equal(["Movie 1999"], client.SearchedTitles);
         Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+    }
+
+    [Fact]
+    public void MaxSubtitlecatResults_DefaultsToTen()
+    {
+        Assert.Equal(10, new SubtitleAcquisitionOptions().MaxSubtitlecatResults);
+    }
+
+    [Fact]
+    public async Task EnglishSourcePage_NoEnAnchor_DownloadsOrigSrt()
+    {
+        const string detailUrl =
+            "https://subtitlecat.com/subs/1538/The.AI.Doc.Or.How.I.Became.An.Apocaloptimist.2026.720p.html";
+        const string origUrl =
+            "https://subtitlecat.com/subs/1538/The.AI.Doc.Or.How.I.Became.An.Apocaloptimist.2026.720p-orig.srt";
+        var html = """
+            <div class="sub-single">
+              <span><img class="flag" alt="fi" src="/flags/fi.png"></span>
+              <span>Finnish</span>
+              <span><a id="download_fi" href="/subs/1538/movie-1538-fi.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span><img class="flag" alt="el" src="/flags/el.png"></span>
+              <span>Greek</span>
+              <span><a id="download_el" href="/subs/1538/movie-1538-el.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span><img class="flag" alt="pt" src="/flags/pt.png"></span>
+              <span>Portuguese</span>
+              <span><a id="download_pt" href="/subs/1538/movie-1538-pt.srt">Download</a></span>
+            </div>
+            <button id="fi" onclick="translate_from_server_folder('fi', 'The.AI.Doc.Or.How.I.Became.An.Apocaloptimist.2026.720p-orig.srt', '/subs/1538/')" class="yellow-link">Translate</button>
+            """;
+        var client = Builder()
+            .Result("1538", "The AI Doc 2026", detailUrl, sourceLang: "English", langCount: 3)
+            .DetailPage(detailUrl, html)
+            .Download(origUrl, GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(detailUrl, result.SubtitlecatDetailUrl);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+        Assert.Equal([origUrl], client.RequestedDownloadUrls);
+    }
+
+    [Fact]
+    public async Task FailingEnglishAnchor_FallsThroughToOrigOnSamePage()
+    {
+        const string detailUrl = "https://subtitlecat.com/subs/1447/movie.html";
+        const string enUrl = "https://subtitlecat.com/subs/1449/The.AI.Doc.2026-en.srt";
+        const string origUrl = "https://subtitlecat.com/subs/1447/movie-orig.srt";
+        var html = """
+            <div class="sub-single">
+              <span><img class="flag" alt="en" src="/flags/en.png"></span>
+              <span>English</span>
+              <span><a id="download_en" href="/subs/1449/The.AI.Doc.2026-en.srt" class="green-link">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>Portuguese</span>
+              <span><a id="download_pt" href="/subs/1447/movie-pt.srt">Download</a></span>
+            </div>
+            <button id="fi" onclick="translate_from_server_folder('fi', 'movie-orig.srt', '/subs/1447/')" class="yellow-link">Translate</button>
+            """;
+        var client = Builder()
+            .Result("1447", "The AI Doc 2026", detailUrl, sourceLang: null, langCount: 2)
+            .DetailPage(detailUrl, html)
+            .Download(enUrl, ArabicSrt) // en-labeled anchor is mislabeled/ad junk -> fails the gate
+            .Download(origUrl, GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+        // Exact-match en anchor was tried first (sourceLang unknown), rejected by the gate, then
+        // the page's orig fallback succeeded — all on the SAME candidate page.
+        Assert.Equal([enUrl, origUrl], client.RequestedDownloadUrls);
+        Assert.Equal([detailUrl], client.RequestedDetailUrls);
+    }
+
+    [Fact]
+    public async Task SourceLangEnglish_WithEnAnchorAndOrig_FetchesOrigFirst()
+    {
+        const string detailUrl = "https://subtitlecat.com/subs/1462/movie.html";
+        const string enUrl = "https://subtitlecat.com/subs/1463/movie-en.srt";
+        const string origUrl = "https://subtitlecat.com/subs/1462/movie-orig.srt";
+        var html = """
+            <div class="sub-single">
+              <span><img class="flag" alt="en" src="/flags/en.png"></span>
+              <span>English</span>
+              <span><a id="download_en" href="/subs/1463/movie-en.srt" class="green-link">Download</a></span>
+            </div>
+            <button id="fi" onclick="translate_from_server_folder('fi', 'movie-orig.srt', '/subs/1462/')" class="yellow-link">Translate</button>
+            """;
+        var client = Builder()
+            .Result("1462", "The AI Doc 2026", detailUrl, sourceLang: "English", langCount: 2)
+            .DetailPage(detailUrl, html)
+            .Download(enUrl, AltEnglishSrt)
+            .Download(origUrl, GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+        Assert.Equal([origUrl], client.RequestedDownloadUrls);
+    }
+
+    [Fact]
+    public async Task AllCandidatesOnPageFail_NextSearchResultIsTried()
+    {
+        const string page1 = "https://subtitlecat.com/subs/111/a.html";
+        const string page2 = "https://subtitlecat.com/subs/222/b.html";
+        const string page1En = "https://subtitlecat.com/subs/111/movie-111-en.srt";
+        const string page1Orig = "https://subtitlecat.com/subs/111/movie-orig.srt";
+        var page1Html = """
+            <div class="sub-single">
+              <span>English</span>
+              <span><a id="download_en" href="/subs/111/movie-111-en.srt">Download</a></span>
+            </div>
+            <button id="fi" onclick="translate_from_server_folder('fi', 'movie-orig.srt', '/subs/111/')" class="yellow-link">Translate</button>
+            """;
+        var client = Builder()
+            .Result("111", "Movie 1999 A", page1, sourceLang: "English", langCount: 2)
+            .Result("222", "Movie 1999 B", page2, sourceLang: "English", langCount: 1)
+            .DetailPage(page1, page1Html)
+            .Download(page1Orig, ArabicSrt) // sourceLang English -> orig tried first, fails the gate
+            .Download(page1En, ArabicSrt)   // then the en anchor, also fails
+            .DetailPage(page2, DetailPageFor("222"))
+            .Download(DownloadUrlFor("222"), GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie", Year: 1999));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(page2, result.SubtitlecatDetailUrl);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+        Assert.Equal([page1, page2], client.RequestedDetailUrls);
+        Assert.Equal([page1Orig, page1En], client.RequestedDownloadUrls.Take(2));
     }
 
     [Fact]

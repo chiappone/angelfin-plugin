@@ -139,7 +139,7 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             }
 
             _log?.Invoke($"[subtitlecat] Trying: \"{result.Name}\" (source={result.SourceLang}, langs={result.LangCount})");
-            var text = await FetchFromDetailPageAsync(result.Url, request.PreferredLanguage, cancellationToken)
+            var text = await FetchFromDetailPageAsync(result.Url, result.SourceLang, request.PreferredLanguage, cancellationToken)
                 .ConfigureAwait(false);
             if (text is null)
             {
@@ -162,7 +162,20 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
         return null;
     }
 
-    private async Task<string?> FetchFromDetailPageAsync(string detailUrl, string preferredLanguage, CancellationToken cancellationToken)
+    /// <summary>
+    /// Fetches one detail page and tries its candidates in priority order (URL-deduped):
+    /// (a) the discovered original when the search row claims the preferred language as source,
+    /// (b) exact-language-match anchors, (c) the original (uploaded source) subtitle,
+    /// (d) remaining anchors in page order as a last resort. Every candidate is downloaded
+    /// eagerly in that order — a candidate whose text fails the English-likelihood gate is
+    /// rejected individually and the NEXT candidate on the same page is tried before giving up.
+    /// Returns null only when every candidate on the page failed.
+    /// </summary>
+    private async Task<string?> FetchFromDetailPageAsync(
+        string detailUrl,
+        string? sourceLang,
+        string preferredLanguage,
+        CancellationToken cancellationToken)
     {
         var languages = await _subtitlecat!.GetLanguagesAsync(detailUrl, cancellationToken).ConfigureAwait(false);
         if (languages.Count == 0)
@@ -170,42 +183,65 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             return null;
         }
 
-        // 1. Exact language match.
-        SubtitlecatLanguage? exactMatch = null;
-        foreach (var language in languages)
+        var original = languages.FirstOrDefault(l => l.IsSource);
+        var anchors = languages.Where(l => !l.IsSource).ToList();
+
+        var ordered = new List<SubtitlecatLanguage>();
+        var seenUrls = new HashSet<string>(StringComparer.Ordinal);
+        void AddCandidate(SubtitlecatLanguage? language)
         {
-            if (SubtitlecatClient.LangMatches(language.LangCode, preferredLanguage) ||
-                SubtitlecatClient.LangMatches(language.Lang, preferredLanguage))
+            if (language is not null && seenUrls.Add(language.Url))
             {
-                exactMatch = language;
-                break;
+                ordered.Add(language);
             }
         }
 
-        if (exactMatch is not null)
+        // a. Claimed source language matches what we want -> the uploaded original wins.
+        if (original is not null && sourceLang is not null &&
+            SubtitlecatClient.LangMatches(sourceLang, preferredLanguage))
         {
-            _log?.Invoke($"[subtitlecat] Downloading {exactMatch.Lang} ({exactMatch.LangCode}) from {detailUrl}");
-            var text = await _subtitlecat.DownloadSrtAsync(exactMatch.Url, cancellationToken).ConfigureAwait(false);
-            if (text is not null)
+            AddCandidate(original);
+        }
+
+        // b. Exact-language-match anchor entries next (page order).
+        foreach (var anchor in anchors)
+        {
+            if (SubtitlecatClient.LangMatches(anchor.LangCode, preferredLanguage) ||
+                SubtitlecatClient.LangMatches(anchor.Lang, preferredLanguage))
             {
-                return text;
+                AddCandidate(anchor);
             }
         }
 
-        // 2. Fallback: the source/original subtitle.
-        var source = languages.FirstOrDefault(l => l.IsSource);
-        if (source is not null && !ReferenceEquals(source, exactMatch))
+        // c. The original uploaded subtitle (if not already placed above).
+        AddCandidate(original);
+
+        // d. Remaining anchors in page order as a last-resort fallback.
+        foreach (var anchor in anchors)
         {
-            _log?.Invoke($"[subtitlecat] Falling back to source: {source.Lang} ({source.LangCode})");
-            var text = await _subtitlecat.DownloadSrtAsync(source.Url, cancellationToken).ConfigureAwait(false);
-            if (text is not null)
-            {
-                return text;
-            }
+            AddCandidate(anchor);
         }
 
-        // 3. Last resort: first available.
-        _log?.Invoke($"[subtitlecat] Last resort: downloading first available ({languages[0].Lang})");
-        return await _subtitlecat.DownloadSrtAsync(languages[0].Url, cancellationToken).ConfigureAwait(false);
+        var englishPreferred = SubtitlecatClient.LangMatches(preferredLanguage, "english");
+        foreach (var language in ordered)
+        {
+            _log?.Invoke($"[subtitlecat] Downloading {language.Lang} ({language.LangCode}) from {detailUrl}");
+            var text = await _subtitlecat.DownloadSrtAsync(language.Url, cancellationToken).ConfigureAwait(false);
+            if (text is null)
+            {
+                continue;
+            }
+
+            if (englishPreferred && !EnglishLikelihoodGate.LooksLikeEnglish(text))
+            {
+                _log?.Invoke(
+                    $"[subtitlecat] Rejected {language.Lang} ({language.LangCode}) from {detailUrl}: text is not English — trying next candidate on the same page");
+                continue;
+            }
+
+            return text;
+        }
+
+        return null;
     }
 }
