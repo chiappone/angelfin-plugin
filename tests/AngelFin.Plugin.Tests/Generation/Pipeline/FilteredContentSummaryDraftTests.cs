@@ -335,15 +335,43 @@ public sealed class FilteredContentSummaryDraftTests : GateMatrixHarness
     }
 
     [Fact]
-    public async Task Resume_ModernConfirmCheckpointWithExplicitZero_DoesNotUseLegacyFallback()
+    public async Task Resume_ModernConfirmCheckpointWithExplicitZeroAndPositiveDecision_UsesNeutralLimitation()
     {
-        // Explicit windowsAnalyzed = 0 must stay authoritative even when the
-        // artifact happens to carry a positive legacy counter.
+        // Explicit windowsAnalyzed = 0 stays authoritative for VERIFIED
+        // analysis, but persisted confirm/drop decisions prove the vision stage
+        // influenced the recommendations, so neither verified-vision nor
+        // subtitle-only wording is truthful.
         var doc = await RunResumedAssembleAsync("modern-confirm-zero", workDir =>
             WriteLegacyConfirmArtifact(
                 workDir, confirmed: 1, dropped: 0, unverified: 0, includeWindowsAnalyzed: true));
 
+        Assert.Equal(
+            "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Resume_ModernConfirmCheckpointWithExplicitZeroAndNoDecisionChange_KeepsSubtitleOnlyLimitation()
+    {
+        var doc = await RunResumedAssembleAsync("modern-confirm-zero-no-change", workDir =>
+            WriteLegacyConfirmArtifact(
+                workDir, confirmed: 0, dropped: 0, unverified: 1, includeWindowsAnalyzed: true));
+
         Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Resume_ModernConfirmCheckpointWithExplicitZeroAndDroppedDecision_UsesNeutralLimitation()
+    {
+        var doc = await RunResumedAssembleAsync("modern-confirm-zero-dropped", workDir =>
+            WriteLegacyConfirmArtifact(
+                workDir, confirmed: 0, dropped: 1, unverified: 0, includeWindowsAnalyzed: true));
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -269,6 +269,11 @@ public sealed class VisionSweepServiceTests : IDisposable
     [InlineData("{\"error\":\"image unavailable\",\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}", false)]
     [InlineData("{\"hits\":null,\"errors\":[]}", false)]
     [InlineData("{\"error\":{\"message\":\"image unavailable\",\"hits\":[]}}", false)]
+    [InlineData("""{hits: [], "\u0065rrors": ["image unavailable"]}""", false)]
+    [InlineData("""{hits: [{"row":1,"col":1,"type":"violence","confidence":0.9,"desc":"test"}], "\u0065rror": "image unavailable"}""", false)]
+    [InlineData("""{hits: [], "\u0065rrors": []}""", true)]
+    [InlineData("""{hits: [], error: null}""", true)]
+    [InlineData("""{hits: [], "\uD800": 1}""", false)]
     public void HasRecognizableSweepResult_ValidatesRootErrorsAndDirectResultElements(
         string reply, bool expected)
     {

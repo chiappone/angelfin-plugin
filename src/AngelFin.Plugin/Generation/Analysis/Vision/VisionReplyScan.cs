@@ -227,10 +227,21 @@ internal static class VisionReplyScan
                 var start = i;
                 while (i < end && span[i] != quote && span[i] != ':')
                 {
+                    if (quote == '"' && span[i] == '\\' && i + 1 < end)
+                    {
+                        i += 2;
+                        continue;
+                    }
+
                     i++;
                 }
 
                 name = span[start..i].Trim();
+                if (quote == '"')
+                {
+                    name = DecodeQuotedPropertyName(name);
+                }
+
                 if (i < end && span[i] == quote)
                 {
                     i++;
@@ -357,5 +368,25 @@ internal static class VisionReplyScan
         }
 
         return properties;
+    }
+
+    /// <summary>
+    /// Decodes JSON escapes in a quoted top-level property name (for example
+    /// <c>"\u0065rror"</c> → <c>error</c>) before semantic checks. Unparseable
+    /// names stay raw so lenient wrappers remain readable; malformed Unicode
+    /// (lone surrogate) propagates <see cref="InvalidOperationException"/> to
+    /// the summary-observer boundary, which fails closed for that reply.
+    /// </summary>
+    private static string DecodeQuotedPropertyName(string rawName)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse("\"" + rawName + "\"");
+            return doc.RootElement.GetString() ?? rawName;
+        }
+        catch (JsonException)
+        {
+            return rawName;
+        }
     }
 }

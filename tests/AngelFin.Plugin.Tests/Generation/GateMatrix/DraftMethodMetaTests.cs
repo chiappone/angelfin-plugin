@@ -453,7 +453,6 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     [Theory]
     [InlineData("{}")]
     [InlineData("{\"error\":\"image unavailable\"}")]
-    [InlineData("{\"confidence\":0.9}")]
     [InlineData("{not a verdict}")]
     [InlineData("plain prose with no braces")]
     [InlineData("{no_nudity: false}")]
@@ -478,6 +477,28 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.Equal(0, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
     }
 
+    [Fact]
+    public async Task Draft_ConfirmOnlyConfidenceOnlyReply_DropsLegacyCandidateAndUsesNeutralLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new ConfirmReplyHandler("{\"confidence\":0.9}"));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.DoesNotContain(doc.Entries, e => e.Category == "violence");
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var artifact = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
+        Assert.Equal(0, artifact.RootElement.GetProperty("confirmed").GetInt32());
+        Assert.Equal(1, artifact.RootElement.GetProperty("dropped").GetInt32());
+        Assert.Equal(0, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
+    }
+
     [Theory]
     [InlineData("{\"nudity\":false,\"sexual\":false,\"violence\":false,\"confidence\":0.9}")]
     [InlineData("{\"nudity\":true,\"sexual\":false,\"violence\":false,\"confidence\":0.4}")]
@@ -498,13 +519,15 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     }
 
     [Fact]
-    public async Task Draft_ConfirmOnlyLoneSurrogateReply_CompletesWithLegacyCandidateAndSubtitleOnlyLimitation()
+    public async Task Draft_ConfirmOnlyLoneSurrogateReply_CompletesWithLegacyCandidateAndNeutralLimitation()
     {
         WriteTrickplay();
         var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
         var pipeline = NewLlmPipeline(
             store, Dir, new FakeSubtitleAcquisition(TestSrt),
-            new ConfirmReplyHandler("""{"error":"\uD800","violence":true,"confidence":0.9}"""));
+            new ConfirmReplyHandler("""
+                {"error":"\uD800","violence":true,"confidence":0.9}
+                """));
 
         var doc = await RunAllStages(pipeline, store);
 
@@ -512,12 +535,86 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.Equal("skip", violence.RecommendedAction);
         Assert.Equal("fight scene", violence.Label);
         Assert.Equal(
-            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. This summary is based on subtitles only; visual content was not analyzed.",
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
             doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("visual content was not analyzed", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
         using var artifact = JsonDocument.Parse(
             File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
         Assert.Equal(1, artifact.RootElement.GetProperty("confirmed").GetInt32());
         Assert.Equal(0, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_ConfirmOnlyLoneSurrogateDropReply_CompletesWithEntryDroppedAndNeutralLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt),
+            new ConfirmReplyHandler("""
+                {"error":"\uD800","violence":false,"confidence":0.9}
+                """));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.DoesNotContain(doc.Entries, e => e.Category == "violence");
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("visual content was not analyzed", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var artifact = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
+        Assert.Equal(0, artifact.RootElement.GetProperty("confirmed").GetInt32());
+        Assert.Equal(1, artifact.RootElement.GetProperty("dropped").GetInt32());
+        Assert.Equal(0, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_ConfirmOnlyMalformedWrapperEscapedErrorReply_CompletesWithLegacyCandidateAndNeutralLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt),
+            new ConfirmReplyHandler("""{violence: true, confidence: 0.9, "\u0065rror": "image unavailable"}"""));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var violence = Assert.Single(doc.Entries, e => e.Category == "violence");
+        Assert.Equal("skip", violence.RecommendedAction);
+        Assert.Equal("fight scene", violence.Label);
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var artifact = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
+        Assert.Equal(1, artifact.RootElement.GetProperty("confirmed").GetInt32());
+        Assert.Equal(0, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_SweepOnlyMalformedWrapperEscapedErrorReply_KeepsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt),
+            new SweepReplyHandler("""{hits: [], "\u0065rrors": ["image unavailable"]}"""));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.DoesNotContain(doc.Entries, e => e.Provenance?.Source == "vision-sweep");
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5. This summary is based on subtitles only; visual content was not analyzed.",
+            doc.Meta!.FilteredContentSummary);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
     }
 
     [Fact]

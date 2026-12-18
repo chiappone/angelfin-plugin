@@ -254,6 +254,30 @@ public sealed class VisionConfirmServiceTests : IDisposable
         Assert.True(VisionConfirmService.HasRecognizableVerdict(reply));
     }
 
+    [Theory]
+    [InlineData("""{violence: true, confidence: 0.9, "\u0065rror": "image unavailable"}""")]
+    [InlineData("""{violence: true, confidence: 0.9, "\u0065rrors": ["image unavailable"]}""")]
+    public void HasRecognizableVerdict_MalformedWrapperEscapedErrorName_IsNotRecognizable(string reply)
+    {
+        Assert.False(VisionConfirmService.HasRecognizableVerdict(reply));
+    }
+
+    [Theory]
+    [InlineData("""{violence: true, confidence: 0.9, error: null}""")]
+    [InlineData("""{violence: true, confidence: 0.9, "\u0065rror": null}""")]
+    [InlineData("""{violence: true, confidence: 0.9, errors: []}""")]
+    public void HasRecognizableVerdict_MalformedWrapperWithoutMeaningfulError_IsRecognizable(string reply)
+    {
+        Assert.True(VisionConfirmService.HasRecognizableVerdict(reply));
+    }
+
+    [Fact]
+    public void HasRecognizableVerdict_MalformedWrapperMalformedUnicodeName_FailsClosedWithoutThrowing()
+    {
+        Assert.False(VisionConfirmService.HasRecognizableVerdict(
+            """{violence: true, confidence: 0.9, "\uD800": 1}"""));
+    }
+
     [Fact]
     public async Task Confirm_BoundaryConfidence_ExactlyPointSix_ConfirmsAndDrops()
     {

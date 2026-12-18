@@ -7,6 +7,25 @@ using AngelFin.Plugin.Filters;
 namespace AngelFin.Plugin.Generation.Pipeline;
 
 /// <summary>
+/// Single explicit disclosure state passed into the summary builder from the
+/// recorded generation-stage outcomes. The builder never infers the limitation
+/// from entry provenance alone: confirm promotion preserves LLM provenance and
+/// dropped entries disappear entirely, so both can change recommendations
+/// without leaving vision-derived entries behind.
+/// </summary>
+internal enum VisionDisclosureState
+{
+    /// <summary>No vision stage changed the recommendations.</summary>
+    SubtitleOnly,
+
+    /// <summary>A vision stage changed recommendations but trusted visual analysis evidence is absent.</summary>
+    VisionChangedUnverified,
+
+    /// <summary>Trusted visual analysis evidence ran; omit any limitation.</summary>
+    VisionVerified
+}
+
+/// <summary>
 /// Deterministic, offline builder for <c>meta.filteredContentSummary</c>.
 /// The summary is generated once from the FINAL normalized draft entries
 /// (after schema normalization, coverage gates and scene merging) and is
@@ -185,54 +204,40 @@ internal static class FilteredContentSummaryBuilder
     private readonly record struct GroupStat(int Count, int SortSubtypeOrder);
 
     /// <summary>
-    /// Builds the summary from the final draft entries. <paramref name="hasVision"/>
-    /// reflects whether persisted artifacts prove visual analysis actually
-    /// succeeded. When it did not, the limitation is three-state: a neutral
-    /// "could not be verified" note if any final entry is vision-derived
-    /// (provenance source <c>vision-sweep</c>/<c>vision-confirm</c>), otherwise
-    /// the subtitle-only disclosure for subtitle-derived recommendations.
+    /// Builds the summary from the final draft entries and the explicit
+    /// disclosure state recorded from the generation stages.
     /// </summary>
-    internal static string Build(IReadOnlyList<FilterEntry> entries, bool hasVision)
+    internal static string Build(IReadOnlyList<FilterEntry> entries, VisionDisclosureState disclosure)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
-        var result = Compose(entries, hasVision, forceBroad: false);
+        var result = Compose(entries, disclosure, forceBroad: false);
         if (result.Length > MaxLength)
         {
-            result = Compose(entries, hasVision, forceBroad: true);
+            result = Compose(entries, disclosure, forceBroad: true);
         }
 
         if (result.Length > MaxLength)
         {
-            result = ComposeCompact(entries, hasVision);
+            result = ComposeCompact(entries, disclosure);
         }
 
         return result.Length <= MaxLength ? result : result[..MaxLength];
     }
 
-    private static bool IsVisionDerived(FilterEntry entry)
-    {
-        var source = entry.Provenance?.Source;
-        return string.Equals(source, "vision-sweep", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(source, "vision-confirm", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string ComposeLimitation(IReadOnlyList<FilterEntry> entries, bool hasVision)
-    {
-        if (hasVision)
+    private static string ComposeLimitation(VisionDisclosureState disclosure) =>
+        disclosure switch
         {
-            return string.Empty;
-        }
+            VisionDisclosureState.VisionVerified => string.Empty,
+            VisionDisclosureState.VisionChangedUnverified => VisionUnverifiedLimitation,
+            _ => SubtitleOnlyLimitation
+        };
 
-        return entries.Any(IsVisionDerived)
-            ? VisionUnverifiedLimitation
-            : SubtitleOnlyLimitation;
-    }
-
-    private static string Compose(IReadOnlyList<FilterEntry> entries, bool hasVision, bool forceBroad)
+    private static string Compose(
+        IReadOnlyList<FilterEntry> entries, VisionDisclosureState disclosure, bool forceBroad)
     {
         var groups = BuildGroups(entries, forceBroad);
-        var limitation = ComposeLimitation(entries, hasVision);
+        var limitation = ComposeLimitation(disclosure);
         if (groups.Count == 0)
         {
             var empty = "The filter does not recommend any mutes or skips.";
@@ -393,7 +398,8 @@ internal static class FilteredContentSummaryBuilder
         return -1;
     }
 
-    internal static string ComposeCompact(IReadOnlyList<FilterEntry> entries, bool hasVision)
+    internal static string ComposeCompact(
+        IReadOnlyList<FilterEntry> entries, VisionDisclosureState disclosure)
     {
         var mutes = entries.Count(e => NormalizeActionOrder(e.RecommendedAction) == 0);
         var skips = entries.Count(e => NormalizeActionOrder(e.RecommendedAction) == 1);
@@ -410,7 +416,7 @@ internal static class FilteredContentSummaryBuilder
         }
 
         text.Append(parts.Count == 0 ? "no mutes or skips" : JoinPhrases(parts)).Append('.');
-        var limitation = ComposeLimitation(entries, hasVision);
+        var limitation = ComposeLimitation(disclosure);
         if (limitation.Length > 0)
         {
             text.Append(' ').Append(limitation);

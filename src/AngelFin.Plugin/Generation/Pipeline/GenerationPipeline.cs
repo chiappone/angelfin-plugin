@@ -322,7 +322,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
     private FilterMeta BuildDraftMeta(
         GenerationConfig config, CoverageGateDecision? decision, List<FilterEntry> entries,
-        bool hasTrickplay, bool visionAnalysisSucceeded)
+        bool hasTrickplay, VisionDisclosureState visionDisclosure)
     {
         // §3.4 method disclosure: which analyzers actually ran. Vision is the
         // headline fact — a subtitles-only draft misses what isn't spoken.
@@ -359,7 +359,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 Mute = entries.Count(e => string.Equals(e.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase)),
                 Skip = entries.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase))
             },
-            FilteredContentSummary = FilteredContentSummaryBuilder.Build(entries, visionAnalysisSucceeded)
+            FilteredContentSummary = FilteredContentSummaryBuilder.Build(entries, visionDisclosure)
         };
     }
 
@@ -404,7 +404,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
             Meta = BuildDraftMeta(
                 config, decision, normalized,
                 hasTrickplay: _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId) is not null,
-                visionAnalysisSucceeded: HasSuccessfulVisionAnalysis(context.WorkingDirectory))
+                visionDisclosure: DetermineVisionDisclosure(context.WorkingDirectory, normalized))
         };
 
         var draftPath = Path.Combine(context.WorkingDirectory, DraftFileName);
@@ -448,6 +448,60 @@ public sealed class GenerationPipeline : IGenerationPipeline
         if (!config.LlmGenerationReady) { reason = "no LLM endpoint configured"; return false; }
         reason = string.Empty;
         return true;
+    }
+
+    /// <summary>
+    /// Single explicit disclosure state for <c>meta.filteredContentSummary</c>:
+    /// - trusted visual analysis evidence (see <see cref="HasSuccessfulVisionAnalysis"/>)
+    ///   → omit any limitation;
+    /// - otherwise, if ANY vision stage changed the recommendations — confirm
+    ///   confirmed or dropped an entry (promotion keeps LLM provenance and a
+    ///   drop removes the entry altogether), sweep added entries, or the
+    ///   entries carry vision provenance — use the neutral "could not be
+    ///   verified" note;
+    /// - only when no vision decision affected the result is the subtitle-only
+    ///   sentence truthful.
+    /// </summary>
+    private static VisionDisclosureState DetermineVisionDisclosure(
+        string workDir, IReadOnlyList<FilterEntry> entries)
+    {
+        if (HasSuccessfulVisionAnalysis(workDir))
+        {
+            return VisionDisclosureState.VisionVerified;
+        }
+
+        return VisionStageChangedRecommendations(workDir, entries)
+            ? VisionDisclosureState.VisionChangedUnverified
+            : VisionDisclosureState.SubtitleOnly;
+    }
+
+    private static bool VisionStageChangedRecommendations(
+        string workDir, IReadOnlyList<FilterEntry> entries)
+    {
+        if (entries.Any(e => e is not null && IsVisionDerivedProvenance(e)))
+        {
+            return true;
+        }
+
+        var confirm = ReadArtifact<VisionConfirmResult>(workDir, "vision-confirm.json");
+        if (confirm is not null && (confirm.Confirmed > 0 || confirm.Dropped > 0))
+        {
+            return true;
+        }
+
+        // Sweep-added entries are recorded with vision-sweep provenance in
+        // vision-sweep.json; check the artifact as well so scene merging cannot
+        // hide the stage's effect on the recommendations.
+        var sweepEntries = ReadArtifact<FilterEntry[]>(workDir, "vision-sweep.json");
+        return sweepEntries is not null &&
+               sweepEntries.Any(e => e is not null && IsVisionDerivedProvenance(e));
+    }
+
+    private static bool IsVisionDerivedProvenance(FilterEntry entry)
+    {
+        var source = entry.Provenance?.Source;
+        return string.Equals(source, "vision-sweep", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(source, "vision-confirm", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

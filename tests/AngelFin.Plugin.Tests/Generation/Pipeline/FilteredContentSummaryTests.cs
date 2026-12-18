@@ -41,7 +41,7 @@ public sealed class FilteredContentSummaryTests
             Entry("skip", "violence", severity: 4),
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             "The filter recommends muting 3 instances of strong language and skipping 2 segments involving violence. The highest recorded severity is 4/5.",
@@ -57,7 +57,7 @@ public sealed class FilteredContentSummaryTests
             Entry("skip", "violence", severity: 3),
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             "The filter recommends muting 1 instance of strong language and skipping 1 segment involving violence. The highest recorded severity is 3/5.",
@@ -67,7 +67,7 @@ public sealed class FilteredContentSummaryTests
     [Fact]
     public void EmptyEntries_ReportNoRecommendations_NotSafety()
     {
-        var withVision = FilteredContentSummaryBuilder.Build(new List<FilterEntry>(), hasVision: true);
+        var withVision = FilteredContentSummaryBuilder.Build(new List<FilterEntry>(), VisionDisclosureState.VisionVerified);
 
         Assert.Equal("The filter does not recommend any mutes or skips.", withVision);
         Assert.DoesNotContain("safe", withVision, System.StringComparison.OrdinalIgnoreCase);
@@ -78,7 +78,7 @@ public sealed class FilteredContentSummaryTests
     [Fact]
     public void EmptyEntries_NoVision_AppendsSubtitleOnlyLimitation()
     {
-        var summary = FilteredContentSummaryBuilder.Build(new List<FilterEntry>(), hasVision: false);
+        var summary = FilteredContentSummaryBuilder.Build(new List<FilterEntry>(), VisionDisclosureState.SubtitleOnly);
 
         Assert.Equal(
             "The filter does not recommend any mutes or skips. This summary is based on subtitles only; visual content was not analyzed.",
@@ -101,7 +101,7 @@ public sealed class FilteredContentSummaryTests
             Entry("mute", "language", "profanity", 4),
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             "The filter recommends muting 1 instance of strong language and 1 instance of mild language, and skipping 1 segment involving nudity, 1 segment involving sexual content, 1 segment involving graphic violence, 1 segment involving alcohol, 1 segment involving smoking, and 1 segment involving frightening or intense scenes. The highest recorded severity is 5/5.",
@@ -119,7 +119,7 @@ public sealed class FilteredContentSummaryTests
             Entry("skip", "violence", "graphic violence", severity: 5),
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             "The filter recommends skipping 3 segments involving violence and 1 segment involving graphic violence. The highest recorded severity is 5/5.",
@@ -157,7 +157,7 @@ public sealed class FilteredContentSummaryTests
             Entry(action, category, subcategory, severity: 3)
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             $"The filter recommends {expectedPhrase}. The highest recorded severity is 3/5.",
@@ -180,7 +180,7 @@ public sealed class FilteredContentSummaryTests
             Entry(action, category, subcategory, severity: 2)
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             $"The filter recommends {expectedPhrase}. The highest recorded severity is 2/5.",
@@ -197,7 +197,7 @@ public sealed class FilteredContentSummaryTests
             Entry("skip", "violence", "gunfire", 4, "GRAPHIC EXPLICIT PLOT SPOILER"),
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             "The filter recommends muting 1 instance of objectionable language and skipping 1 segment involving violence. The highest recorded severity is 4/5.",
@@ -216,7 +216,7 @@ public sealed class FilteredContentSummaryTests
             Entry("mute", "language", "profanity", 4, "f*** explicit label")
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             "The filter recommends muting 1 instance of strong language. The highest recorded severity is 4/5.",
@@ -233,7 +233,7 @@ public sealed class FilteredContentSummaryTests
             Entry("mute", "language", "profanity", 3)
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.SubtitleOnly);
 
         Assert.Equal(
             "The filter recommends muting 1 instance of strong language. The highest recorded severity is 3/5. This summary is based on subtitles only; visual content was not analyzed.",
@@ -250,7 +250,7 @@ public sealed class FilteredContentSummaryTests
             Entry("skip", "violence", "violence", 3)
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
     }
@@ -258,20 +258,50 @@ public sealed class FilteredContentSummaryTests
     [Theory]
     [InlineData("vision-sweep")]
     [InlineData("vision-confirm")]
-    public void VisionDerivedEntries_UnverifiedVisualAnalysis_UsesNeutralLimitation(string source)
+    public void VisionStageChangedRecommendations_UsesNeutralLimitation(string source)
     {
         var entries = new List<FilterEntry>
         {
             Entry("skip", "violence", "violence", severity: 4, source: source)
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionChangedUnverified);
 
         Assert.Equal(
             "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
             summary);
         Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("visual content was not analyzed", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void VisionStageChangedRecommendations_WithLlmEntries_UsesNeutralLimitation()
+    {
+        // Confirm promotion/drop can change recommendations while retained
+        // entries keep LLM provenance, so the state is passed explicitly.
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", severity: 3, source: "llm")
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionChangedUnverified);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance of strong language. The highest recorded severity is 3/5. Visual analysis could not be verified.",
+            summary);
+        Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("visual content was not analyzed", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void EmptyEntries_VisionChangedUnverified_AppendsNeutralLimitation()
+    {
+        var summary = FilteredContentSummaryBuilder.Build(
+            new List<FilterEntry>(), VisionDisclosureState.VisionChangedUnverified);
+
+        Assert.Equal(
+            "The filter does not recommend any mutes or skips. Visual analysis could not be verified.",
+            summary);
     }
 
     [Fact]
@@ -282,7 +312,7 @@ public sealed class FilteredContentSummaryTests
             Entry("mute", "language", "profanity", severity: 3, source: "llm")
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.SubtitleOnly);
 
         Assert.Equal(
             "The filter recommends muting 1 instance of strong language. The highest recorded severity is 3/5. This summary is based on subtitles only; visual content was not analyzed.",
@@ -297,7 +327,7 @@ public sealed class FilteredContentSummaryTests
             Entry("skip", "violence", "violence", severity: 4, source: "vision-sweep")
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal(
             "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5.",
@@ -305,19 +335,35 @@ public sealed class FilteredContentSummaryTests
     }
 
     [Fact]
-    public void ComposeCompact_VisionDerivedEntryWithoutVerifiedAnalysis_UsesNeutralLimitation()
+    public void ComposeCompact_VisionStageChangedRecommendations_UsesNeutralLimitation()
     {
         var entries = new List<FilterEntry>
         {
             Entry("skip", "violence", "violence", severity: 4, source: "vision-sweep")
         };
 
-        var summary = FilteredContentSummaryBuilder.ComposeCompact(entries, hasVision: false);
+        var summary = FilteredContentSummaryBuilder.ComposeCompact(entries, VisionDisclosureState.VisionChangedUnverified);
 
         Assert.Equal(
             "The filter recommends skipping 1 segment. Visual analysis could not be verified.",
             summary);
         Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("visual content was not analyzed", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ComposeCompact_VisionStageChangedRecommendations_WithLlmEntry_UsesNeutralLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", severity: 3, source: "llm")
+        };
+
+        var summary = FilteredContentSummaryBuilder.ComposeCompact(entries, VisionDisclosureState.VisionChangedUnverified);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance. Visual analysis could not be verified.",
+            summary);
     }
 
     [Fact]
@@ -328,7 +374,7 @@ public sealed class FilteredContentSummaryTests
             Entry("skip", "violence", "violence", severity: 4, source: "llm")
         };
 
-        var summary = FilteredContentSummaryBuilder.ComposeCompact(entries, hasVision: false);
+        var summary = FilteredContentSummaryBuilder.ComposeCompact(entries, VisionDisclosureState.SubtitleOnly);
 
         Assert.Equal(
             "The filter recommends skipping 1 segment. This summary is based on subtitles only; visual content was not analyzed.",
@@ -345,7 +391,7 @@ public sealed class FilteredContentSummaryTests
 
         Assert.Equal(
             "The filter recommends skipping 1 segment.",
-            FilteredContentSummaryBuilder.ComposeCompact(entries, hasVision: true));
+            FilteredContentSummaryBuilder.ComposeCompact(entries, VisionDisclosureState.VisionVerified));
     }
 
     [Fact]
@@ -356,7 +402,7 @@ public sealed class FilteredContentSummaryTests
             Entry("mute", "language", "profanity", severity: 0)
         };
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified);
 
         Assert.Equal("The filter recommends muting 1 instance of strong language.", summary);
         Assert.DoesNotContain("severity", summary, System.StringComparison.OrdinalIgnoreCase);
@@ -375,8 +421,8 @@ public sealed class FilteredContentSummaryTests
         reversed.Reverse();
 
         Assert.Equal(
-            FilteredContentSummaryBuilder.Build(entries, hasVision: true),
-            FilteredContentSummaryBuilder.Build(reversed, hasVision: true));
+            FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.VisionVerified),
+            FilteredContentSummaryBuilder.Build(reversed, VisionDisclosureState.VisionVerified));
     }
 
     [Fact]
@@ -409,7 +455,7 @@ public sealed class FilteredContentSummaryTests
             }
         }
 
-        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+        var summary = FilteredContentSummaryBuilder.Build(entries, VisionDisclosureState.SubtitleOnly);
 
         Assert.False(string.IsNullOrWhiteSpace(summary));
         Assert.True(summary.Length <= 600, $"summary length {summary.Length} exceeds 600");
