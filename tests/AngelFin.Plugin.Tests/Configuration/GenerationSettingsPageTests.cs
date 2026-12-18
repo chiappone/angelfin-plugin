@@ -107,4 +107,21 @@ public class GenerationSettingsPageTests
         Assert.Contains("afGenSaveBtn", settingsJs);
         Assert.Contains("afSec-generation", settingsJs);
     }
+
+    [Fact]
+    public void GenerationJs_InterceptsPagerClicks_AndPollPreservesJobsPage()
+    {
+        var settingsJs = ReadEmbedded("AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
+
+        // In-shell paging: pager link clicks never navigate; delegated guard.
+        Assert.Contains("bindPager", settingsJs);
+        Assert.Contains("data-pager-bound", settingsJs);
+        Assert.Contains(".pager a.pager-prev, .pager a.pager-next", settingsJs);
+
+        // Queue poll fetches the live jobs page (data-page fallback 1).
+        Assert.Contains("liveJobsPage", settingsJs);
+        Assert.Contains("data-page", settingsJs);
+        Assert.Contains("?jobsPage=", settingsJs);
+        Assert.Contains("refreshQueues(href)", settingsJs);
+    }
 }

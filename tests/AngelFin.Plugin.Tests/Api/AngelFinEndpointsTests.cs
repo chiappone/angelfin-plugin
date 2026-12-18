@@ -256,6 +256,34 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Contains("#00a4dc", css); // Moonbase accent token
         Assert.Contains(".status-pill.ok", css);
         Assert.Contains(".btn-p", css);
+        Assert.Contains(".pager{", css);
+        Assert.Contains(".pager-info", css);
+    }
+
+    [Fact]
+    public void SettingsJs_InShellPaging_InterceptsPagerLinks_AndPreservesJobsPageOnPoll()
+    {
+        var assembly = typeof(AngelFinDashboardController).Assembly;
+        var settings = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.html");
+        var settingsJs = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
+
+        // Pager clicks inside embedded dashboard tabs are intercepted (no
+        // navigation out of the Jellyfin shell) with an idempotence guard on
+        // the persistent embed scope.
+        Assert.Contains("bindPager", settingsJs);
+        Assert.Contains("data-pager-bound", settingsJs);
+        Assert.Contains(".pager a.pager-prev, .pager a.pager-next", settingsJs);
+        Assert.Contains("ev.preventDefault()", settingsJs);
+
+        // The 15s queue poll preserves the live jobs page: reads the live
+        // pager's data-page and fetches /AngelFin/generate?jobsPage=<live>.
+        Assert.Contains("liveJobsPage", settingsJs);
+        Assert.Contains("data-page", settingsJs);
+        Assert.Contains("?jobsPage=", settingsJs);
+
+        // Pager styling present in the settings fragment's embed scope.
+        Assert.Contains(".af-embed .pager", settings);
+        Assert.Contains(".af-embed .pager-info", settings);
     }
 
     [Fact]

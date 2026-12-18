@@ -1073,12 +1073,21 @@ export default function (view, params) {
     // The Generation tab carries the full generation card (picker + queue).
     // The 15s poll refreshes its header count and the queue part — everything
     // after the picker — so an in-flight search / results in the picker
-    // survive the refresh.
-    function refreshQueues() {
+    // survive the refresh. The poll preserves the live jobs page (read from
+    // the card's pager data-page attribute) so it never snaps back to page 1.
+    function liveJobsPage(embed) {
+        const card = generationCardOf(cardList(embed));
+        const pager = card ? card.querySelector(".pager[data-pager='jobs']") : null;
+        const raw = pager ? parseInt(pager.getAttribute('data-page'), 10) : 1;
+        return isFinite(raw) && raw > 0 ? raw : 1;
+    }
+
+    function refreshQueues(url) {
         const embed = el('afGenEmbed');
         if (!embed || !document.body.contains(embed)
             || embed.getAttribute('data-loaded') !== '1') return;
-        fetchDoc(AF_GEN_URL).then(function (doc) {
+        const target = url || (AF_GEN_URL + '?jobsPage=' + liveJobsPage(embed));
+        fetchDoc(target).then(function (doc) {
             if (!document.body.contains(embed)
                 || embed.getAttribute('data-loaded') !== '1') return;
             const liveCard = generationCardOf(cardList(embed));
@@ -1098,8 +1107,9 @@ export default function (view, params) {
             const liveCount = liveCard.querySelector('.card-hd .count');
             const freshCount = freshCard.querySelector('.card-hd .count');
             if (liveCount && freshCount) liveCount.textContent = freshCount.textContent;
-            // Replace everything after the picker (queue table, notes) with the
-            // fresh render; keep the live picker and its search results.
+            // Replace everything after the picker (queue table, pager, notes)
+            // with the fresh render; keep the live picker and its search
+            // results.
             while (liveResults.nextSibling) liveBody.removeChild(liveResults.nextSibling);
             let n = freshResults.nextSibling;
             while (n) {
@@ -1107,6 +1117,42 @@ export default function (view, params) {
                 n = n.nextSibling;
             }
         }).catch(function () { /* transient — the next tick retries */ });
+    }
+
+    // ---- In-shell pager links (dashboard tab embeds) ----
+    // Server-rendered Prev/Next links work natively on the standalone
+    // /AngelFin and /AngelFin/generate pages. Inside the settings shell they
+    // must never navigate away: the Filters tab re-fetches the target page
+    // into the cached dashboard doc and re-renders in place; the Generation
+    // tab re-fetches the target href and swaps only the queue portion (same
+    // swap as refreshQueues, so the picker survives). Delegated on the
+    // persistent embed scope with a data-pager-bound guard (idempotent across
+    // in-place re-renders, mirrors bindForms).
+    function bindPager(scope, tab) {
+        if (!scope || scope.getAttribute('data-pager-bound') === '1') return;
+        scope.setAttribute('data-pager-bound', '1');
+        scope.addEventListener('click', function (ev) {
+            const link = ev.target && ev.target.closest
+                ? ev.target.closest('.pager a.pager-prev, .pager a.pager-next')
+                : null;
+            if (!link || !scope.contains(link)) return;
+            const href = link.getAttribute('href');
+            if (!href) return;
+            ev.preventDefault();
+            if (tab === 'filters') {
+                fetchDoc(href).then(function (doc) {
+                    dashDoc = doc;
+                    renderDashCards(doc, scope, 'filters');
+                }).catch(function (err) {
+                    showNote(scope, 'Failed to load filters page: '
+                        + (err && err.message ? err.message : err));
+                });
+                return;
+            }
+            if (tab === 'generation') {
+                refreshQueues(href);
+            }
+        });
     }
 
     // ---- Dashboard inner tabs (lazy-loaded sub-pages) ----
@@ -1164,6 +1210,7 @@ export default function (view, params) {
         bindPicker(content);
         bindBrowse(content);
         bindForms(content, function () { reloadDashTabs(tab); });
+        bindPager(content, tab);
     }
 
     function renderDashTab(tab) {

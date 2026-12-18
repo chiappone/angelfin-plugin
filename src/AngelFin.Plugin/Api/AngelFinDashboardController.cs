@@ -41,11 +41,14 @@ public sealed class AngelFinDashboardController : ControllerBase
 
     private readonly CoverageStatusService _coverage = new();
 
+    /// <summary>Rows per page for the Filters and Generation dashboard tables.</summary>
+    private const int PageSize = 25;
+
     [HttpGet("")]
     [HttpGet("dashboard")]
-    public IActionResult Index()
+    public IActionResult Index([FromQuery] int? filtersPage = null, [FromQuery] int? jobsPage = null)
     {
-        return Content(BuildHtml(), "text/html; charset=utf-8");
+        return Content(BuildHtml(filtersPage ?? 1, jobsPage ?? 1), "text/html; charset=utf-8");
     }
 
     /// <summary>
@@ -56,7 +59,7 @@ public sealed class AngelFinDashboardController : ControllerBase
     /// only the Generation card is rendered.
     /// </summary>
     [HttpGet("generate")]
-    public IActionResult Generate()
+    public IActionResult Generate([FromQuery] int? jobsPage = null)
     {
         var html = new StringBuilder();
         html.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AngelFin — Generate Filters</title>")
@@ -78,7 +81,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("</div>");
 
         html.Append("<div class='content'>");
-        AppendGenerationSection(html);
+        AppendGenerationSection(html, "/AngelFin/generate", filtersPage: 1, jobsPage: jobsPage ?? 1);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
             .Append("</body></html>");
@@ -256,7 +259,7 @@ public sealed class AngelFinDashboardController : ControllerBase
     };
 
     /// <summary>User ids from the Jellyfin server (empty when unavailable, e.g. tests).</summary>
-    private string BuildHtml()
+    private string BuildHtml(int filtersPage, int jobsPage)
     {
         var html = new StringBuilder();
         html.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AngelFin</title>")
@@ -280,39 +283,89 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("</div>");
 
         html.Append("<div class='content'>");
-        AppendFiltersSection(html, documents);
+        AppendFiltersSection(html, documents, filtersPage, jobsPage);
         AppendBrowseSection(html);
-        AppendGenerationSection(html);
+        AppendGenerationSection(html, "/AngelFin", filtersPage, jobsPage);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
             .Append("</body></html>");
         return html.ToString();
     }
 
-    private void AppendFiltersSection(StringBuilder html, List<FilterDocument> documents)
+    private void AppendFiltersSection(
+        StringBuilder html,
+        List<FilterDocument> documents,
+        int filtersPage,
+        int jobsPage)
     {
         // PLG-053: locally recorded Community publication identities (the
         // registry's response to a successful publish/revision POST).
         var publications = TryGetPublications();
 
-        html.Append("<div class='card'><div class='card-hd'>")
+        // Deterministic order across requests: FilterLoader enumerates the filter
+        // directory in filesystem order (stable only while the fingerprint cache
+        // holds), so sort Ordinal by FilterId before slicing pages.
+        var ordered = documents
+            .OrderBy(d => d.FilterId ?? string.Empty, StringComparer.Ordinal)
+            .ToList();
+        var total = ordered.Count;
+        var (page, pages, skip, take) = Paginate(total, filtersPage);
+
+        html.Append("<div class='card' id='filters'><div class='card-hd'>")
             .Append(FilterIconSvg())
             .Append("<h2>Filters</h2>")
-            .Append("<span class='count'>").Append(documents.Count).Append("</span></div><div class='card-bd'>");
+            .Append("<span class='count'>").Append(total).Append("</span></div><div class='card-bd'>");
 
-        if (documents.Count == 0)
+        if (total == 0)
         {
             html.Append("<p class='muted'>No filter documents loaded.</p>");
         }
         else
         {
-            var bindings = LoadAllBindings();
-            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th></tr>");
-            foreach (var doc in documents)
+            // Performance: load jobs and precompute each job's draft work key
+            // ONCE per render (same UpdatedUtc ?? CreatedUtc desc ordering) —
+            // no jobs.json / draft.json reads inside the per-filter loop.
+            var jobsWithWorkKeys = new List<(GenerationJob Job, (string Title, int? Year)? WorkKey)>();
+            foreach (var j in ListGenerationJobs())
             {
-                var binding = bindings.FirstOrDefault(b => string.Equals(b.FilterId, doc.FilterId, StringComparison.Ordinal));
+                jobsWithWorkKeys.Add((j, DraftWorkKey(j.DraftPath)));
+            }
+
+            // First-occurrence-wins FilterId → binding map (preserves the
+            // per-row bindings.FirstOrDefault semantics).
+            var bindingsById = new Dictionary<string, EditionBinding>(StringComparer.Ordinal);
+            foreach (var b in LoadAllBindings())
+            {
+                if (b.FilterId is not null && !bindingsById.ContainsKey(b.FilterId))
+                {
+                    bindingsById[b.FilterId] = b;
+                }
+            }
+
+            // Snapshot pending-binding revisions once per render instead of
+            // re-snapshotting for every unmatched row.
+            var pendingFilterIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var change in PendingBindingRegistry.Shared.Snapshot())
+            {
+                foreach (var revision in change.Revisions)
+                {
+                    if (revision.FilterId is not null)
+                    {
+                        pendingFilterIds.Add(revision.FilterId);
+                    }
+                }
+            }
+
+            // Slice first: only the rendered page's rows do per-row work
+            // (binding lookup, pending check, coverage evaluation, publication
+            // matching).
+            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th></tr>");
+            foreach (var doc in ordered.Skip(skip).Take(take))
+            {
+                var filterId = doc.FilterId ?? string.Empty;
+                bindingsById.TryGetValue(filterId, out var binding);
                 var status = binding is null
-                    ? PendingBindingRegistry.Shared.Snapshot().Any(c => c.Revisions.Any(r => string.Equals(r.FilterId, doc.FilterId, StringComparison.Ordinal)))
+                    ? pendingFilterIds.Contains(filterId)
                         ? "<span class='status-pill warn'>pending</span>"
                         : "<span class='status-pill'>unmatched</span>"
                     : binding.MatchOutcome == MatchOutcome.Confirmed
@@ -331,9 +384,17 @@ public sealed class AngelFinDashboardController : ControllerBase
                 // Title comparison is normalized (the subtitlecat pipeline has
                 // produced draft titles with embedded quote characters).
                 var workKey = (NormalizeTitle(doc.Work.Title), doc.Work.Year);
-                var job = ListGenerationJobs().FirstOrDefault(j =>
-                    string.Equals(j.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
-                    DraftWorkKey(j.DraftPath) == workKey);
+                GenerationJob? job = null;
+                foreach (var (candidate, candidateKey) in jobsWithWorkKeys)
+                {
+                    if (string.Equals(candidate.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
+                        candidateKey == workKey)
+                    {
+                        job = candidate;
+                        break;
+                    }
+                }
+
                 var communityId = job?.CommunityFilterId;
                 var publication =
                     publications.FirstOrDefault(p => string.Equals(p.FilterId, communityId, StringComparison.Ordinal)) ??
@@ -353,9 +414,79 @@ public sealed class AngelFinDashboardController : ControllerBase
             }
 
             html.Append("</table>");
+            AppendPager(
+                html,
+                pager: "filters",
+                noun: "filters",
+                page: page,
+                pages: pages,
+                total: total,
+                prevHref: page > 1
+                    ? $"/AngelFin?filtersPage={page - 1}&jobsPage={jobsPage}#filters"
+                    : null,
+                nextHref: page < pages
+                    ? $"/AngelFin?filtersPage={page + 1}&jobsPage={jobsPage}#filters"
+                    : null);
         }
 
         html.Append("</div></div>");
+    }
+
+    /// <summary>
+    /// Clamps a requested page to the valid 1..pages range (values below 1 →
+    /// page 1, values beyond the last page → last page; empty list → page 1
+    /// with no rows).
+    /// </summary>
+    private static (int Page, int Pages, int Skip, int Take) Paginate(int total, int requested)
+    {
+        if (total <= 0)
+        {
+            return (1, 1, 0, 0);
+        }
+
+        var pages = (total + PageSize - 1) / PageSize;
+        var page = Math.Clamp(requested < 1 ? 1 : requested, 1, pages);
+        var skip = (page - 1) * PageSize;
+        return (page, pages, skip, Math.Min(PageSize, total - skip));
+    }
+
+    /// <summary>
+    /// Server-rendered pager under a dashboard table: plain links so the
+    /// standalone pages work with no JavaScript (the settings module
+    /// intercepts clicks in-shell).
+    /// </summary>
+    private static void AppendPager(
+        StringBuilder html,
+        string pager,
+        string noun,
+        int page,
+        int pages,
+        int total,
+        string? prevHref,
+        string? nextHref)
+    {
+        var first = ((page - 1) * PageSize) + 1;
+        var last = Math.Min(page * PageSize, total);
+        html.Append("<div class='pager' data-pager='").Append(pager)
+            .Append("' data-page='").Append(page)
+            .Append("' data-pages='").Append(pages).Append("'>")
+            .Append("<span class='pager-info'>Showing ").Append(first).Append('\u2013').Append(last)
+            .Append(" of ").Append(total).Append(' ').Append(noun).Append("</span>");
+        if (prevHref is not null)
+        {
+            html.Append("<a class='btn btn-s pager-prev' href='")
+                .Append(WebUtility.HtmlEncode(prevHref)).Append("'>Prev</a>");
+        }
+
+        html.Append("<span class='pager-page'>Page ").Append(page)
+            .Append(" of ").Append(pages).Append("</span>");
+        if (nextHref is not null)
+        {
+            html.Append("<a class='btn btn-s pager-next' href='")
+                .Append(WebUtility.HtmlEncode(nextHref)).Append("'>Next</a>");
+        }
+
+        html.Append("</div>");
     }
 
     /// <summary>
@@ -516,9 +647,9 @@ public sealed class AngelFinDashboardController : ControllerBase
     /// PLG-106 runner checkpoints); stage detail comes from the job's stage
     /// list and the running job's latest outcome detail.
     /// </summary>
-    private void AppendGenerationSection(StringBuilder html)
+    private void AppendGenerationSection(StringBuilder html, string basePath, int filtersPage, int jobsPage)
     {
-        html.Append("<div class='card'><div class='card-hd'>")
+        html.Append("<div class='card' id='generation'><div class='card-hd'>")
             .Append(GenerationIconSvg())
             .Append("<h2>Generation</h2>");
 
@@ -562,8 +693,15 @@ public sealed class AngelFinDashboardController : ControllerBase
             return;
         }
 
+        // Order and slice BEFORE per-job work: only the rendered page's jobs
+        // call ItemTitle(...) and DraftFilteredContentSummary(...).
+        var orderedJobs = jobs
+            .OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc)
+            .ToList();
+        var (page, pages, skip, take) = Paginate(orderedJobs.Count, jobsPage);
+
         html.Append("<table><tr><th>Job</th><th>Title</th><th>Item</th><th>Status</th><th>Stages</th><th>Community</th><th>Updated (UTC)</th></tr>");
-        foreach (var job in jobs.OrderByDescending(j => j.UpdatedUtc ?? j.CreatedUtc))
+        foreach (var job in orderedJobs.Skip(skip).Take(take))
         {
             var completed = job.Stages.Count(s => s.Status == GenerationStageStatus.Completed);
             var current = job.Stages.FirstOrDefault(s => s.Status == GenerationStageStatus.Pending);
@@ -648,6 +786,18 @@ public sealed class AngelFinDashboardController : ControllerBase
         }
 
         html.Append("</table>");
+        var pagerBase = string.Equals(basePath, "/AngelFin/generate", StringComparison.Ordinal)
+            ? $"{basePath}?jobsPage="
+            : $"{basePath}?filtersPage={filtersPage}&jobsPage=";
+        AppendPager(
+            html,
+            pager: "jobs",
+            noun: "jobs",
+            page: page,
+            pages: pages,
+            total: orderedJobs.Count,
+            prevHref: page > 1 ? $"{pagerBase}{page - 1}#generation" : null,
+            nextHref: page < pages ? $"{pagerBase}{page + 1}#generation" : null);
         AppendCommunityNotes(html);
         html.Append("</div></div>");
     }
