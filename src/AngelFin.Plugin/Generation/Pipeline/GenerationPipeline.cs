@@ -224,7 +224,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         if (!CanRunVision(config, out var confirmReason) || !config.VisionConfirmEnabled)
         {
             WriteArtifact(context.WorkingDirectory, "vision-confirm.json",
-                new VisionConfirmResult(pre, 0, 0, 0));
+                new VisionConfirmResult(pre, 0, 0, 0, Array.Empty<VisionConfirmedEntry>(), 0));
             VisionEvidenceBuilder.WriteCandidates(
                 context.WorkingDirectory, Array.Empty<VisionEvidenceCandidate>());
             return new GenerationStageOutcome(true, $"Vision confirmation skipped ({confirmReason}).");
@@ -234,7 +234,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         if (set is null)
         {
             WriteArtifact(context.WorkingDirectory, "vision-confirm.json",
-                new VisionConfirmResult(pre, 0, 0, 0));
+                new VisionConfirmResult(pre, 0, 0, 0, Array.Empty<VisionConfirmedEntry>(), 0));
             VisionEvidenceBuilder.WriteCandidates(
                 context.WorkingDirectory, Array.Empty<VisionEvidenceCandidate>());
             return new GenerationStageOutcome(true,
@@ -450,20 +450,47 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
     /// <summary>
     /// True only when a persisted vision artifact proves at least one visual
-    /// analysis actually succeeded: a parsed confirm verdict window or an
-    /// analyzed sweep sheet. Configuration toggles, trickplay presence,
-    /// candidate counts and hit counts are not proof of analysis.
+    /// analysis actually succeeded:
+    /// - modern confirm checkpoint: its explicit <c>windowsAnalyzed</c>
+    ///   counter is authoritative (recognizable verdicts only, so an explicit
+    ///   zero is not reclassified through legacy counters);
+    /// - legacy confirm checkpoint (counter absent): persisted positive
+    ///   confirm/drop decisions are the only proof a verdict was parsed, while
+    ///   unverified-only checkpoints prove nothing;
+    /// - modern sweep checkpoint: its <c>vision-sweep-stats.json</c> analyzed
+    ///   sheet count is authoritative;
+    /// - legacy sweep checkpoint (stats file absent): only persisted sweep
+    ///   hits count.
+    /// Configuration toggles, trickplay presence, unverified candidates,
+    /// empty hit lists and mere artifact presence are not proof of analysis.
     /// </summary>
     private static bool HasSuccessfulVisionAnalysis(string workDir)
     {
         var confirm = ReadArtifact<VisionConfirmResult>(workDir, "vision-confirm.json");
-        if (confirm is { WindowsAnalyzed: > 0 })
+        if (confirm is not null)
         {
-            return true;
+            if (confirm.WindowsAnalyzed is { } analyzedWindows)
+            {
+                if (analyzedWindows > 0)
+                {
+                    return true;
+                }
+            }
+            else if (confirm.Confirmed > 0 || confirm.Dropped > 0)
+            {
+                return true;
+            }
         }
 
         var sweepStats = ReadArtifact<VisionSweepStats>(workDir, "vision-sweep-stats.json");
-        return sweepStats is { SheetsAnalyzed: > 0 };
+        if (sweepStats is not null)
+        {
+            return sweepStats.SheetsAnalyzed > 0;
+        }
+
+        var legacyHits = ReadArtifact<VisionSweepHit[]>(
+            workDir, VisionEvidenceBuilder.SweepHitsArtifact);
+        return legacyHits is { Length: > 0 };
     }
 
     /// <summary>Entries as of before vision stages: wordlist + LLM outputs.</summary>

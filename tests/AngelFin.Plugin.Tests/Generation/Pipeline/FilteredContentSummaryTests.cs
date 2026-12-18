@@ -126,10 +126,22 @@ public sealed class FilteredContentSummaryTests
 
     [Theory]
     [InlineData("mute", "language", "slur or insult", "muting 1 instance of objectionable language")]
+    [InlineData("mute", "language", "insult", "muting 1 instance of objectionable language")]
+    [InlineData("mute", "language", "crude humor", "muting 1 instance of objectionable language")]
     [InlineData("skip", "sexNudity", "lingerie", "skipping 1 segment involving sexual content or nudity")]
+    [InlineData("skip", "sexNudity", "body parts", "skipping 1 segment involving sexual content or nudity")]
+    [InlineData("skip", "violence", "blood", "skipping 1 segment involving violence")]
+    [InlineData("skip", "violence", "bloody", "skipping 1 segment involving violence")]
+    [InlineData("skip", "violence", "bloodshed", "skipping 1 segment involving violence")]
     [InlineData("skip", "substances", "intoxication", "skipping 1 segment involving substance use")]
     [InlineData("skip", "substances", "substance", "skipping 1 segment involving substance use")]
     [InlineData("skip", "substances", "substances", "skipping 1 segment involving substance use")]
+    [InlineData("skip", "misc", "death", "skipping 1 segment involving mature themes")]
+    [InlineData("skip", "misc", "danger", "skipping 1 segment involving mature themes")]
+    [InlineData("skip", "misc", "medical", "skipping 1 segment involving mature themes")]
+    [InlineData("skip", "misc", "disturbing", "skipping 1 segment involving mature themes")]
+    [InlineData("skip", "misc", "self harm", "skipping 1 segment involving mature themes")]
+    [InlineData("skip", "misc", "gross out", "skipping 1 segment involving mature themes")]
     public void AmbiguousSubtypes_FallBackToNeutralBroadCategory(
         string action, string category, string subcategory, string expectedPhrase)
     {
@@ -147,7 +159,10 @@ public sealed class FilteredContentSummaryTests
 
     [Theory]
     [InlineData("mute", "language", "slur", "muting 1 instance of slurs")]
+    [InlineData("mute", "language", "profanity", "muting 1 instance of strong language")]
     [InlineData("skip", "sexNudity", "nudity", "skipping 1 segment involving nudity")]
+    [InlineData("skip", "violence", "gore", "skipping 1 segment involving gore")]
+    [InlineData("skip", "violence", "graphic violence", "skipping 1 segment involving graphic violence")]
     [InlineData("skip", "substances", "smoking", "skipping 1 segment involving smoking")]
     public void ClearSubtypes_KeepSpecificSafeDescription(
         string action, string category, string subcategory, string expectedPhrase)

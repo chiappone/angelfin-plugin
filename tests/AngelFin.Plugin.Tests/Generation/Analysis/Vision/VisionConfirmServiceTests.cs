@@ -52,6 +52,7 @@ public sealed class VisionConfirmServiceTests : IDisposable
         Assert.Equal(1, result.Confirmed);
         Assert.Equal(0, result.Dropped);
         Assert.Equal(0, result.Unverified);
+        Assert.Equal(1, result.WindowsAnalyzed);
         Assert.Equal(2, result.Entries.Count); // order preserved, both kept
         Assert.Same(review, result.Entries[1]);
         Assert.Equal("bed scene", review.Label); // "[REVIEW] " prefix stripped
@@ -98,7 +99,66 @@ public sealed class VisionConfirmServiceTests : IDisposable
         Assert.Equal(0, result.Confirmed);
         Assert.Equal(0, result.Dropped);
         Assert.Equal(1, result.Unverified);
+        Assert.Equal(1, result.WindowsAnalyzed);
         Assert.Equal("[REVIEW] dark bedroom", review.Label); // [REVIEW] marker kept
+    }
+
+    /// <summary>
+    /// Summary disclosure must distinguish a real visual verdict from replies
+    /// that merely contain braces or confidence. Non-verdict replies must not
+    /// count as analyzed windows; candidate decisions stay unchanged.
+    /// </summary>
+    [Theory]
+    [InlineData("{}", 0, 0, 1)]
+    [InlineData("{\"error\":\"image unavailable\"}", 0, 0, 1)]
+    [InlineData("{\"confidence\":0.9}", 0, 1, 0)]
+    [InlineData("{not a verdict}", 0, 0, 1)]
+    [InlineData("{nudity: maybe}", 0, 0, 1)]
+    [InlineData("plain prose with no braces", 0, 0, 1)]
+    [InlineData("<think>{\"nudity\": true, \"confidence\": 0.99}</think>", 0, 0, 1)]
+    public async Task Confirm_NonVerdictReply_DoesNotCountAsAnalyzedWindow(
+        string reply, int expectedConfirmed, int expectedDropped, int expectedUnverified)
+    {
+        var set = VisionSheetFixture.CreateSet(_root, sheetsOnDisk: 1);
+        var review = VisionSheetFixture.Entry(0, 8000, "sexNudity", "[REVIEW] scene");
+        var handler = new FakeVisionHandler();
+        handler.Reply(reply);
+        var service = CreateService(handler);
+
+        var result = await service.ConfirmAsync(set, new[] { review }, "m", Endpoint, "k", default);
+
+        Assert.Equal(0, result.WindowsAnalyzed);
+        Assert.Equal(expectedConfirmed, result.Confirmed);
+        Assert.Equal(expectedDropped, result.Dropped);
+        Assert.Equal(expectedUnverified, result.Unverified);
+    }
+
+    /// <summary>
+    /// Positive controls: any reply carrying at least one content verdict
+    /// field counts as an analyzed window even when next to an explicit false,
+    /// a low confidence or an absent/null confidence.
+    /// </summary>
+    [Theory]
+    [InlineData("{\"nudity\": false, \"sexual\": false, \"violence\": false, \"confidence\": 0.9}", 0, 1, 0)]
+    [InlineData("{\"nudity\": true, \"sexual\": false, \"violence\": false, \"confidence\": 0.5}", 0, 0, 1)]
+    [InlineData("{\"nudity\": true, \"sexual\": false, \"violence\": false}", 0, 0, 1)]
+    [InlineData("{\"nudity\": true, \"confidence\": 0.9}", 1, 0, 0)]
+    [InlineData("Verdict: {nudity: true, sexual: false, violence: false, confidence: 0.9}", 1, 0, 0)]
+    public async Task Confirm_RecognizableVerdict_CountsAsAnalyzedWindow(
+        string reply, int expectedConfirmed, int expectedDropped, int expectedUnverified)
+    {
+        var set = VisionSheetFixture.CreateSet(_root, sheetsOnDisk: 1);
+        var review = VisionSheetFixture.Entry(0, 8000, "sexNudity", "[REVIEW] scene");
+        var handler = new FakeVisionHandler();
+        handler.Reply(reply);
+        var service = CreateService(handler);
+
+        var result = await service.ConfirmAsync(set, new[] { review }, "m", Endpoint, "k", default);
+
+        Assert.Equal(1, result.WindowsAnalyzed);
+        Assert.Equal(expectedConfirmed, result.Confirmed);
+        Assert.Equal(expectedDropped, result.Dropped);
+        Assert.Equal(expectedUnverified, result.Unverified);
     }
 
     [Fact]
@@ -306,6 +366,7 @@ public sealed class VisionConfirmServiceTests : IDisposable
         Assert.Equal(0, result.Confirmed);
         Assert.Equal(0, result.Dropped);
         Assert.Equal(0, result.Unverified);
+        Assert.Equal(0, result.WindowsAnalyzed);
         Assert.Same(entry, Assert.Single(result.Entries));
     }
 

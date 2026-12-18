@@ -25,69 +25,81 @@ internal static class FilteredContentSummaryBuilder
 
     private sealed record CategoryDef(string Id, string BroadNoun, SubtypeDef[] Subtypes);
 
+    // Closed, conservative allowlist taxonomy: each subtype lists only
+    // unambiguous terms/synonyms. Anything else (body parts, blood, generic
+    // "mature" wording, unmapped or ambiguous labels) falls back to the
+    // category's neutral broad description.
     private static readonly CategoryDef[] Categories =
     [
         new("language", "objectionable language",
         [
             new("strong language",
             [
-                "profanity", "strong language", "stronglanguage", "f word", "fword", "vulgar",
-                "vulgarity", "crude language", "explicit language", "profanity insult",
-                "veiled profanity"
+                "profanity", "strong language", "f word", "vulgarity", "vulgar language",
+                "explicit language"
             ]),
             new("mild language",
             [
-                "mild", "mild profanity", "mild language", "insult", "insults", "mild insult",
-                "crude", "crude insult", "crude humor", "name calling", "namecalling",
-                "derogatory", "derogatory term"
+                "mild", "mild language", "mild profanity"
             ]),
             new("religious profanity",
-                ["religious profanity", "blasphemy", "blasphemous", "religious"]),
-            new("sexual language", ["sexual language", "sexual reference"]),
-            new("slurs", ["slur", "slurs", "racial slur", "sexist slur"]),
+            [
+                "religious profanity", "blasphemy", "blasphemous"
+            ]),
+            new("sexual language",
+            [
+                "sexual language", "sexual reference"
+            ]),
+            new("slurs",
+            [
+                "slur", "slurs", "racial slur", "sexist slur"
+            ]),
         ]),
         new("sexNudity", "sexual content or nudity",
         [
-            new("nudity", ["nudity", "nude", "naked", "body parts"]),
+            new("nudity", ["nudity", "nude", "naked"]),
             new("sexual content",
             [
-                "sexual", "sexual content", "sexual reference", "crude sexual reference",
-                "crude reference", "crude sexual", "sexual innuendo", "innuendo",
-                "pornography", "explicit talk", "crude talk", "sensual talk",
-                "sexual activity", "sexual discussion", "sexual slang", "sex reference",
-                "dialogue", "talk", "crude", "crude slang", "crude suggestion",
-                "crude wordplay", "masturbation", "erection", "contraception",
-                "bestiality", "body reference", "suggestive dialogue", "crude humor"
+                "sexual", "sexual content", "sexual activity", "sexual innuendo",
+                "sexual discussion", "sexual slang", "pornography", "masturbation",
+                "erection", "bestiality"
             ]),
         ]),
         new("violence", "violence",
         [
             new("violence",
-                ["violence", "violent", "threat", "threats", "fight", "fighting", "battle",
-                 "assault", "injury"]),
+            [
+                "violence", "violent", "fight", "fighting", "assault", "threat", "threats"
+            ]),
             new("graphic violence",
-                ["graphic violence", "graphic", "bloody", "brutal", "brutality", "mutilation"]),
-            new("gore", ["gore", "gory", "blood", "bloodshed", "guts", "dismemberment"]),
+            [
+                "graphic violence", "brutal", "brutality", "mutilation"
+            ]),
+            new("gore", ["gore", "gory", "guts", "dismemberment"]),
         ]),
         new("substances", "substance use",
         [
-            new("alcohol",
-                ["alcohol", "drinking", "drunk", "beer", "wine", "liquor"]),
+            new("alcohol", ["alcohol", "drinking", "drunk", "beer", "wine", "liquor"]),
             new("drugs",
-                ["drug", "drugs", "drug use", "narcotic", "narcotics", "marijuana", "cannabis",
-                 "cocaine", "heroin"]),
+            [
+                "drug", "drugs", "drug use", "narcotic", "narcotics", "marijuana",
+                "cannabis", "cocaine", "heroin"
+            ]),
             new("smoking",
-                ["smoking", "smoke", "tobacco", "cigarette", "cigarettes", "vaping", "vape"]),
+            [
+                "smoking", "smoke", "tobacco", "cigarette", "cigarettes", "vaping", "vape"
+            ]),
         ]),
         new("misc", "mature themes",
         [
             new("frightening or intense scenes",
             [
-                "frightening", "frightening intense", "intense", "scary", "suspense", "peril",
-                "horror", "jump scare", "disturbing", "gross out", "death", "danger",
-                "self harm", "self harm ideation", "medical", "slavery", "death bet"
+                "frightening", "frightening intense", "scary", "horror", "jump scare"
             ]),
-            new("other mature themes", ["other", "none", "mature", "theme", "themes"]),
+            new("other mature themes",
+            [
+                "other", "mature", "mature theme", "mature themes", "theme", "themes"
+            ]),
         ]),
     ];
 

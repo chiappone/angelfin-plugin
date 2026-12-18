@@ -246,4 +246,129 @@ public sealed class FilteredContentSummaryDraftTests : GateMatrixHarness
         Assert.Equal(summary,
             revisionParsed.RootElement.GetProperty("meta").GetProperty("filteredContentSummary").GetString());
     }
+
+    private const string LegacyConfirmEntryJson =
+        "{\"startMs\":10000,\"endMs\":20000,\"recommendedAction\":\"skip\",\"category\":\"violence\"," +
+        "\"subcategory\":\"violence\",\"severity\":4,\"label\":\"fight scene\"}";
+
+    private static void WriteLegacyConfirmArtifact(
+        string workDir, int confirmed, int dropped, int unverified, bool includeWindowsAnalyzed = false)
+    {
+        var extra = includeWindowsAnalyzed ? ",\"windowsAnalyzed\":0" : string.Empty;
+        var json = "{\"entries\":[" + LegacyConfirmEntryJson + "]," +
+            $"\"confirmed\":{confirmed},\"dropped\":{dropped},\"unverified\":{unverified}," +
+            "\"confirmedEntries\":[]" + extra + "}";
+        File.WriteAllText(Path.Combine(workDir, "vision-confirm.json"), json);
+    }
+
+    private static void WriteSweepArtifacts(string workDir, bool includeStats, bool includeHits = true)
+    {
+        File.WriteAllText(Path.Combine(workDir, "vision-sweep.json"), "[" + LegacyConfirmEntryJson + "]");
+        File.WriteAllText(Path.Combine(workDir, "sweep-hits.json"), includeHits
+            ? "[{\"startMs\":12000,\"endMs\":16000,\"type\":\"violence\",\"confidence\":0.9," +
+              "\"description\":\"synthetic hit\"}]"
+            : "[]");
+        if (includeStats)
+        {
+            File.WriteAllText(Path.Combine(workDir, "vision-sweep-stats.json"),
+                "{\"sheetsTotal\":1,\"sheetsAnalyzed\":0,\"sheetsFailed\":1}");
+        }
+    }
+
+    /// <summary>
+    /// Drives the REAL runner over a job whose earlier stages are persisted as
+    /// completed checkpoints (the resume flow), with seeded vision artifacts,
+    /// and returns the assembled draft.
+    /// </summary>
+    private async Task<FilterDocument> RunResumedAssembleAsync(
+        string label, Action<string> seedWorkDir)
+    {
+        var store = NewConfigStore();
+        var queue = NewQueue(store);
+        var pipeline = NewRealPipeline(
+            new FakeSubtitleAcquisition(TestSrt),
+            new FakeItemProvisioner(MovieItem()),
+            store, Dir);
+        var job = Enqueue(queue, pipeline);
+        var workDir = Path.Combine(Dir, "jobs", job.JobId);
+        Directory.CreateDirectory(workDir);
+        seedWorkDir(workDir);
+
+        var completedStages = pipeline.Stages
+            .Where(s => s.StageId != "assemble-draft")
+            .Select(s => new GenerationStageState(
+                s.StageId, GenerationStageStatus.Completed,
+                "completed before upgrade (" + label + ")", DateTimeOffset.UnixEpoch))
+            .ToList();
+        queue.Update(job with { Stages = completedStages, UpdatedUtc = DateTimeOffset.UnixEpoch });
+
+        await NewRunner(queue, pipeline, store).ExecuteAsync(NoProgress, CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.NotNull(finished.DraftPath);
+        Assert.True(File.Exists(finished.DraftPath));
+        return JsonSerializer.Deserialize<FilterDocument>(File.ReadAllText(finished.DraftPath!))!;
+    }
+
+    [Fact]
+    public async Task Resume_LegacyConfirmCheckpointWithPositiveDecision_OmitsSubtitleOnlyLimitation()
+    {
+        var doc = await RunResumedAssembleAsync("legacy-confirm-positive", workDir =>
+            WriteLegacyConfirmArtifact(workDir, confirmed: 1, dropped: 0, unverified: 0));
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5.",
+            doc.Meta!.FilteredContentSummary);
+    }
+
+    [Fact]
+    public async Task Resume_LegacyConfirmCheckpointWithoutPositiveEvidence_KeepsSubtitleOnlyLimitation()
+    {
+        var doc = await RunResumedAssembleAsync("legacy-confirm-unverified", workDir =>
+            WriteLegacyConfirmArtifact(workDir, confirmed: 0, dropped: 0, unverified: 1));
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Resume_ModernConfirmCheckpointWithExplicitZero_DoesNotUseLegacyFallback()
+    {
+        // Explicit windowsAnalyzed = 0 must stay authoritative even when the
+        // artifact happens to carry a positive legacy counter.
+        var doc = await RunResumedAssembleAsync("modern-confirm-zero", workDir =>
+            WriteLegacyConfirmArtifact(
+                workDir, confirmed: 1, dropped: 0, unverified: 0, includeWindowsAnalyzed: true));
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Resume_LegacySweepCheckpointWithPersistedHits_OmitsSubtitleOnlyLimitation()
+    {
+        var doc = await RunResumedAssembleAsync("legacy-sweep-hits", workDir =>
+            WriteSweepArtifacts(workDir, includeStats: false));
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5.",
+            doc.Meta!.FilteredContentSummary);
+    }
+
+    [Fact]
+    public async Task Resume_LegacySweepCheckpointWithEmptyHits_KeepsSubtitleOnlyLimitation()
+    {
+        var doc = await RunResumedAssembleAsync("legacy-sweep-empty", workDir =>
+            WriteSweepArtifacts(workDir, includeStats: false, includeHits: false));
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Resume_ModernSweepStatsExplicitZero_DoesNotUseLegacyHitFallback()
+    {
+        var doc = await RunResumedAssembleAsync("modern-sweep-zero", workDir =>
+            WriteSweepArtifacts(workDir, includeStats: true));
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
 }

@@ -106,7 +106,9 @@ public sealed class VisionConfirmService
 
         if (reviewIdx.Count == 0)
         {
-            return new VisionConfirmResult(entries, 0, 0, 0, Array.Empty<VisionConfirmedEntry>());
+            return new VisionConfirmResult(
+                entries, 0, 0, 0, Array.Empty<VisionConfirmedEntry>(),
+                WindowsAnalyzed: 0);
         }
 
         var hasUsableSet = set is not null && set.IntervalMs > 0 && set.TileWidth > 0 &&
@@ -174,9 +176,15 @@ public sealed class VisionConfirmService
                 continue;
             }
 
-            // A parseable verdict means the model actually inspected the
-            // frames, even if confidence is too low to confirm/drop.
-            analyzedWindows++;
+            // Summary-disclosure accounting is separate from the lenient
+            // candidate-decision parse above: a reply proves the model
+            // actually inspected the frames only when it carries a
+            // recognizable content verdict (explicit false counts; empty,
+            // error, confidence-only or arbitrary braced text does not).
+            if (HasRecognizableVerdict(reply))
+            {
+                analyzedWindows++;
+            }
 
             var hasContent = verdict.Value.Nudity || verdict.Value.Sexual || verdict.Value.Violence;
             var confident = verdict.Value.Confidence >= ConfidenceThreshold;
@@ -279,23 +287,17 @@ public sealed class VisionConfirmService
     /// <summary>
     /// Strips think blocks, extracts the {...} span and parses the verdict.
     /// Returns null only when the reply contains no {...} span at all.
+    /// This lenient parse drives candidate decisions (confirm/drop/unverified)
+    /// and is preserved as-is; summary accounting uses
+    /// <see cref="HasRecognizableVerdict"/> instead.
     /// </summary>
     internal static VisionVerdict? ParseVerdict(string reply)
     {
-        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
-        var open = cleaned.IndexOf('{');
-        if (open < 0)
+        var span = ExtractVerdictSpan(reply);
+        if (span is null)
         {
             return null;
         }
-
-        var close = cleaned.LastIndexOf('}');
-        if (close <= open)
-        {
-            return null;
-        }
-
-        var span = cleaned.Substring(open, close - open + 1);
 
         var verdict = TryParseVerdictJson(span);
         if (verdict is null)
@@ -307,6 +309,55 @@ public sealed class VisionConfirmService
 
         return verdict;
     }
+
+    /// <summary>
+    /// True only when the reply contains a recognizable visual content verdict:
+    /// at least one of the nudity/sexual/violence fields is present with a
+    /// boolean (or numeric) value — explicit negatives count. Empty objects,
+    /// error payloads, confidence-only replies and arbitrary braced text do
+    /// not count as visual analysis for summary disclosure.
+    /// </summary>
+    internal static bool HasRecognizableVerdict(string reply)
+    {
+        var span = ExtractVerdictSpan(reply);
+        if (span is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(span);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   HasRecognizableContentField(doc.RootElement);
+        }
+        catch (JsonException)
+        {
+            // Malformed JSON: recognizable only when a content field regex
+            // matches an explicit boolean-ish value.
+            return NudityField.IsMatch(span) || SexualField.IsMatch(span) || ViolenceField.IsMatch(span);
+        }
+    }
+
+    private static string? ExtractVerdictSpan(string? reply)
+    {
+        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        var open = cleaned.IndexOf('{');
+        if (open < 0)
+        {
+            return null;
+        }
+
+        var close = cleaned.LastIndexOf('}');
+        return close <= open ? null : cleaned.Substring(open, close - open + 1);
+    }
+
+    private static bool HasRecognizableContentField(JsonElement root) =>
+        IsContentField(root, "nudity") || IsContentField(root, "sexual") || IsContentField(root, "violence");
+
+    private static bool IsContentField(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) &&
+        value.ValueKind is JsonValueKind.True or JsonValueKind.False or JsonValueKind.Number;
 
     private static VisionVerdict? TryParseVerdictJson(string span)
     {

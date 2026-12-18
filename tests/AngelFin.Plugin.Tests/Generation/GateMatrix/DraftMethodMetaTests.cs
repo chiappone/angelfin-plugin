@@ -70,6 +70,32 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
 
     /// <summary>
     /// Answers text classification with one violence [REVIEW] candidate and
+    /// vision requests with a caller-supplied reply.
+    /// </summary>
+    private sealed class ConfirmReplyHandler : HttpMessageHandler
+    {
+        private readonly string _visionReply;
+
+        public ConfirmReplyHandler(string visionReply) => _visionReply = visionReply;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+            var reply = body.Contains("\"image_url\"", StringComparison.Ordinal)
+                ? _visionReply
+                : "[{\"startMs\":10000,\"endMs\":20000,\"category\":\"violence\",\"subcategory\":\"violence\",\"severity\":4,\"label\":\"fight scene\",\"action\":\"skip\"}]";
+            var envelope = "{\"choices\":[{\"message\":{\"content\":"
+                + JsonSerializer.Serialize(reply) + "}}]}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    /// <summary>
+    /// Answers text classification with one violence [REVIEW] candidate and
     /// vision requests with a confident confirmation verdict.
     /// </summary>
     private sealed class ConfirmVerdictHandler : HttpMessageHandler
@@ -287,5 +313,46 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
             "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5.",
             doc.Meta!.FilteredContentSummary);
         Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"error\":\"image unavailable\"}")]
+    [InlineData("{\"confidence\":0.9}")]
+    [InlineData("{not a verdict}")]
+    [InlineData("plain prose with no braces")]
+    public async Task Draft_ConfirmOnlyNonVerdictReply_KeepsSubtitleOnlyLimitation(
+        string visionReply)
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new ConfirmReplyHandler(visionReply));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var artifact = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
+        Assert.Equal(0, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("{\"nudity\":false,\"sexual\":false,\"violence\":false,\"confidence\":0.9}")]
+    [InlineData("{\"nudity\":true,\"sexual\":false,\"violence\":false,\"confidence\":0.4}")]
+    public async Task Draft_ConfirmOnlyRecognizableVerdict_OmitsSubtitleOnlyLimitation(
+        string visionReply)
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new ConfirmReplyHandler(visionReply));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.DoesNotContain("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var artifact = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
+        Assert.Equal(1, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
     }
 }

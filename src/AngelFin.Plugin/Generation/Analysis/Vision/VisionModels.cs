@@ -13,9 +13,12 @@ namespace AngelFin.Plugin.Generation.Analysis.Vision;
 /// the review queue shows the trickplay frame at each timestamp as evidence.
 /// Optional so artifacts persisted before it existed still deserialize.
 /// <see cref="WindowsAnalyzed"/> counts windows where the vision model
-/// returned a parseable verdict (regardless of outcome), so callers can tell
-/// whether visual analysis actually happened rather than merely being
-/// configured or attempted.
+/// returned a recognizable content verdict (regardless of outcome), so callers
+/// can tell whether visual analysis actually happened rather than merely being
+/// configured or attempted. It is null only on legacy artifacts written before
+/// the counter existed; modern results always persist an explicit count
+/// (including 0) so an explicit zero cannot be mistaken for a legacy
+/// checkpoint.
 /// </summary>
 public sealed record VisionConfirmResult(
     IReadOnlyList<FilterEntry> Entries,
@@ -23,7 +26,7 @@ public sealed record VisionConfirmResult(
     int Dropped,
     int Unverified,
     IReadOnlyList<VisionConfirmedEntry>? ConfirmedEntries = null,
-    int WindowsAnalyzed = 0);
+    int? WindowsAnalyzed = null);
 
 /// <summary>One entry confirmed by the vision model: where the evidence frame sits and why.</summary>
 public sealed record VisionConfirmedEntry(long HitStartMs, string Type, double Confidence);
