@@ -145,20 +145,24 @@ public sealed class AngelFinDashboardGenerationQueueTests : IDisposable
         """;
 
     [Fact]
-    public void QueueTable_CompletedJob_ShowsFilteredContentSummary_TextSafe()
+    public void QueueTable_CompletedJob_DoesNotShowFilteredContentSummary()
     {
         SeedJobWithDraft(DraftWithSummaryJson, GenerationJobStatus.Completed, "flt_synthetic_fixture_movie_2026");
 
         foreach (var html in new[] { DashboardHtml(), GenerateHtml() })
         {
-            Assert.Contains("<div class='gen-summary'>", html);
-            Assert.Contains("The filter recommends muting 2 instances of strong language.", html);
-            Assert.Contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; more", html);
-            Assert.DoesNotContain("<script>alert('x')</script>", html);
+            Assert.DoesNotContain("gen-summary", html);
+            Assert.DoesNotContain("The filter recommends muting 2 instances of strong language.", html);
+            Assert.DoesNotContain("filteredContentSummary", html);
+            // The Title column still renders the item (raw id fallback, no
+            // library manager in unit tests) plus the LocalFilterId line.
+            Assert.Contains("a1b2c3d4e5f60718293a4b5c6d7e8f90", html);
+            Assert.Contains("<span class='mono muted'>flt_synthetic_fixture_movie_2026</span>", html);
+            Assert.Contains("completed", html);
         }
 
         var css = (new AngelFinDashboardController().Styles() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
-        Assert.Contains(".gen-summary", css);
+        Assert.DoesNotContain(".gen-summary", css);
     }
 
     [Fact]
