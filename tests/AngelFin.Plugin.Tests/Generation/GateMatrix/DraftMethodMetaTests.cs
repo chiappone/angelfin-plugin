@@ -68,6 +68,29 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         }
     }
 
+    /// <summary>Answers vision requests with a fixed reply and text requests with [].</summary>
+    private sealed class SweepReplyHandler : HttpMessageHandler
+    {
+        private readonly string _visionReply;
+
+        public SweepReplyHandler(string visionReply) => _visionReply = visionReply;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+            var reply = body.Contains("\"image_url\"", StringComparison.Ordinal)
+                ? _visionReply
+                : "[]";
+            var envelope = "{\"choices\":[{\"message\":{\"content\":"
+                + JsonSerializer.Serialize(reply) + "}}]}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
     /// <summary>
     /// Answers text classification with one violence [REVIEW] candidate and
     /// vision requests with a caller-supplied reply.
@@ -274,6 +297,45 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("{\"hits\":null,\"errors\":[]}")]
+    [InlineData("{\"error\":{\"message\":\"image unavailable\",\"hits\":[]}}")]
+    [InlineData("{hits: null, errors: []}")]
+    public async Task Draft_SweepOnlyInvalidHitsReply_KeepsSubtitleOnlyLimitation(string visionReply)
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(visionReply));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_SweepOnlyValidHitsReply_OmitsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(
+                "{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"fight\"}]}"));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5.",
+            doc.Meta!.FilteredContentSummary);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+    }
+
     [Fact]
     public async Task Draft_ConfirmOnlyZeroCandidates_KeepsSubtitleOnlyLimitation()
     {
@@ -321,6 +383,9 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     [InlineData("{\"confidence\":0.9}")]
     [InlineData("{not a verdict}")]
     [InlineData("plain prose with no braces")]
+    [InlineData("{no_nudity: false}")]
+    [InlineData("{error: \"Image unavailable; expected violence: false\"}")]
+    [InlineData("{\"error\":\"image unavailable\",\"violence\":false}")]
     public async Task Draft_ConfirmOnlyNonVerdictReply_KeepsSubtitleOnlyLimitation(
         string visionReply)
     {

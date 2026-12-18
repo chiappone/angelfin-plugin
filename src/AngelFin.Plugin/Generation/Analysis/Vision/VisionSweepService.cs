@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Analysis.Llm;
@@ -130,7 +131,7 @@ public sealed class VisionSweepService
             }
 
             var parsed = ParseSweepReply(reply, rows, cols);
-            if (parsed is null)
+            if (parsed is null || !HasRecognizableSweepResult(reply))
             {
                 failed++;
                 _log?.Invoke($"[sweep] sheet {sheetIndex}: unparseable response ({reply.Length} char(s))");
@@ -308,6 +309,62 @@ public sealed class VisionSweepService
         }
 
         return hits;
+    }
+
+    /// <summary>
+    /// True only when the reply carries a genuine sweep result for SUMMARY
+    /// DISCLOSURE accounting: a TOP-LEVEL <c>hits</c> array that is empty, or
+    /// recognizable hit objects inside it. This is separate from the legacy
+    /// lenient <see cref="ParseSweepReply"/> (which stays unchanged for
+    /// candidate decisions): unrelated arrays (<c>{"hits":null,"errors":[]}</c>),
+    /// arrays nested inside an error object
+    /// (<c>{"error":{"message":"...","hits":[]}}</c>) and garbage do not prove
+    /// a sheet was visually analyzed.
+    /// </summary>
+    internal static bool HasRecognizableSweepResult(string reply)
+    {
+        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        var span = VisionReplyScan.ExtractObjectSpan(cleaned);
+        if (span is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(span);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("hits", out var hits) ||
+                hits.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+
+            return hits.GetArrayLength() == 0 || HitObject.IsMatch(span);
+        }
+        catch (JsonException)
+        {
+            // Malformed JSON: require a top-level hits property whose raw value
+            // is a bracketed array, empty or holding recognizable hit objects.
+            foreach (var property in VisionReplyScan.ReadTopLevelProperties(span))
+            {
+                if (!property.Name.Equals("hits", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var value = property.RawValue.Trim();
+                if (value.Length < 2 || value[0] != '[' || value[^1] != ']')
+                {
+                    return false;
+                }
+
+                var inner = value[1..^1];
+                return inner.Trim().Length == 0 || HitObject.IsMatch(inner);
+            }
+
+            return false;
+        }
     }
 
     private static int ClampDimension(string raw, int max)

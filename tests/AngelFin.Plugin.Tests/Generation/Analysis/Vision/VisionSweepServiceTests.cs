@@ -118,6 +118,25 @@ public sealed class VisionSweepServiceTests : IDisposable
         Assert.Equal(1, result.SheetsFailed);
     }
 
+    [Theory]
+    [InlineData("{\"hits\":null,\"errors\":[]}")]
+    [InlineData("{\"error\":{\"message\":\"image unavailable\",\"hits\":[]}}")]
+    [InlineData("{hits: null, errors: []}")]
+    public async Task SweepWithStats_UnrelatedOrNestedEmptyArray_DoesNotCountAsAnalyzed(string reply)
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply(reply);
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        Assert.Empty(result.Hits);
+        Assert.Equal(1, result.SheetsTotal);
+        Assert.Equal(0, result.SheetsAnalyzed);
+        Assert.Equal(1, result.SheetsFailed);
+    }
+
     [Fact]
     public async Task Sweep_GarbageReplyWithoutHitsKey_SkipsSheet_Continues()
     {

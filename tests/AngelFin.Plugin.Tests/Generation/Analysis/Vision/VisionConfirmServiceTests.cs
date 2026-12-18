@@ -116,6 +116,9 @@ public sealed class VisionConfirmServiceTests : IDisposable
     [InlineData("{nudity: maybe}", 0, 0, 1)]
     [InlineData("plain prose with no braces", 0, 0, 1)]
     [InlineData("<think>{\"nudity\": true, \"confidence\": 0.99}</think>", 0, 0, 1)]
+    [InlineData("{no_nudity: false}", 0, 0, 1)]
+    [InlineData("{error: \"Image unavailable; expected violence: false\"}", 0, 0, 1)]
+    [InlineData("{\"error\":\"image unavailable\",\"violence\":false}", 0, 0, 1)]
     public async Task Confirm_NonVerdictReply_DoesNotCountAsAnalyzedWindow(
         string reply, int expectedConfirmed, int expectedDropped, int expectedUnverified)
     {

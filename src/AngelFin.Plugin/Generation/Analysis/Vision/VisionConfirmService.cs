@@ -312,14 +312,17 @@ public sealed class VisionConfirmService
 
     /// <summary>
     /// True only when the reply contains a recognizable visual content verdict:
-    /// at least one of the nudity/sexual/violence fields is present with a
-    /// boolean (or numeric) value — explicit negatives count. Empty objects,
-    /// error payloads, confidence-only replies and arbitrary braced text do
-    /// not count as visual analysis for summary disclosure.
+    /// at least one of the nudity/sexual/violence fields is present as a
+    /// TOP-LEVEL property of the verdict object with a boolean (or numeric)
+    /// value — explicit negatives count. Empty objects, error payloads (even
+    /// with a placeholder flag beside the error), confidence-only replies,
+    /// suffixed/partial property names, quoted diagnostics and arbitrary
+    /// braced text do not count as visual analysis for summary disclosure.
     /// </summary>
     internal static bool HasRecognizableVerdict(string reply)
     {
-        var span = ExtractVerdictSpan(reply);
+        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        var span = VisionReplyScan.ExtractObjectSpan(cleaned);
         if (span is null)
         {
             return false;
@@ -329,14 +332,103 @@ public sealed class VisionConfirmService
         {
             using var doc = JsonDocument.Parse(span);
             return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   !HasErrorPayload(doc.RootElement) &&
                    HasRecognizableContentField(doc.RootElement);
         }
         catch (JsonException)
         {
-            // Malformed JSON: recognizable only when a content field regex
-            // matches an explicit boolean-ish value.
-            return NudityField.IsMatch(span) || SexualField.IsMatch(span) || ViolenceField.IsMatch(span);
+            // Malformed JSON: scan top-level properties instead of running the
+            // legacy decision regexes over the raw span (which would match
+            // "nudity" inside "no_nudity" or verdict text inside a quoted
+            // diagnostic/error string).
+            return HasRecognizableMalformedVerdict(span);
         }
+    }
+
+    private static bool HasErrorPayload(JsonElement root)
+    {
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!property.Name.Equals("error", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var value = property.Value;
+            if (value.ValueKind is JsonValueKind.Null or JsonValueKind.False)
+            {
+                continue;
+            }
+
+            if (value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(value.GetString()))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasRecognizableMalformedVerdict(string span)
+    {
+        var recognized = false;
+        var errorPayload = false;
+        foreach (var property in VisionReplyScan.ReadTopLevelProperties(span))
+        {
+            if (property.Name.Equals("error", StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsMeaningfulRawValue(property.RawValue))
+                {
+                    errorPayload = true;
+                }
+
+                continue;
+            }
+
+            if (IsContentFieldName(property.Name) && IsBooleanOrNumericLiteral(property.RawValue))
+            {
+                recognized = true;
+            }
+        }
+
+        return recognized && !errorPayload;
+    }
+
+    private static bool IsContentFieldName(string name) =>
+        name.Equals("nudity", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("sexual", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("violence", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsBooleanOrNumericLiteral(string raw)
+    {
+        var value = raw.Trim();
+        if (value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+    }
+
+    private static bool IsMeaningfulRawValue(string raw)
+    {
+        var value = raw.Trim();
+        if (value.Length == 0 || value.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (value.Length >= 2 &&
+            ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
+        {
+            return value[1..^1].Trim().Length > 0;
+        }
+
+        return true;
     }
 
     private static string? ExtractVerdictSpan(string? reply)
