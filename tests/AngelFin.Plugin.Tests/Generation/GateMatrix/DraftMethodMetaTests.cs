@@ -294,14 +294,23 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.Equal(
             "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5.",
             doc.Meta!.FilteredContentSummary);
-        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var sweepStats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, sweepStats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
     }
 
     [Theory]
     [InlineData("{\"hits\":null,\"errors\":[]}")]
     [InlineData("{\"error\":{\"message\":\"image unavailable\",\"hits\":[]}}")]
     [InlineData("{hits: null, errors: []}")]
-    public async Task Draft_SweepOnlyInvalidHitsReply_KeepsSubtitleOnlyLimitation(string visionReply)
+    [InlineData("{\"error\":\"image unavailable\",\"hits\":[]}")]
+    [InlineData("{\"hits\":[],\"error\":\"image unavailable\"}")]
+    [InlineData("{hits: [], error: \"image unavailable\"}")]
+    [InlineData("{error: \"image unavailable\", hits: []}")]
+    [InlineData("{\"errors\":[\"image unavailable\"],\"hits\":[]}")]
+    [InlineData("{\"hits\":[null],\"example\":{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}}")]
+    public async Task Draft_SweepOnlyNonEvidenceReply_KeepsSubtitleOnlyLimitation(string visionReply)
     {
         WriteTrickplay();
         var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
@@ -313,8 +322,38 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
         using var stats = JsonDocument.Parse(
             File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
-        Assert.Equal(0, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
-        Assert.Equal(1, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        // Legacy status accounting stays on the pre-feature path (parity with
+        // main); only the separate summary evidence count stays zero.
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_SweepOnlyWrappedHit_KeepsFinalEntryAndSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(
+                "{\"result\":{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}}"));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var visionEntry = Assert.Single(doc.Entries, e => e.Provenance?.Source == "vision-sweep");
+        Assert.Equal("violence", visionEntry.Category);
+        Assert.Equal("violence", visionEntry.Subcategory);
+        Assert.Equal("skip", visionEntry.RecommendedAction);
+        Assert.Equal(0, visionEntry.StartMs);
+        Assert.Equal(7000, visionEntry.EndMs);
+        Assert.Equal("[VISION v0.90] test", visionEntry.Label);
+        Assert.Contains("skipping 1 segment involving violence", doc.Meta!.FilteredContentSummary!);
+        Assert.Contains("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
     }
 
     [Fact]
@@ -334,6 +373,8 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         using var stats = JsonDocument.Parse(
             File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
         Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(1, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
     }
 
     [Fact]

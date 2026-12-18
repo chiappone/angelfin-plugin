@@ -75,7 +75,7 @@ internal static class FilteredContentSummaryBuilder
             [
                 "graphic violence"
             ]),
-            new("gore", ["gore", "gory", "guts", "dismemberment"]),
+            new("gore", ["gore", "gory"]),
         ]),
         new("substances", "substance use",
         [

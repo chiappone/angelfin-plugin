@@ -136,6 +136,8 @@ public sealed class FilteredContentSummaryTests
     [InlineData("skip", "violence", "brutal", "skipping 1 segment involving violence")]
     [InlineData("skip", "violence", "brutality", "skipping 1 segment involving violence")]
     [InlineData("skip", "violence", "mutilation", "skipping 1 segment involving violence")]
+    [InlineData("skip", "violence", "dismemberment", "skipping 1 segment involving violence")]
+    [InlineData("skip", "violence", "guts", "skipping 1 segment involving violence")]
     [InlineData("skip", "substances", "intoxication", "skipping 1 segment involving substance use")]
     [InlineData("skip", "substances", "substance", "skipping 1 segment involving substance use")]
     [InlineData("skip", "substances", "substances", "skipping 1 segment involving substance use")]
@@ -165,6 +167,7 @@ public sealed class FilteredContentSummaryTests
     [InlineData("mute", "language", "profanity", "muting 1 instance of strong language")]
     [InlineData("skip", "sexNudity", "nudity", "skipping 1 segment involving nudity")]
     [InlineData("skip", "violence", "gore", "skipping 1 segment involving gore")]
+    [InlineData("skip", "violence", "gory", "skipping 1 segment involving gore")]
     [InlineData("skip", "violence", "graphic violence", "skipping 1 segment involving graphic violence")]
     [InlineData("skip", "substances", "smoking", "skipping 1 segment involving smoking")]
     public void ClearSubtypes_KeepSpecificSafeDescription(

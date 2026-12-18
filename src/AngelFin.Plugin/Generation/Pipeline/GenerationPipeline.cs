@@ -296,7 +296,9 @@ public sealed class GenerationPipeline : IGenerationPipeline
         // Sheet accounting for draft assembly: proves visual analysis happened
         // even when the sweep found zero hits.
         WriteArtifact(context.WorkingDirectory, "vision-sweep-stats.json",
-            new VisionSweepStats(sweep.SheetsTotal, sweep.SheetsAnalyzed, sweep.SheetsFailed));
+            new VisionSweepStats(
+                sweep.SheetsTotal, sweep.SheetsAnalyzed, sweep.SheetsFailed,
+                sweep.SummaryEvidenceSheets));
         var failedDetail = sweep.SheetsFailed > 0
             ? $" — {sweep.SheetsFailed} sheet(s) failed/unparseable"
             : string.Empty;
@@ -457,8 +459,10 @@ public sealed class GenerationPipeline : IGenerationPipeline
     /// - legacy confirm checkpoint (counter absent): persisted positive
     ///   confirm/drop decisions are the only proof a verdict was parsed, while
     ///   unverified-only checkpoints prove nothing;
-    /// - modern sweep checkpoint: its <c>vision-sweep-stats.json</c> analyzed
-    ///   sheet count is authoritative;
+    /// - modern sweep checkpoint: its <c>vision-sweep-stats.json</c> summary
+    ///   evidence sheet count is authoritative (independent of the legacy
+    ///   candidate/status accounting, so parsed wrapped hits or error replies
+    ///   with an empty array do not suppress the caveat);
     /// - legacy sweep checkpoint (stats file absent): only persisted sweep
     ///   hits count.
     /// Configuration toggles, trickplay presence, unverified candidates,
@@ -485,7 +489,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         var sweepStats = ReadArtifact<VisionSweepStats>(workDir, "vision-sweep-stats.json");
         if (sweepStats is not null)
         {
-            return sweepStats.SheetsAnalyzed > 0;
+            return sweepStats.SummaryEvidenceSheets > 0;
         }
 
         var legacyHits = ReadArtifact<VisionSweepHit[]>(

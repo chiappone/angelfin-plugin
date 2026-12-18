@@ -106,6 +106,7 @@ public sealed class VisionSweepService
         var prompt = BuildSweepPrompt(cols, rows, set.IntervalMs);
         var analyzed = 0;
         var failed = 0;
+        var summaryEvidenceSheets = 0;
 
         for (var sheetIndex = 0; sheetIndex < set.SheetPaths.Count; sheetIndex++)
         {
@@ -131,7 +132,14 @@ public sealed class VisionSweepService
             }
 
             var parsed = ParseSweepReply(reply, rows, cols);
-            if (parsed is null || !HasRecognizableSweepResult(reply))
+            // Summary disclosure is an observer only: count genuine sweep
+            // evidence independently of candidate selection and legacy status.
+            if (HasRecognizableSweepResult(reply))
+            {
+                summaryEvidenceSheets++;
+            }
+
+            if (parsed is null)
             {
                 failed++;
                 _log?.Invoke($"[sweep] sheet {sheetIndex}: unparseable response ({reply.Length} char(s))");
@@ -149,7 +157,8 @@ public sealed class VisionSweepService
             }
         }
 
-        return new VisionSweepResult(hits, set.SheetPaths.Count, analyzed, failed);
+        return new VisionSweepResult(
+            hits, set.SheetPaths.Count, analyzed, failed, summaryEvidenceSheets);
     }
 
     /// <summary>
@@ -312,14 +321,17 @@ public sealed class VisionSweepService
     }
 
     /// <summary>
-    /// True only when the reply carries a genuine sweep result for SUMMARY
-    /// DISCLOSURE accounting: a TOP-LEVEL <c>hits</c> array that is empty, or
-    /// recognizable hit objects inside it. This is separate from the legacy
-    /// lenient <see cref="ParseSweepReply"/> (which stays unchanged for
-    /// candidate decisions): unrelated arrays (<c>{"hits":null,"errors":[]}</c>),
-    /// arrays nested inside an error object
-    /// (<c>{"error":{"message":"...","hits":[]}}</c>) and garbage do not prove
-    /// a sheet was visually analyzed.
+    /// True only when the reply carries a genuine sweep RESULT for SUMMARY
+    /// DISCLOSURE accounting: no meaningful top-level error payload, and a
+    /// TOP-LEVEL <c>hits</c> array that is genuinely empty or contains at
+    /// least one recognizable hit object as a DIRECT array element. This is
+    /// an observer separate from the legacy lenient <see cref="ParseSweepReply"/>
+    /// (which stays unchanged for candidate decisions and status accounting):
+    /// unrelated arrays (<c>{"hits":null,"errors":[]}</c>), arrays nested in
+    /// an error object (<c>{"error":{"message":"...","hits":[]}}</c>), error
+    /// replies with a placeholder empty array in either property order,
+    /// sibling example objects, quoted diagnostics and garbage do not prove a
+    /// sheet was visually analyzed.
     /// </summary>
     internal static bool HasRecognizableSweepResult(string reply)
     {
@@ -334,37 +346,215 @@ public sealed class VisionSweepService
         {
             using var doc = JsonDocument.Parse(span);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
-                !doc.RootElement.TryGetProperty("hits", out var hits) ||
+                HasMeaningfulJsonError(doc.RootElement))
+            {
+                return false;
+            }
+
+            if (!doc.RootElement.TryGetProperty("hits", out var hits) ||
                 hits.ValueKind != JsonValueKind.Array)
             {
                 return false;
             }
 
-            return hits.GetArrayLength() == 0 || HitObject.IsMatch(span);
-        }
-        catch (JsonException)
-        {
-            // Malformed JSON: require a top-level hits property whose raw value
-            // is a bracketed array, empty or holding recognizable hit objects.
-            foreach (var property in VisionReplyScan.ReadTopLevelProperties(span))
+            if (hits.GetArrayLength() == 0)
             {
-                if (!property.Name.Equals("hits", StringComparison.Ordinal))
-                {
-                    continue;
-                }
+                return true;
+            }
 
-                var value = property.RawValue.Trim();
-                if (value.Length < 2 || value[0] != '[' || value[^1] != ']')
+            foreach (var element in hits.EnumerateArray())
+            {
+                if (IsRecognizableHitElement(element))
                 {
-                    return false;
+                    return true;
                 }
-
-                var inner = value[1..^1];
-                return inner.Trim().Length == 0 || HitObject.IsMatch(inner);
             }
 
             return false;
         }
+        catch (JsonException)
+        {
+            return HasRecognizableMalformedSweepResult(span);
+        }
+    }
+
+    private static bool HasRecognizableMalformedSweepResult(string span)
+    {
+        var properties = VisionReplyScan.ReadTopLevelProperties(span);
+        foreach (var property in properties)
+        {
+            if (IsErrorPropertyName(property.Name) && IsMeaningfulRawValue(property.RawValue))
+            {
+                return false;
+            }
+        }
+
+        foreach (var property in properties)
+        {
+            if (!property.Name.Equals("hits", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            return HasRecognizableMalformedHitsArray(property.RawValue);
+        }
+
+        return false;
+    }
+
+    private static bool HasRecognizableMalformedHitsArray(string rawValue)
+    {
+        var value = rawValue.Trim();
+        if (value.Length < 2 || value[0] != '[' || value[^1] != ']')
+        {
+            return false;
+        }
+
+        var inner = value[1..^1];
+        if (inner.Trim().Length == 0)
+        {
+            return true;
+        }
+
+        foreach (var element in ExtractDirectArrayObjects(inner))
+        {
+            if (HitObject.IsMatch(element))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> ExtractDirectArrayObjects(string inner)
+    {
+        var depth = 0;
+        var start = -1;
+        for (var i = 0; i < inner.Length; i++)
+        {
+            var c = inner[i];
+            if (c == '{')
+            {
+                if (depth == 0 && IsDirectArrayElementStart(inner, i))
+                {
+                    start = i;
+                }
+
+                depth++;
+            }
+            else if (c == '}' && depth > 0)
+            {
+                depth--;
+                if (depth == 0 && start >= 0)
+                {
+                    yield return inner[start..(i + 1)];
+                    start = -1;
+                }
+            }
+        }
+    }
+
+    private static bool IsDirectArrayElementStart(string inner, int index)
+    {
+        for (var j = index - 1; j >= 0; j--)
+        {
+            if (char.IsWhiteSpace(inner[j]))
+            {
+                continue;
+            }
+
+            return inner[j] == ',';
+        }
+
+        return true;
+    }
+
+    private static bool IsRecognizableHitElement(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (!element.TryGetProperty("row", out var row) ||
+            row.ValueKind != JsonValueKind.Number ||
+            !row.TryGetInt32(out var rowValue) || rowValue < 0 ||
+            !element.TryGetProperty("col", out var col) ||
+            col.ValueKind != JsonValueKind.Number ||
+            !col.TryGetInt32(out var colValue) || colValue < 0 ||
+            !element.TryGetProperty("type", out var type) ||
+            type.ValueKind != JsonValueKind.String ||
+            type.GetString() is not ("sexual" or "nudity" or "violence") ||
+            !element.TryGetProperty("confidence", out var confidence) ||
+            confidence.ValueKind != JsonValueKind.Number ||
+            !element.TryGetProperty("desc", out var desc) ||
+            desc.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasMeaningfulJsonError(JsonElement root)
+    {
+        foreach (var property in root.EnumerateObject())
+        {
+            if (IsErrorPropertyName(property.Name) && IsMeaningfulJsonValue(property.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsErrorPropertyName(string name) =>
+        name.Equals("error", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("errors", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsMeaningfulJsonValue(JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Null:
+            case JsonValueKind.False:
+                return false;
+            case JsonValueKind.String:
+                return !string.IsNullOrWhiteSpace(value.GetString());
+            case JsonValueKind.Array:
+                return value.GetArrayLength() > 0;
+            case JsonValueKind.Object:
+                foreach (var _ in value.EnumerateObject())
+                {
+                    return true;
+                }
+
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    private static bool IsMeaningfulRawValue(string raw)
+    {
+        var value = raw.Trim();
+        if (value.Length == 0 ||
+            value.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (value.Length >= 2 &&
+            ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
+        {
+            return value[1..^1].Trim().Length > 0;
+        }
+
+        var compact = new string(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        return compact is not ("[]" or "{}");
     }
 
     private static int ClampDimension(string raw, int max)

@@ -55,19 +55,28 @@ public sealed record VisionSweepHit(
 /// budget on hidden thinking returns empty content and every sheet lands
 /// here). Callers surface <c>SheetsFailed</c> so a sweep that never really
 /// looked at anything cannot read as "0 hits = clean movie".
+/// <see cref="SummaryEvidenceSheets"/> is a separate observer count for
+/// summary disclosure: it only increases for replies that carry genuine sweep
+/// evidence under a stricter rule, independent of candidate selection and the
+/// legacy <c>SheetsAnalyzed</c>/<c>SheetsFailed</c> accounting.
 /// </summary>
 public sealed record VisionSweepResult(
     IReadOnlyList<VisionSweepHit> Hits,
     int SheetsTotal,
     int SheetsAnalyzed,
-    int SheetsFailed);
+    int SheetsFailed,
+    int SummaryEvidenceSheets = 0);
 
 /// <summary>
 /// Persisted sheet-level accounting for the sweep stage (written beside
 /// <c>vision-sweep.json</c>): lets draft assembly know whether any sheet was
 /// actually analyzed, even when the sweep produced zero hits.
+/// <see cref="SummaryEvidenceSheets"/> is the summary-disclosure evidence
+/// count; it is separate from the legacy status fields and defaults to zero
+/// when absent from older artifacts.
 /// </summary>
 public sealed record VisionSweepStats(
     int SheetsTotal,
     int SheetsAnalyzed,
-    int SheetsFailed);
+    int SheetsFailed,
+    int SummaryEvidenceSheets = 0);

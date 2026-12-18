@@ -116,13 +116,14 @@ public sealed class VisionSweepServiceTests : IDisposable
         Assert.Equal(2, result.SheetsTotal);
         Assert.Equal(1, result.SheetsAnalyzed);
         Assert.Equal(1, result.SheetsFailed);
+        Assert.Equal(1, result.SummaryEvidenceSheets);
     }
 
     [Theory]
     [InlineData("{\"hits\":null,\"errors\":[]}")]
     [InlineData("{\"error\":{\"message\":\"image unavailable\",\"hits\":[]}}")]
     [InlineData("{hits: null, errors: []}")]
-    public async Task SweepWithStats_UnrelatedOrNestedEmptyArray_DoesNotCountAsAnalyzed(string reply)
+    public async Task SweepWithStats_UnrelatedOrNestedEmptyArray_KeepsLegacyStatsButIsNotSummaryEvidence(string reply)
     {
         var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
         var handler = new FakeVisionHandler();
@@ -133,8 +134,120 @@ public sealed class VisionSweepServiceTests : IDisposable
 
         Assert.Empty(result.Hits);
         Assert.Equal(1, result.SheetsTotal);
-        Assert.Equal(0, result.SheetsAnalyzed);
-        Assert.Equal(1, result.SheetsFailed);
+        // Legacy status accounting stays on the pre-feature path: the lenient
+        // parser sees a hits key plus an empty array and counts the sheet as
+        // parsed/analyzed (same as main). Summary disclosure is separate.
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+    }
+
+    [Theory]
+    [InlineData("{\"error\":\"image unavailable\",\"hits\":[]}")]
+    [InlineData("{\"hits\":[],\"error\":\"image unavailable\"}")]
+    [InlineData("{hits: [], error: \"image unavailable\"}")]
+    [InlineData("{error: \"image unavailable\", hits: []}")]
+    [InlineData("{\"errors\":[\"image unavailable\"],\"hits\":[]}")]
+    public async Task SweepWithStats_ErrorReplyWithEmptyHitsArray_KeepsLegacyStatsButIsNotSummaryEvidence(string reply)
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply(reply);
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        Assert.Empty(result.Hits);
+        Assert.Equal(1, result.SheetsTotal);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+    }
+
+    [Fact]
+    public async Task SweepWithStats_SiblingExampleOutsideHitsArray_KeepsLegacyHitButIsNotSummaryEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply("{\"hits\":[null],\"example\":{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}}");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        // Base lenient parser behaviour (unchanged): the example object matches
+        // the per-hit regex and remains a candidate.
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal(0, hit.StartMs);
+        Assert.Equal(4000, hit.EndMs);
+        Assert.Equal("violence", hit.Type);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+    }
+
+    [Fact]
+    public async Task SweepWithStats_WrappedHit_PreservesCandidateTimestampsAndLegacyStatsWithoutSummaryEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply("{\"result\":{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}}");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal(0, hit.StartMs);
+        Assert.Equal(4000, hit.EndMs);
+        Assert.Equal("violence", hit.Type);
+        Assert.Equal(0.9, hit.Confidence);
+        Assert.Equal("test", hit.Description);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+
+        var entry = Assert.Single(service.HitsToEntries(set, result.Hits, Array.Empty<FilterEntry>()));
+        Assert.Equal(0, entry.StartMs);
+        Assert.Equal(7000, entry.EndMs);
+        Assert.Equal("[VISION v0.90] test", entry.Label);
+    }
+
+    [Theory]
+    [InlineData("{\"hits\":[]}")]
+    [InlineData("{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}")]
+    [InlineData("{hits: [{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}")]
+    public async Task SweepWithStats_ValidSweepResult_CountsAsSummaryEvidence(string reply)
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply(reply);
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(1, result.SummaryEvidenceSheets);
+    }
+
+    [Theory]
+    [InlineData("{\"hits\":[]}", true)]
+    [InlineData("{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}", true)]
+    [InlineData("{hits: [{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}", true)]
+    [InlineData("{hits: [], notes: \"none\"}", true)]
+    [InlineData("{\"error\":\"image unavailable\",\"hits\":[]}", false)]
+    [InlineData("{\"hits\":[],\"error\":\"image unavailable\"}", false)]
+    [InlineData("{hits: [], error: \"image unavailable\"}", false)]
+    [InlineData("{error: \"image unavailable\", hits: []}", false)]
+    [InlineData("{\"errors\":[\"image unavailable\"],\"hits\":[]}", false)]
+    [InlineData("{\"hits\":[null],\"example\":{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}}", false)]
+    [InlineData("{\"hits\":[\"{\\\"row\\\":1,\\\"col\\\":1,\\\"type\\\":\\\"violence\\\",\\\"confidence\\\":0.9,\\\"desc\\\":\\\"test\\\"}\"]}", false)]
+    [InlineData("{\"error\":\"image unavailable\",\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}", false)]
+    [InlineData("{\"hits\":null,\"errors\":[]}", false)]
+    [InlineData("{\"error\":{\"message\":\"image unavailable\",\"hits\":[]}}", false)]
+    public void HasRecognizableSweepResult_ValidatesRootErrorsAndDirectResultElements(
+        string reply, bool expected)
+    {
+        Assert.Equal(expected, VisionSweepService.HasRecognizableSweepResult(reply));
     }
 
     [Fact]

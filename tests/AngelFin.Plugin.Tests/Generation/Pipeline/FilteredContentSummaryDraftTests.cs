@@ -261,7 +261,9 @@ public sealed class FilteredContentSummaryDraftTests : GateMatrixHarness
         File.WriteAllText(Path.Combine(workDir, "vision-confirm.json"), json);
     }
 
-    private static void WriteSweepArtifacts(string workDir, bool includeStats, bool includeHits = true)
+    private static void WriteSweepArtifacts(
+        string workDir, bool includeStats, bool includeHits = true,
+        int summaryEvidenceSheets = 0, int sheetsAnalyzed = 1)
     {
         File.WriteAllText(Path.Combine(workDir, "vision-sweep.json"), "[" + LegacyConfirmEntryJson + "]");
         File.WriteAllText(Path.Combine(workDir, "sweep-hits.json"), includeHits
@@ -271,7 +273,8 @@ public sealed class FilteredContentSummaryDraftTests : GateMatrixHarness
         if (includeStats)
         {
             File.WriteAllText(Path.Combine(workDir, "vision-sweep-stats.json"),
-                "{\"sheetsTotal\":1,\"sheetsAnalyzed\":0,\"sheetsFailed\":1}");
+                $"{{\"sheetsTotal\":1,\"sheetsAnalyzed\":{sheetsAnalyzed},\"sheetsFailed\":0," +
+                $"\"summaryEvidenceSheets\":{summaryEvidenceSheets}}}");
         }
     }
 
@@ -367,8 +370,19 @@ public sealed class FilteredContentSummaryDraftTests : GateMatrixHarness
     public async Task Resume_ModernSweepStatsExplicitZero_DoesNotUseLegacyHitFallback()
     {
         var doc = await RunResumedAssembleAsync("modern-sweep-zero", workDir =>
-            WriteSweepArtifacts(workDir, includeStats: true));
+            WriteSweepArtifacts(workDir, includeStats: true, summaryEvidenceSheets: 0));
 
         Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Resume_ModernSweepStatsWithSummaryEvidence_OmitsSubtitleOnlyLimitation()
+    {
+        var doc = await RunResumedAssembleAsync("modern-sweep-evidence", workDir =>
+            WriteSweepArtifacts(workDir, includeStats: true, summaryEvidenceSheets: 1));
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5.",
+            doc.Meta!.FilteredContentSummary);
     }
 }
