@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.75.0",
+        "changelog": "v0.4.75.0: subtitlecat \u2014 idempotent detail URLs, -orig.srt originals, per-page candidate fallback",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.75.0/AngelFin_0.4.75.0.zip",
+        "checksum": "383E633EB7C90FE33F12EE72DD340457",
+        "timestamp": "2026-12-18T15:43:46Z"
+      },
+      {
         "version": "0.4.74.0",
         "changelog": "v0.4.74.0: summarize final filter entries in generated drafts",
         "targetAbi": "12.4.0.0",
