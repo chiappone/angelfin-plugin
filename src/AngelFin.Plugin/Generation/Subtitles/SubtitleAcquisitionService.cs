@@ -166,7 +166,8 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
     /// Fetches one detail page and tries its candidates in priority order (URL-deduped):
     /// (a) the discovered original when the search row claims the preferred language as source,
     /// (b) exact-language-match anchors, (c) the original (uploaded source) subtitle,
-    /// (d) remaining anchors in page order as a last resort. Every candidate is downloaded
+    /// (d) at most the first 3 remaining anchors in page order as a bounded last-resort
+    /// fallback (detail pages can list 100+ languages). Every candidate is downloaded
     /// eagerly in that order — a candidate whose text fails the English-likelihood gate is
     /// rejected individually and the NEXT candidate on the same page is tried before giving up.
     /// Returns null only when every candidate on the page failed.
@@ -216,10 +217,26 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
         // c. The original uploaded subtitle (if not already placed above).
         AddCandidate(original);
 
-        // d. Remaining anchors in page order as a last-resort fallback.
+        // d. Remaining anchors in page order as a BOUNDED last-resort fallback. Detail pages
+        //    can list 100-149 languages; downloading every anchor would burn minutes on a
+        //    page with no passing candidate, so cap this at the first 3 distinct remaining
+        //    anchors (the legacy path tried at most 3 downloads per page).
+        const int maxLastResortAnchors = 3;
+        var fallbackAdded = 0;
         foreach (var anchor in anchors)
         {
+            if (fallbackAdded >= maxLastResortAnchors)
+            {
+                break;
+            }
+
+            if (seenUrls.Contains(anchor.Url))
+            {
+                continue;
+            }
+
             AddCandidate(anchor);
+            fallbackAdded++;
         }
 
         var englishPreferred = SubtitlecatClient.LangMatches(preferredLanguage, "english");

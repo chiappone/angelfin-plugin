@@ -419,6 +419,75 @@ public sealed class SubtitleAcquisitionServiceTests
     }
 
     [Fact]
+    public async Task LastResortAnchors_AreBoundedToThreePerPage()
+    {
+        const string detailUrl = "https://subtitlecat.com/subs/111/a.html";
+        const string origUrl = "https://subtitlecat.com/subs/111/movie-orig.srt";
+        var html = """
+            <div class="sub-single">
+              <span>French</span>
+              <span><a id="download_fr" href="/subs/111/movie-fr.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>German</span>
+              <span><a id="download_de" href="/subs/111/movie-de.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>Italian</span>
+              <span><a id="download_it" href="/subs/111/movie-it.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>Spanish</span>
+              <span><a id="download_es" href="/subs/111/movie-es.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>Portuguese</span>
+              <span><a id="download_pt" href="/subs/111/movie-pt.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>Russian</span>
+              <span><a id="download_ru" href="/subs/111/movie-ru.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>Japanese</span>
+              <span><a id="download_ja" href="/subs/111/movie-ja.srt">Download</a></span>
+            </div>
+            <div class="sub-single">
+              <span>Korean</span>
+              <span><a id="download_ko" href="/subs/111/movie-ko.srt">Download</a></span>
+            </div>
+            <button id="fi" onclick="translate_from_server_folder('fi', 'movie-orig.srt', '/subs/111/')" class="yellow-link">Translate</button>
+            """;
+        var builder = Builder()
+            .Result("111", "Movie 1999 (Spanish source)", detailUrl, sourceLang: "Spanish", langCount: 9)
+            .DetailPage(detailUrl, html)
+            .Download(origUrl, ArabicSrt);
+        foreach (var code in new[] { "fr", "de", "it", "es", "pt", "ru", "ja", "ko" })
+        {
+            builder = builder.Download($"https://subtitlecat.com/subs/111/movie-{code}.srt", ArabicSrt);
+        }
+
+        var client = builder.Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie", Year: 1999));
+
+        Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
+        // Non-English source + no exact English anchor: orig (1) + first 3 remaining anchors
+        // only — NOT all 8 anchors (9 downloads) from the legacy unbounded fallback.
+        Assert.Equal(
+            [
+                origUrl,
+                "https://subtitlecat.com/subs/111/movie-fr.srt",
+                "https://subtitlecat.com/subs/111/movie-de.srt",
+                "https://subtitlecat.com/subs/111/movie-it.srt",
+            ],
+            client.RequestedDownloadUrls);
+        Assert.Equal(4, client.RequestedDownloadUrls.Distinct().Count());
+        Assert.Equal([detailUrl], client.RequestedDetailUrls);
+    }
+
+    [Fact]
     public async Task MaxResults_LimitsCandidatesTried()
     {
         var client = Builder()
