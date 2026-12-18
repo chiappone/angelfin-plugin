@@ -6,6 +6,7 @@ using System.Text;
 using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Preferences;
@@ -476,6 +477,40 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
+    /// Reads the optional spoiler-free summary from a completed job's draft
+    /// document. Legacy drafts (no meta.filteredContentSummary), missing or
+    /// unreadable files yield null so old/failed/cancelled jobs render
+    /// unchanged.
+    /// </summary>
+    private static string? DraftFilteredContentSummary(string? draftPath)
+    {
+        if (string.IsNullOrWhiteSpace(draftPath) || !System.IO.File.Exists(draftPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(draftPath));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("meta", out var meta) &&
+                meta.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                meta.TryGetProperty(FilteredContentSummaryBuilder.MetaPropertyName, out var summary) &&
+                summary.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var value = summary.GetString();
+                return string.IsNullOrWhiteSpace(value) ? null : value;
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// PLG-100: Generation section — persisted generation job queue with
     /// per-stage progress. Read-only view over jobs.json (the queue file the
     /// PLG-106 runner checkpoints); stage detail comes from the job's stage
@@ -583,6 +618,17 @@ public sealed class AngelFinDashboardController : ControllerBase
             if (!string.IsNullOrEmpty(job.LocalFilterId))
             {
                 titleCell += $"<br><span class='mono muted'>{WebUtility.HtmlEncode(job.LocalFilterId)}</span>";
+            }
+
+            // Completed-job spoiler-free summary from the final draft meta
+            // (reads the assembled draft once per rendered job; legacy drafts
+            // have no summary field, so those rows render unchanged).
+            var summary = job.Status == GenerationJobStatus.Completed
+                ? DraftFilteredContentSummary(job.DraftPath)
+                : null;
+            if (!string.IsNullOrEmpty(summary))
+            {
+                titleCell += $"<div class='gen-summary'>{WebUtility.HtmlEncode(summary)}</div>";
             }
 
             var statusCell = $"<span class='status-pill {pillClass}'><span class='dot'></span>{pillLabel}</span>";

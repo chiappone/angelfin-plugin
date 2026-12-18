@@ -1,0 +1,348 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using AngelFin.Plugin.Filters;
+
+namespace AngelFin.Plugin.Generation.Pipeline;
+
+/// <summary>
+/// Deterministic, offline builder for <c>meta.filteredContentSummary</c>.
+/// The summary is generated once from the FINAL normalized draft entries
+/// (after schema normalization, coverage gates and scene merging) and is
+/// plain prose derived only from a closed category/subtype taxonomy — never
+/// from entry labels, raw model output, paths or media content.
+/// </summary>
+internal static class FilteredContentSummaryBuilder
+{
+    internal const string MetaPropertyName = "filteredContentSummary";
+    internal const int MaxLength = 600;
+
+    private const string SubtitleOnlyLimitation =
+        "This summary is based on subtitles only; visual content was not analyzed.";
+
+    private sealed record SubtypeDef(string Noun, string[] Aliases);
+
+    private sealed record CategoryDef(string Id, string BroadNoun, SubtypeDef[] Subtypes);
+
+    private static readonly CategoryDef[] Categories =
+    [
+        new("language", "objectionable language",
+        [
+            new("strong language",
+            [
+                "profanity", "strong language", "stronglanguage", "f word", "fword", "vulgar",
+                "vulgarity", "crude language", "explicit language", "profanity insult",
+                "veiled profanity"
+            ]),
+            new("mild language",
+            [
+                "mild", "mild profanity", "mild language", "insult", "insults", "mild insult",
+                "crude", "crude insult", "crude humor", "name calling", "namecalling",
+                "derogatory", "derogatory term"
+            ]),
+            new("religious profanity",
+                ["religious profanity", "blasphemy", "blasphemous", "religious"]),
+            new("sexual language", ["sexual language", "sexual reference"]),
+            new("slurs", ["slur", "slurs", "racial slur", "sexist slur", "slur or insult"]),
+        ]),
+        new("sexNudity", "sexual content or nudity",
+        [
+            new("nudity", ["nudity", "nude", "naked", "body parts", "lingerie"]),
+            new("sexual content",
+            [
+                "sexual", "sexual content", "sexual reference", "crude sexual reference",
+                "crude reference", "crude sexual", "sexual innuendo", "innuendo",
+                "pornography", "explicit talk", "crude talk", "sensual talk",
+                "sexual activity", "sexual discussion", "sexual slang", "sex reference",
+                "dialogue", "talk", "crude", "crude slang", "crude suggestion",
+                "crude wordplay", "masturbation", "erection", "contraception",
+                "bestiality", "body reference", "suggestive dialogue", "crude humor"
+            ]),
+        ]),
+        new("violence", "violence",
+        [
+            new("violence",
+                ["violence", "violent", "threat", "threats", "fight", "fighting", "battle",
+                 "assault", "injury"]),
+            new("graphic violence",
+                ["graphic violence", "graphic", "bloody", "brutal", "brutality", "mutilation"]),
+            new("gore", ["gore", "gory", "blood", "bloodshed", "guts", "dismemberment"]),
+        ]),
+        new("substances", "substance use",
+        [
+            new("alcohol",
+                ["alcohol", "drinking", "drunk", "beer", "wine", "liquor", "intoxication"]),
+            new("drugs",
+                ["drug", "drugs", "drug use", "narcotic", "narcotics", "marijuana", "cannabis",
+                 "cocaine", "heroin", "substance", "substances", "intoxication"]),
+            new("smoking",
+                ["smoking", "smoke", "tobacco", "cigarette", "cigarettes", "vaping", "vape"]),
+        ]),
+        new("misc", "mature themes",
+        [
+            new("frightening or intense scenes",
+            [
+                "frightening", "frightening intense", "intense", "scary", "suspense", "peril",
+                "horror", "jump scare", "disturbing", "gross out", "death", "danger",
+                "self harm", "self harm ideation", "medical", "slavery", "death bet"
+            ]),
+            new("other mature themes", ["other", "none", "mature", "theme", "themes"]),
+        ]),
+    ];
+
+    private static readonly Dictionary<string, int> CategoryIndex =
+        Categories.Select((c, i) => (c.Id, i))
+            .ToDictionary(x => x.Id, x => x.i, StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Dictionary<string, int> SubtypeIndex = BuildSubtypeIndex();
+
+    private static Dictionary<string, int> BuildSubtypeIndex()
+    {
+        var index = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var c = 0; c < Categories.Length; c++)
+        {
+            var category = Categories[c];
+            for (var s = 0; s < category.Subtypes.Length; s++)
+            {
+                var subtype = category.Subtypes[s];
+                AddAlias(index, category.Id, subtype.Noun, s);
+                foreach (var alias in subtype.Aliases)
+                {
+                    AddAlias(index, category.Id, alias, s);
+                }
+            }
+        }
+
+        return index;
+    }
+
+    private static void AddAlias(Dictionary<string, int> index, string categoryId, string alias, int subtypeIndex)
+    {
+        var key = $"{categoryId}|{NormalizeKey(alias)}";
+        if (key.Length > categoryId.Length + 1)
+        {
+            index.TryAdd(key, subtypeIndex);
+        }
+    }
+
+    private static string NormalizeKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder(raw.Length);
+        foreach (var c in raw)
+        {
+            if (char.IsAsciiLetterOrDigit(c))
+            {
+                builder.Append(char.ToLowerInvariant(c));
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private readonly record struct GroupKey(int ActionOrder, int CategoryOrder, int SubtypeOrder, string Noun);
+
+    /// <summary>
+    /// Builds the summary from the final draft entries. <paramref name="hasVision"/>
+    /// reflects whether any vision stage actually ran; when false the result
+    /// explicitly discloses the subtitle-only limitation.
+    /// </summary>
+    internal static string Build(IReadOnlyList<FilterEntry> entries, bool hasVision)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+
+        var result = Compose(entries, hasVision, forceBroad: false);
+        if (result.Length > MaxLength)
+        {
+            result = Compose(entries, hasVision, forceBroad: true);
+        }
+
+        if (result.Length > MaxLength)
+        {
+            result = ComposeCompact(entries, hasVision);
+        }
+
+        return result.Length <= MaxLength ? result : result[..MaxLength];
+    }
+
+    private static string Compose(IReadOnlyList<FilterEntry> entries, bool hasVision, bool forceBroad)
+    {
+        var groups = BuildGroups(entries, forceBroad);
+        if (groups.Count == 0)
+        {
+            var empty = "The filter does not recommend any mutes or skips.";
+            return hasVision ? empty : empty + " " + SubtitleOnlyLimitation;
+        }
+
+        var sentence = new StringBuilder("The filter recommends ");
+        var clauses = new List<(string Verb, List<string> Phrases)>();
+        foreach (var action in new[] { 0, 1 })
+        {
+            var phrases = groups
+                .Where(g => g.Key.ActionOrder == action)
+                .Select(g => FormatCountPhrase(action, g.Key.Noun, g.Value))
+                .ToList();
+            if (phrases.Count > 0)
+            {
+                clauses.Add((action == 0 ? "muting" : "skipping", phrases));
+            }
+        }
+
+        if (clauses.Count == 1)
+        {
+            sentence.Append(clauses[0].Verb).Append(' ').Append(JoinPhrases(clauses[0].Phrases));
+        }
+        else
+        {
+            var mute = clauses.Single(c => c.Verb == "muting");
+            var skip = clauses.Single(c => c.Verb == "skipping");
+            var anyMulti = mute.Phrases.Count > 1 || skip.Phrases.Count > 1;
+            sentence.Append("muting ").Append(JoinPhrases(mute.Phrases))
+                .Append(anyMulti ? ", and " : " and ")
+                .Append("skipping ").Append(JoinPhrases(skip.Phrases));
+        }
+
+        sentence.Append('.');
+
+        var maxSeverity = entries
+            .Where(e => e.Severity is >= 1 and <= 5)
+            .Select(e => e.Severity)
+            .DefaultIfEmpty(0)
+            .Max();
+        if (maxSeverity > 0)
+        {
+            sentence.Append(" The highest recorded severity is ")
+                .Append(maxSeverity)
+                .Append("/5.");
+        }
+
+        if (!hasVision)
+        {
+            sentence.Append(' ').Append(SubtitleOnlyLimitation);
+        }
+
+        return sentence.ToString();
+    }
+
+    private static Dictionary<GroupKey, int> BuildGroups(IReadOnlyList<FilterEntry> entries, bool forceBroad)
+    {
+        var groups = new Dictionary<GroupKey, int>();
+        foreach (var entry in entries)
+        {
+            var actionOrder = NormalizeActionOrder(entry.RecommendedAction);
+            if (actionOrder < 0)
+            {
+                continue;
+            }
+
+            var categoryOrder = Categories.Length;
+            var subtypeOrder = -1;
+            var noun = "unspecified content";
+
+            if (!string.IsNullOrWhiteSpace(entry.Category) &&
+                CategoryIndex.TryGetValue(entry.Category.Trim(), out var catIndex))
+            {
+                categoryOrder = catIndex;
+                var category = Categories[catIndex];
+                if (forceBroad)
+                {
+                    noun = category.BroadNoun;
+                }
+                else if (!string.IsNullOrWhiteSpace(entry.Subcategory) &&
+                         SubtypeIndex.TryGetValue($"{category.Id}|{NormalizeKey(entry.Subcategory)}", out var subIndex))
+                {
+                    subtypeOrder = subIndex;
+                    noun = category.Subtypes[subIndex].Noun;
+                }
+                else
+                {
+                    noun = category.BroadNoun;
+                }
+            }
+            else if (forceBroad)
+            {
+                noun = "unspecified content";
+            }
+
+            var key = new GroupKey(actionOrder, categoryOrder, subtypeOrder, noun);
+            groups.TryGetValue(key, out var count);
+            groups[key] = count + 1;
+        }
+
+        return groups
+            .OrderBy(g => g.Key.ActionOrder)
+            .ThenBy(g => g.Key.CategoryOrder)
+            .ThenBy(g => g.Key.SubtypeOrder)
+            .ThenBy(g => g.Key.Noun, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Value);
+    }
+
+    private static string FormatCountPhrase(int actionOrder, string noun, int count)
+    {
+        var nounWord = actionOrder == 0
+            ? (count == 1 ? "instance" : "instances")
+            : (count == 1 ? "segment" : "segments");
+        var preposition = actionOrder == 0 ? "of" : "involving";
+        return $"{count} {nounWord} {preposition} {noun}";
+    }
+
+    private static string JoinPhrases(List<string> phrases)
+    {
+        if (phrases.Count == 1)
+        {
+            return phrases[0];
+        }
+
+        if (phrases.Count == 2)
+        {
+            return phrases[0] + " and " + phrases[1];
+        }
+
+        return string.Join(", ", phrases.Take(phrases.Count - 1)) + ", and " + phrases[^1];
+    }
+
+    private static int NormalizeActionOrder(string? action)
+    {
+        if (string.Equals(action, "mute", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        if (string.Equals(action, "skip", StringComparison.OrdinalIgnoreCase))
+        {
+            return 1;
+        }
+
+        return -1;
+    }
+
+    private static string ComposeCompact(IReadOnlyList<FilterEntry> entries, bool hasVision)
+    {
+        var mutes = entries.Count(e => NormalizeActionOrder(e.RecommendedAction) == 0);
+        var skips = entries.Count(e => NormalizeActionOrder(e.RecommendedAction) == 1);
+        var text = new StringBuilder("The filter recommends ");
+        var parts = new List<string>();
+        if (mutes > 0)
+        {
+            parts.Add($"muting {mutes} {(mutes == 1 ? "instance" : "instances")}");
+        }
+
+        if (skips > 0)
+        {
+            parts.Add($"skipping {skips} {(skips == 1 ? "segment" : "segments")}");
+        }
+
+        text.Append(parts.Count == 0 ? "no mutes or skips" : JoinPhrases(parts)).Append('.');
+        if (!hasVision)
+        {
+            text.Append(' ').Append(SubtitleOnlyLimitation);
+        }
+
+        return text.ToString();
+    }
+}

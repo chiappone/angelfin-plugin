@@ -1,0 +1,244 @@
+using System.Collections.Generic;
+using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Pipeline;
+using Xunit;
+
+namespace AngelFin.Plugin.Tests.Generation.Pipeline;
+
+/// <summary>
+/// Contract tests for the deterministic, spoiler-free filtered-content
+/// summary generated from final normalized draft entries.
+/// </summary>
+public sealed class FilteredContentSummaryTests
+{
+    private static FilterEntry Entry(
+        string action,
+        string category,
+        string? subcategory = null,
+        int severity = 0,
+        string? label = null) => new()
+    {
+        StartMs = 0,
+        EndMs = 1_000,
+        RecommendedAction = action,
+        Category = category,
+        Subcategory = subcategory,
+        Severity = severity,
+        Label = label
+    };
+
+    [Fact]
+    public void MatchingFixture_ProducesContractExample()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", 2),
+            Entry("mute", "language", "profanity", 3),
+            Entry("mute", "language", "profanity", 4),
+            Entry("skip", "violence", severity: 3),
+            Entry("skip", "violence", severity: 4),
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            "The filter recommends muting 3 instances of strong language and skipping 2 segments involving violence. The highest recorded severity is 4/5.",
+            summary);
+    }
+
+    [Fact]
+    public void SingularGrammar_IsUsedForSinglePhrases()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", 2),
+            Entry("skip", "violence", severity: 3),
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance of strong language and skipping 1 segment involving violence. The highest recorded severity is 3/5.",
+            summary);
+    }
+
+    [Fact]
+    public void EmptyEntries_ReportNoRecommendations_NotSafety()
+    {
+        var withVision = FilteredContentSummaryBuilder.Build(new List<FilterEntry>(), hasVision: true);
+
+        Assert.Equal("The filter does not recommend any mutes or skips.", withVision);
+        Assert.DoesNotContain("safe", withVision, System.StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("complete", withVision, System.StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("severity", withVision, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void EmptyEntries_NoVision_AppendsSubtitleOnlyLimitation()
+    {
+        var summary = FilteredContentSummaryBuilder.Build(new List<FilterEntry>(), hasVision: false);
+
+        Assert.Equal(
+            "The filter does not recommend any mutes or skips. This summary is based on subtitles only; visual content was not analyzed.",
+            summary);
+        Assert.DoesNotContain("safe", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void MixedCategoriesAndSubtypes_UsesClosedTaxonomyInCanonicalOrder()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "misc", "frightening-intense", 2),
+            Entry("skip", "substances", "smoking", 2),
+            Entry("skip", "substances", "alcohol", 1),
+            Entry("skip", "violence", "graphic violence", 5),
+            Entry("skip", "sexNudity", "sexual", 4),
+            Entry("skip", "sexNudity", "nudity", 3),
+            Entry("mute", "language", "mild", 1),
+            Entry("mute", "language", "profanity", 4),
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance of strong language and 1 instance of mild language, and skipping 1 segment involving nudity, 1 segment involving sexual content, 1 segment involving graphic violence, 1 segment involving alcohol, 1 segment involving smoking, and 1 segment involving frightening or intense scenes. The highest recorded severity is 5/5.",
+            summary);
+    }
+
+    [Fact]
+    public void MaliciousLabelsAndUnmappedSubcategories_NeverLeakRawText()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "<script>alert(1)</script> explicit word f***", 3,
+                "<img src=x onerror=alert(1)>"),
+            Entry("skip", "violence", "gunfire", 4, "GRAPHIC EXPLICIT PLOT SPOILER"),
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance of objectionable language and skipping 1 segment involving violence. The highest recorded severity is 4/5.",
+            summary);
+        foreach (var forbidden in new[] { "script", "alert", "img", "GRAPHIC", "f***", "SPOILER", "<", ">" })
+        {
+            Assert.DoesNotContain(forbidden, summary, System.StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public void ProfanityAlias_MapsToStrongLanguage_WithoutQuotingEntryLabel()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", 4, "f*** explicit label")
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance of strong language. The highest recorded severity is 4/5.",
+            summary);
+        Assert.DoesNotContain("f***", summary, System.StringComparison.Ordinal);
+        Assert.DoesNotContain("explicit label", summary, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NoVision_AppendsSubtitleOnlyLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", 3)
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance of strong language. The highest recorded severity is 3/5. This summary is based on subtitles only; visual content was not analyzed.",
+            summary);
+        Assert.DoesNotContain("complete", summary, System.StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("safe", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void WithVision_DoesNotClaimSubtitleOnlyLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "violence", "violence", 3)
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void UnknownSeverity_IsOmitted()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", severity: 0)
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal("The filter recommends muting 1 instance of strong language.", summary);
+        Assert.DoesNotContain("severity", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Build_IsOrderIndependentDeterministic()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", 4),
+            Entry("skip", "violence", "violence", 4),
+            Entry("mute", "language", "mild", 2),
+        };
+        var reversed = new List<FilterEntry>(entries);
+        reversed.Reverse();
+
+        Assert.Equal(
+            FilteredContentSummaryBuilder.Build(entries, hasVision: true),
+            FilteredContentSummaryBuilder.Build(reversed, hasVision: true));
+    }
+
+    [Fact]
+    public void LongSummary_StaysWithin600Characters_AndNonBlank()
+    {
+        var entries = new List<FilterEntry>();
+        string[] categories = ["language", "sexNudity", "violence", "substances", "misc"];
+        string?[] subtypes =
+        [
+            "profanity", "mild", "religious profanity", "sexual language", "slurs",
+            "nudity", "sexual",
+            "violence", "graphic violence", "gore",
+            "alcohol", "drugs", "smoking",
+            "frightening-intense", "other"
+        ];
+        foreach (var category in categories)
+        {
+            foreach (var sub in subtypes)
+            {
+                // Only add subtypes that belong to the category in the taxonomy.
+                var belongs =
+                    (category == "language" && sub is "profanity" or "mild" or "religious profanity" or "sexual language" or "slurs") ||
+                    (category == "sexNudity" && sub is "nudity" or "sexual") ||
+                    (category == "violence" && sub is "violence" or "graphic violence" or "gore") ||
+                    (category == "substances" && sub is "alcohol" or "drugs" or "smoking") ||
+                    (category == "misc" && sub is "frightening-intense" or "other");
+                if (!belongs) continue;
+                entries.Add(Entry("mute", category, sub, 5));
+                entries.Add(Entry("skip", category, sub, 5));
+            }
+        }
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+
+        Assert.False(string.IsNullOrWhiteSpace(summary));
+        Assert.True(summary.Length <= 600, $"summary length {summary.Length} exceeds 600");
+        Assert.StartsWith("The filter recommends ", summary, System.StringComparison.Ordinal);
+    }
+}

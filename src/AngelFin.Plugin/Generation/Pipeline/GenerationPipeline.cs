@@ -347,7 +347,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
             {
                 Mute = entries.Count(e => string.Equals(e.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase)),
                 Skip = entries.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase))
-            }
+            },
+            FilteredContentSummary = FilteredContentSummaryBuilder.Build(entries, vision)
         };
     }
 

@@ -115,7 +115,8 @@ One portable JSON contract. A logical filter has a stable identity; each publish
       "model": "configured-model",
       "generatedAt": "2026-11-27T12:00:00Z"
     },
-    "counts": { "mute": 0, "skip": 1 }
+    "counts": { "mute": 0, "skip": 1 },
+    "filteredContentSummary": "The filter recommends skipping 1 segment involving nudity. The highest recorded severity is 3/5."
   }
 }
 ```
@@ -157,6 +158,8 @@ A TMDB/IMDb ID identifies a work, not a particular timeline. Theatrical, extende
 Coverage per category: `notAnalyzed`, `partial`, or `complete` (the declared analysis scope, not a guarantee of detection). Record method, sampling interval and analysis limitations in provenance as available. A 10-second visual sweep can miss short scenes; zero detections do not establish that a movie is safe.
 
 Sources: `wordlist`, `llm`, `vision-confirm`, `vision-sweep`, `manual`, `imported`. Keep generation method, entry review, full-timeline review, edition match and moderator verification separate. Verification is revision-specific. Human review can outperform automated generation; do not rank filters solely by pipeline type.
+
+Optional `meta.filteredContentSummary` is a plain nonblank string of at most 600 characters generated deterministically offline once from the final normalized draft entries. It summarizes categories/actions with a closed safe taxonomy, never quotes labels, words, paths or evidence, omits unknown severity, discloses subtitle-only analysis when no vision stage ran, and is absent on legacy documents. An empty filter reports that no mutes or skips are recommended — not that content is safe.
 
 ### 3.5 Revisions and composition
 

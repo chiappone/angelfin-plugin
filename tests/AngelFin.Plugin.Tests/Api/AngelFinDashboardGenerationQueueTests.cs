@@ -57,8 +57,35 @@ public sealed class AngelFinDashboardGenerationQueueTests : IDisposable
             NullLogger.Instance, new FilterLoadOptions { FilterDataDirectory = _filterDir });
     }
 
+    private void SeedJobWithDraft(
+        string draftJson,
+        GenerationJobStatus status,
+        string? localFilterId = null)
+    {
+        var store = new GenerationConfigStore(_generationDir, _ => { });
+        store.Save(new GenerationConfig { GenerationEnabled = true });
+        var queue = new GenerationJobQueue(_generationDir, store, new FakeTimeProvider(), _ => { });
+        var (job, created) = queue.Enqueue(
+            new GenerationJobRequest("a1b2c3d4e5f60718293a4b5c6d7e8f90", null, ["language"]), "fp1");
+        Assert.True(created);
+        var draftPath = Path.Combine(_dir, "draft.json");
+        File.WriteAllText(draftPath, draftJson);
+        queue.Update(job! with
+        {
+            Status = status,
+            DraftPath = draftPath,
+            LocalFilterId = localFilterId
+        });
+        AngelFinRuntime.GenerationDirectory = _generationDir;
+        AngelFinRuntime.Filters = new FilterLoader(
+            NullLogger.Instance, new FilterLoadOptions { FilterDataDirectory = _filterDir });
+    }
+
     private static string DashboardHtml() =>
         (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
+
+    private static string GenerateHtml() =>
+        (new AngelFinDashboardController().Generate() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
 
     [Fact]
     public void QueueTable_ShowsLocalFilterIdUnderTitle()
@@ -94,5 +121,68 @@ public sealed class AngelFinDashboardGenerationQueueTests : IDisposable
 
         Assert.DoesNotContain("deploy failed", html);
         Assert.DoesNotContain("flt_fight_club", html);
+    }
+
+    private const string DraftWithSummaryJson = """
+        {"schemaVersion":1,"work":{"title":"Synthetic Fixture Movie","year":2026,"mediaType":"movie"},
+         "edition":{"runtimeMs":5000000},
+         "meta":{"description":"Generated in-plugin from subtitles — no vision analysis.",
+                 "counts":{"mute":2,"skip":0},
+                 "method":{"vision":false,"subtitles":true,"llm":false},
+                 "filteredContentSummary":"The filter recommends muting 2 instances of strong language. <script>alert('x')</script> & more"},
+         "entries":[{"startMs":880,"endMs":2120,"recommendedAction":"mute","category":"language",
+           "subcategory":"profanity","severity":2,"label":"x","provenance":{"source":"wordlist","reviewed":false}}]}
+        """;
+
+    private const string LegacyDraftWithoutSummaryJson = """
+        {"schemaVersion":1,"work":{"title":"Legacy Fixture Movie","year":2001,"mediaType":"movie"},
+         "edition":{"runtimeMs":5000000},
+         "meta":{"description":"Generated in-plugin from subtitles — no vision analysis.",
+                 "counts":{"mute":1,"skip":0},
+                 "method":{"vision":false,"subtitles":true,"llm":false}},
+         "entries":[{"startMs":1000,"endMs":2000,"recommendedAction":"mute","category":"language",
+           "subcategory":"profanity","severity":2,"label":"x","provenance":{"source":"wordlist","reviewed":false}}]}
+        """;
+
+    [Fact]
+    public void QueueTable_CompletedJob_ShowsFilteredContentSummary_TextSafe()
+    {
+        SeedJobWithDraft(DraftWithSummaryJson, GenerationJobStatus.Completed, "flt_synthetic_fixture_movie_2026");
+
+        foreach (var html in new[] { DashboardHtml(), GenerateHtml() })
+        {
+            Assert.Contains("<div class='gen-summary'>", html);
+            Assert.Contains("The filter recommends muting 2 instances of strong language.", html);
+            Assert.Contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; more", html);
+            Assert.DoesNotContain("<script>alert('x')</script>", html);
+        }
+
+        var css = (new AngelFinDashboardController().Styles() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
+        Assert.Contains(".gen-summary", css);
+    }
+
+    [Fact]
+    public void QueueTable_LegacyCompletedJobWithoutSummary_ShowsNoSummaryBlock()
+    {
+        SeedJobWithDraft(LegacyDraftWithoutSummaryJson, GenerationJobStatus.Completed);
+
+        var html = DashboardHtml();
+
+        Assert.DoesNotContain("gen-summary", html);
+        Assert.DoesNotContain("filteredContentSummary", html);
+        Assert.Contains("completed", html);
+    }
+
+    [Theory]
+    [InlineData(GenerationJobStatus.Failed)]
+    [InlineData(GenerationJobStatus.Cancelled)]
+    public void QueueTable_FailedOrCancelledJob_DoesNotShowSummary(GenerationJobStatus status)
+    {
+        SeedJobWithDraft(DraftWithSummaryJson, status);
+
+        var html = DashboardHtml();
+
+        Assert.DoesNotContain("gen-summary", html);
+        Assert.DoesNotContain("The filter recommends muting 2 instances of strong language.", html);
     }
 }

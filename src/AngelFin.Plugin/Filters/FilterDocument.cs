@@ -155,6 +155,15 @@ public sealed class FilterMeta
     /// </summary>
     [JsonPropertyName("method")]
     public FilterMethod? Method { get; set; }
+
+    /// <summary>
+    /// Optional deterministic, spoiler-free plain-English summary of the
+    /// filter's final entries (≤600 characters). Generated offline once at
+    /// draft assembly from normalized entries; absent on legacy documents.
+    /// </summary>
+    [JsonPropertyName("filteredContentSummary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FilteredContentSummary { get; set; }
 }
 
 /// <summary>Draft/provenance method disclosure (subtitles-only vs vision).</summary>

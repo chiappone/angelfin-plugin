@@ -151,4 +151,19 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.True(method.VisionSweep);
         Assert.DoesNotContain("no vision analysis", doc.Meta.Description);
     }
+
+    [Fact]
+    public async Task Draft_WithTrickplay_SummaryDoesNotClaimSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore();
+        var pipeline = NewLlmPipeline(store, Dir, new FakeSubtitleAcquisition(TestSrt));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
 }

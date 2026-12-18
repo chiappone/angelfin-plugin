@@ -75,6 +75,7 @@ footer.foot{padding:10px 14px;text-align:center;font-size:10.5px;color:var(--e-d
 #gen-search-results{margin-top:8px}
 #gen-search-results table{margin-top:2px}
 #gen-search-results .btn{font-size:11px;padding:3px 10px}
+.gen-summary{color:var(--e-dim);font-size:11px;line-height:1.45;margin-top:4px;max-width:440px}
 
 /* Browse Community card — search row reuses .gen-search; install-by-ID paste
  * row; results region. */

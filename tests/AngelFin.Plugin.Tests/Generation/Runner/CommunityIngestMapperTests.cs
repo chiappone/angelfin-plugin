@@ -96,4 +96,32 @@ public sealed class CommunityIngestMapperTests
         Assert.False(ok);
         Assert.Contains("JSON", error);
     }
+
+    [Fact]
+    public void LegacyDraftWithoutSummary_MapsWithoutAddingFilteredContentSummary()
+    {
+        const string legacyDraft = """
+            {"schemaVersion":1,"filterId":"","work":{"title":"Legacy Movie","year":2001,"mediaType":"Video"},
+             "edition":{"runtimeMs":6000000},
+             "meta":{"description":"Generated in-plugin from subtitles — no vision analysis.",
+                     "counts":{"mute":1,"skip":0},
+                     "method":{"vision":false,"subtitles":true,"llm":false}},
+             "entries":[{"startMs":1000,"endMs":2000,"recommendedAction":"mute","category":"language",
+               "subcategory":"profanity","severity":2,"label":"x","provenance":{"source":"wordlist","reviewed":false}}]}
+            """;
+        var item = new GenerationItemInfo(
+            "legacy-item", "Legacy Movie", 2001, "Video", 6000000,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "555369" });
+
+        var ok = CommunityIngestMapper.TryBuildIngestDocument(legacyDraft, item, out var json, out var error);
+
+        Assert.True(ok, error);
+        using var doc = JsonDocument.Parse(json);
+        var meta = doc.RootElement.GetProperty("meta");
+        Assert.False(meta.TryGetProperty("filteredContentSummary", out _));
+        Assert.Equal("Generated in-plugin from subtitles — no vision analysis.", meta.GetProperty("description").GetString());
+        Assert.Equal(1, meta.GetProperty("counts").GetProperty("mute").GetInt32());
+        Assert.False(meta.GetProperty("method").GetProperty("vision").GetBoolean());
+        Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+    }
 }
