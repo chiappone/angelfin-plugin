@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.76.0",
+        "changelog": "v0.4.76.0: bound subtitlecat per-page last-resort fallback",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.76.0/AngelFin_0.4.76.0.zip",
+        "checksum": "7AD6A6A77DFB81296B742E6DDB226273",
+        "timestamp": "2026-12-18T15:50:09Z"
+      },
+      {
         "version": "0.4.75.0",
         "changelog": "v0.4.75.0: subtitlecat \u2014 idempotent detail URLs, -orig.srt originals, per-page candidate fallback",
         "targetAbi": "12.4.0.0",
