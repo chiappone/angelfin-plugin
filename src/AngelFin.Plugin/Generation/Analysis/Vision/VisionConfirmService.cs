@@ -332,7 +332,7 @@ public sealed class VisionConfirmService
         {
             using var doc = JsonDocument.Parse(span);
             return doc.RootElement.ValueKind == JsonValueKind.Object &&
-                   !HasErrorPayload(doc.RootElement) &&
+                   !VisionReplyScan.HasMeaningfulJsonError(doc.RootElement) &&
                    HasRecognizableContentField(doc.RootElement);
         }
         catch (JsonException)
@@ -345,55 +345,23 @@ public sealed class VisionConfirmService
         }
     }
 
-    private static bool HasErrorPayload(JsonElement root)
+    private static bool HasRecognizableMalformedVerdict(string span)
     {
-        foreach (var property in root.EnumerateObject())
+        var properties = VisionReplyScan.ReadTopLevelProperties(span);
+        if (VisionReplyScan.HasMeaningfulRawError(properties))
         {
-            if (!property.Name.Equals("error", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
+            return false;
+        }
 
-            var value = property.Value;
-            if (value.ValueKind is JsonValueKind.Null or JsonValueKind.False)
+        foreach (var property in properties)
+        {
+            if (IsContentFieldName(property.Name) && IsBooleanOrNumericLiteral(property.RawValue))
             {
-                continue;
+                return true;
             }
-
-            if (value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(value.GetString()))
-            {
-                continue;
-            }
-
-            return true;
         }
 
         return false;
-    }
-
-    private static bool HasRecognizableMalformedVerdict(string span)
-    {
-        var recognized = false;
-        var errorPayload = false;
-        foreach (var property in VisionReplyScan.ReadTopLevelProperties(span))
-        {
-            if (property.Name.Equals("error", StringComparison.OrdinalIgnoreCase))
-            {
-                if (IsMeaningfulRawValue(property.RawValue))
-                {
-                    errorPayload = true;
-                }
-
-                continue;
-            }
-
-            if (IsContentFieldName(property.Name) && IsBooleanOrNumericLiteral(property.RawValue))
-            {
-                recognized = true;
-            }
-        }
-
-        return recognized && !errorPayload;
     }
 
     private static bool IsContentFieldName(string name) =>
@@ -411,24 +379,6 @@ public sealed class VisionConfirmService
         }
 
         return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
-    }
-
-    private static bool IsMeaningfulRawValue(string raw)
-    {
-        var value = raw.Trim();
-        if (value.Length == 0 || value.Equals("null", StringComparison.OrdinalIgnoreCase) ||
-            value.Equals("false", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        if (value.Length >= 2 &&
-            ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
-        {
-            return value[1..^1].Trim().Length > 0;
-        }
-
-        return true;
     }
 
     private static string? ExtractVerdictSpan(string? reply)

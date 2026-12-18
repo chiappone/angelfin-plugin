@@ -21,6 +21,9 @@ internal static class FilteredContentSummaryBuilder
     private const string SubtitleOnlyLimitation =
         "This summary is based on subtitles only; visual content was not analyzed.";
 
+    private const string VisionUnverifiedLimitation =
+        "Visual analysis could not be verified.";
+
     private sealed record SubtypeDef(string Noun, string[] Aliases);
 
     private sealed record CategoryDef(string Id, string BroadNoun, SubtypeDef[] Subtypes);
@@ -183,9 +186,11 @@ internal static class FilteredContentSummaryBuilder
 
     /// <summary>
     /// Builds the summary from the final draft entries. <paramref name="hasVision"/>
-    /// reflects whether visual analysis actually succeeded (a parsed confirm
-    /// verdict or an analyzed sweep sheet); when false the result explicitly
-    /// discloses the subtitle-only limitation.
+    /// reflects whether persisted artifacts prove visual analysis actually
+    /// succeeded. When it did not, the limitation is three-state: a neutral
+    /// "could not be verified" note if any final entry is vision-derived
+    /// (provenance source <c>vision-sweep</c>/<c>vision-confirm</c>), otherwise
+    /// the subtitle-only disclosure for subtitle-derived recommendations.
     /// </summary>
     internal static string Build(IReadOnlyList<FilterEntry> entries, bool hasVision)
     {
@@ -205,13 +210,33 @@ internal static class FilteredContentSummaryBuilder
         return result.Length <= MaxLength ? result : result[..MaxLength];
     }
 
+    private static bool IsVisionDerived(FilterEntry entry)
+    {
+        var source = entry.Provenance?.Source;
+        return string.Equals(source, "vision-sweep", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(source, "vision-confirm", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ComposeLimitation(IReadOnlyList<FilterEntry> entries, bool hasVision)
+    {
+        if (hasVision)
+        {
+            return string.Empty;
+        }
+
+        return entries.Any(IsVisionDerived)
+            ? VisionUnverifiedLimitation
+            : SubtitleOnlyLimitation;
+    }
+
     private static string Compose(IReadOnlyList<FilterEntry> entries, bool hasVision, bool forceBroad)
     {
         var groups = BuildGroups(entries, forceBroad);
+        var limitation = ComposeLimitation(entries, hasVision);
         if (groups.Count == 0)
         {
             var empty = "The filter does not recommend any mutes or skips.";
-            return hasVision ? empty : empty + " " + SubtitleOnlyLimitation;
+            return limitation.Length == 0 ? empty : empty + " " + limitation;
         }
 
         var sentence = new StringBuilder("The filter recommends ");
@@ -256,9 +281,9 @@ internal static class FilteredContentSummaryBuilder
                 .Append("/5.");
         }
 
-        if (!hasVision)
+        if (limitation.Length > 0)
         {
-            sentence.Append(' ').Append(SubtitleOnlyLimitation);
+            sentence.Append(' ').Append(limitation);
         }
 
         return sentence.ToString();
@@ -368,7 +393,7 @@ internal static class FilteredContentSummaryBuilder
         return -1;
     }
 
-    private static string ComposeCompact(IReadOnlyList<FilterEntry> entries, bool hasVision)
+    internal static string ComposeCompact(IReadOnlyList<FilterEntry> entries, bool hasVision)
     {
         var mutes = entries.Count(e => NormalizeActionOrder(e.RecommendedAction) == 0);
         var skips = entries.Count(e => NormalizeActionOrder(e.RecommendedAction) == 1);
@@ -385,9 +410,10 @@ internal static class FilteredContentSummaryBuilder
         }
 
         text.Append(parts.Count == 0 ? "no mutes or skips" : JoinPhrases(parts)).Append('.');
-        if (!hasVision)
+        var limitation = ComposeLimitation(entries, hasVision);
+        if (limitation.Length > 0)
         {
-            text.Append(' ').Append(SubtitleOnlyLimitation);
+            text.Append(' ').Append(limitation);
         }
 
         return text.ToString();

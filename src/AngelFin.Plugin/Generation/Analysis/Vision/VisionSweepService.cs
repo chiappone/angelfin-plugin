@@ -346,7 +346,7 @@ public sealed class VisionSweepService
         {
             using var doc = JsonDocument.Parse(span);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
-                HasMeaningfulJsonError(doc.RootElement))
+                VisionReplyScan.HasMeaningfulJsonError(doc.RootElement))
             {
                 return false;
             }
@@ -381,12 +381,9 @@ public sealed class VisionSweepService
     private static bool HasRecognizableMalformedSweepResult(string span)
     {
         var properties = VisionReplyScan.ReadTopLevelProperties(span);
-        foreach (var property in properties)
+        if (VisionReplyScan.HasMeaningfulRawError(properties))
         {
-            if (IsErrorPropertyName(property.Name) && IsMeaningfulRawValue(property.RawValue))
-            {
-                return false;
-            }
+            return false;
         }
 
         foreach (var property in properties)
@@ -410,64 +407,38 @@ public sealed class VisionSweepService
             return false;
         }
 
-        var inner = value[1..^1];
-        if (inner.Trim().Length == 0)
+        // Validate the ISOLATED hits value as a structured JSON array using
+        // the same direct-element checks as the valid-JSON path. This rejects
+        // nested arrays such as {hits: [[null, {hit}]]}. If the isolated array
+        // is not parseable JSON (e.g. unescaped quotes), conservatively do
+        // not credit it as verified evidence rather than widening a scanner.
+        try
         {
-            return true;
-        }
+            using var doc = JsonDocument.Parse(value);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
 
-        foreach (var element in ExtractDirectArrayObjects(inner))
-        {
-            if (HitObject.IsMatch(element))
+            if (doc.RootElement.GetArrayLength() == 0)
             {
                 return true;
             }
-        }
 
-        return false;
-    }
-
-    private static IEnumerable<string> ExtractDirectArrayObjects(string inner)
-    {
-        var depth = 0;
-        var start = -1;
-        for (var i = 0; i < inner.Length; i++)
-        {
-            var c = inner[i];
-            if (c == '{')
+            foreach (var element in doc.RootElement.EnumerateArray())
             {
-                if (depth == 0 && IsDirectArrayElementStart(inner, i))
+                if (IsRecognizableHitElement(element))
                 {
-                    start = i;
-                }
-
-                depth++;
-            }
-            else if (c == '}' && depth > 0)
-            {
-                depth--;
-                if (depth == 0 && start >= 0)
-                {
-                    yield return inner[start..(i + 1)];
-                    start = -1;
+                    return true;
                 }
             }
-        }
-    }
 
-    private static bool IsDirectArrayElementStart(string inner, int index)
-    {
-        for (var j = index - 1; j >= 0; j--)
+            return false;
+        }
+        catch (JsonException)
         {
-            if (char.IsWhiteSpace(inner[j]))
-            {
-                continue;
-            }
-
-            return inner[j] == ',';
+            return false;
         }
-
-        return true;
     }
 
     private static bool IsRecognizableHitElement(JsonElement element)
@@ -495,66 +466,6 @@ public sealed class VisionSweepService
         }
 
         return true;
-    }
-
-    private static bool HasMeaningfulJsonError(JsonElement root)
-    {
-        foreach (var property in root.EnumerateObject())
-        {
-            if (IsErrorPropertyName(property.Name) && IsMeaningfulJsonValue(property.Value))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsErrorPropertyName(string name) =>
-        name.Equals("error", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("errors", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsMeaningfulJsonValue(JsonElement value)
-    {
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.Null:
-            case JsonValueKind.False:
-                return false;
-            case JsonValueKind.String:
-                return !string.IsNullOrWhiteSpace(value.GetString());
-            case JsonValueKind.Array:
-                return value.GetArrayLength() > 0;
-            case JsonValueKind.Object:
-                foreach (var _ in value.EnumerateObject())
-                {
-                    return true;
-                }
-
-                return false;
-            default:
-                return true;
-        }
-    }
-
-    private static bool IsMeaningfulRawValue(string raw)
-    {
-        var value = raw.Trim();
-        if (value.Length == 0 ||
-            value.Equals("null", StringComparison.OrdinalIgnoreCase) ||
-            value.Equals("false", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        if (value.Length >= 2 &&
-            ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
-        {
-            return value[1..^1].Trim().Length > 0;
-        }
-
-        var compact = new string(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
-        return compact is not ("[]" or "{}");
     }
 
     private static int ClampDimension(string raw, int max)

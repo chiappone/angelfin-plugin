@@ -16,7 +16,8 @@ public sealed class FilteredContentSummaryTests
         string category,
         string? subcategory = null,
         int severity = 0,
-        string? label = null) => new()
+        string? label = null,
+        string? source = null) => new()
     {
         StartMs = 0,
         EndMs = 1_000,
@@ -24,7 +25,8 @@ public sealed class FilteredContentSummaryTests
         Category = category,
         Subcategory = subcategory,
         Severity = severity,
-        Label = label
+        Label = label,
+        Provenance = source is null ? null : new ProvenanceInfo { Source = source }
     };
 
     [Fact]
@@ -251,6 +253,99 @@ public sealed class FilteredContentSummaryTests
         var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
 
         Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("vision-sweep")]
+    [InlineData("vision-confirm")]
+    public void VisionDerivedEntries_UnverifiedVisualAnalysis_UsesNeutralLimitation(string source)
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "violence", "violence", severity: 4, source: source)
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            summary);
+        Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("visual content was not analyzed", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SubtitleDerivedEntries_UnverifiedAnalysis_KeepSubtitleOnlyLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("mute", "language", "profanity", severity: 3, source: "llm")
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: false);
+
+        Assert.Equal(
+            "The filter recommends muting 1 instance of strong language. The highest recorded severity is 3/5. This summary is based on subtitles only; visual content was not analyzed.",
+            summary);
+    }
+
+    [Fact]
+    public void VisionDerivedEntries_VerifiedVisualAnalysis_OmitLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "violence", "violence", severity: 4, source: "vision-sweep")
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment involving violence. The highest recorded severity is 4/5.",
+            summary);
+    }
+
+    [Fact]
+    public void ComposeCompact_VisionDerivedEntryWithoutVerifiedAnalysis_UsesNeutralLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "violence", "violence", severity: 4, source: "vision-sweep")
+        };
+
+        var summary = FilteredContentSummaryBuilder.ComposeCompact(entries, hasVision: false);
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment. Visual analysis could not be verified.",
+            summary);
+        Assert.DoesNotContain("subtitles only", summary, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ComposeCompact_SubtitleDerivedEntry_KeepsSubtitleOnlyLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "violence", "violence", severity: 4, source: "llm")
+        };
+
+        var summary = FilteredContentSummaryBuilder.ComposeCompact(entries, hasVision: false);
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment. This summary is based on subtitles only; visual content was not analyzed.",
+            summary);
+    }
+
+    [Fact]
+    public void ComposeCompact_VerifiedVision_OmitLimitation()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "violence", "violence", severity: 4, source: "vision-sweep")
+        };
+
+        Assert.Equal(
+            "The filter recommends skipping 1 segment.",
+            FilteredContentSummaryBuilder.ComposeCompact(entries, hasVision: true));
     }
 
     [Fact]

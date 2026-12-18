@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace AngelFin.Plugin.Generation.Analysis.Vision;
 
 /// <summary>
@@ -12,6 +14,92 @@ namespace AngelFin.Plugin.Generation.Analysis.Vision;
 internal static class VisionReplyScan
 {
     internal readonly record struct RawProperty(string Name, string RawValue);
+
+    /// <summary>
+    /// Shared error-property rule for confirm and sweep disclosure: both
+    /// <c>error</c> and <c>errors</c> count, in either property order.
+    /// </summary>
+    internal static bool IsErrorPropertyName(string name) =>
+        name.Equals("error", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("errors", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when a JSON object carries a meaningful top-level error payload.
+    /// Null, false, blank strings, empty arrays and empty objects are treated
+    /// as non-errors (e.g. a clean result with <c>"errors":[]</c>).
+    /// </summary>
+    internal static bool HasMeaningfulJsonError(JsonElement root)
+    {
+        foreach (var property in root.EnumerateObject())
+        {
+            if (IsErrorPropertyName(property.Name) && IsMeaningfulJsonValue(property.Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Same error rule over leniently-scanned raw top-level properties, for
+    /// replies that are not valid JSON.
+    /// </summary>
+    internal static bool HasMeaningfulRawError(IReadOnlyList<RawProperty> properties)
+    {
+        foreach (var property in properties)
+        {
+            if (IsErrorPropertyName(property.Name) && IsMeaningfulRawValue(property.RawValue))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsMeaningfulJsonValue(JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Null:
+            case JsonValueKind.False:
+                return false;
+            case JsonValueKind.String:
+                return !string.IsNullOrWhiteSpace(value.GetString());
+            case JsonValueKind.Array:
+                return value.GetArrayLength() > 0;
+            case JsonValueKind.Object:
+                foreach (var _ in value.EnumerateObject())
+                {
+                    return true;
+                }
+
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    private static bool IsMeaningfulRawValue(string raw)
+    {
+        var value = raw.Trim();
+        if (value.Length == 0 ||
+            value.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (value.Length >= 2 &&
+            ((value[0] == '"' && value[^1] == '"') || (value[0] == '\'' && value[^1] == '\'')))
+        {
+            return value[1..^1].Trim().Length > 0;
+        }
+
+        var compact = new string(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        return compact is not ("[]" or "{}");
+    }
 
     /// <summary>
     /// First '{' through last '}' of the reply, or null when no non-empty

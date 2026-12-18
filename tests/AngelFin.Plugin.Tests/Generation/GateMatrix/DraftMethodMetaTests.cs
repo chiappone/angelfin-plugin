@@ -309,7 +309,8 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     [InlineData("{hits: [], error: \"image unavailable\"}")]
     [InlineData("{error: \"image unavailable\", hits: []}")]
     [InlineData("{\"errors\":[\"image unavailable\"],\"hits\":[]}")]
-    [InlineData("{\"hits\":[null],\"example\":{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}}")]
+    [InlineData("{errors: [\"image unavailable\"], hits: []}")]
+    [InlineData("{hits: [], errors: [\"image unavailable\"]}")]
     public async Task Draft_SweepOnlyNonEvidenceReply_KeepsSubtitleOnlyLimitation(string visionReply)
     {
         WriteTrickplay();
@@ -329,8 +330,36 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
     }
 
+    [Theory]
+    [InlineData("{\"hits\":[null],\"example\":{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}}")]
+    [InlineData("{hits: [[null, {\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]]}")]
+    public async Task Draft_SweepReplyWithUntrustedHit_KeepsVisionDerivedEntryAndUsesNeutralLimitation(
+        string visionReply)
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(visionReply));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var visionEntry = Assert.Single(doc.Entries, e => e.Provenance?.Source == "vision-sweep");
+        Assert.Equal("violence", visionEntry.Category);
+        Assert.Equal("skip", visionEntry.RecommendedAction);
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("visual content was not analyzed", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
+    }
+
     [Fact]
-    public async Task Draft_SweepOnlyWrappedHit_KeepsFinalEntryAndSubtitleOnlyLimitation()
+    public async Task Draft_SweepOnlyWrappedHit_KeepsFinalEntryAndUsesNeutralVerificationLimitation()
     {
         WriteTrickplay();
         var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
@@ -347,8 +376,11 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         Assert.Equal(0, visionEntry.StartMs);
         Assert.Equal(7000, visionEntry.EndMs);
         Assert.Equal("[VISION v0.90] test", visionEntry.Label);
-        Assert.Contains("skipping 1 segment involving violence", doc.Meta!.FilteredContentSummary!);
-        Assert.Contains("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("visual content was not analyzed", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
         using var stats = JsonDocument.Parse(
             File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
         Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
@@ -427,6 +459,9 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     [InlineData("{no_nudity: false}")]
     [InlineData("{error: \"Image unavailable; expected violence: false\"}")]
     [InlineData("{\"error\":\"image unavailable\",\"violence\":false}")]
+    [InlineData("{\"errors\":[\"image unavailable\"],\"violence\":false}")]
+    [InlineData("{errors: [\"image unavailable\"], violence: false}")]
+    [InlineData("{violence: false, errors: [\"image unavailable\"]}")]
     public async Task Draft_ConfirmOnlyNonVerdictReply_KeepsSubtitleOnlyLimitation(
         string visionReply)
     {

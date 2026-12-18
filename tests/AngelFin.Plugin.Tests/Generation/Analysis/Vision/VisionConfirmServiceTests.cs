@@ -119,6 +119,9 @@ public sealed class VisionConfirmServiceTests : IDisposable
     [InlineData("{no_nudity: false}", 0, 0, 1)]
     [InlineData("{error: \"Image unavailable; expected violence: false\"}", 0, 0, 1)]
     [InlineData("{\"error\":\"image unavailable\",\"violence\":false}", 0, 0, 1)]
+    [InlineData("{\"errors\":[\"image unavailable\"],\"violence\":false}", 0, 0, 1)]
+    [InlineData("{errors: [\"image unavailable\"], violence: false}", 0, 0, 1)]
+    [InlineData("{violence: false, errors: [\"image unavailable\"]}", 0, 0, 1)]
     public async Task Confirm_NonVerdictReply_DoesNotCountAsAnalyzedWindow(
         string reply, int expectedConfirmed, int expectedDropped, int expectedUnverified)
     {
@@ -147,6 +150,8 @@ public sealed class VisionConfirmServiceTests : IDisposable
     [InlineData("{\"nudity\": true, \"sexual\": false, \"violence\": false}", 0, 0, 1)]
     [InlineData("{\"nudity\": true, \"confidence\": 0.9}", 1, 0, 0)]
     [InlineData("Verdict: {nudity: true, sexual: false, violence: false, confidence: 0.9}", 1, 0, 0)]
+    [InlineData("{\"errors\":[],\"violence\":false,\"confidence\":0.9}", 0, 1, 0)]
+    [InlineData("{errors: [], violence: true, confidence: 0.9}", 1, 0, 0)]
     public async Task Confirm_RecognizableVerdict_CountsAsAnalyzedWindow(
         string reply, int expectedConfirmed, int expectedDropped, int expectedUnverified)
     {

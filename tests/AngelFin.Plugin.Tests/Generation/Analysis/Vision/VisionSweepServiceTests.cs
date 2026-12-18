@@ -147,6 +147,8 @@ public sealed class VisionSweepServiceTests : IDisposable
     [InlineData("{\"hits\":[],\"error\":\"image unavailable\"}")]
     [InlineData("{hits: [], error: \"image unavailable\"}")]
     [InlineData("{error: \"image unavailable\", hits: []}")]
+    [InlineData("{errors: [\"image unavailable\"], hits: []}")]
+    [InlineData("{hits: [], errors: [\"image unavailable\"]}")]
     [InlineData("{\"errors\":[\"image unavailable\"],\"hits\":[]}")]
     public async Task SweepWithStats_ErrorReplyWithEmptyHitsArray_KeepsLegacyStatsButIsNotSummaryEvidence(string reply)
     {
@@ -176,6 +178,27 @@ public sealed class VisionSweepServiceTests : IDisposable
 
         // Base lenient parser behaviour (unchanged): the example object matches
         // the per-hit regex and remains a candidate.
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal(0, hit.StartMs);
+        Assert.Equal(4000, hit.EndMs);
+        Assert.Equal("violence", hit.Type);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+    }
+
+    [Fact]
+    public async Task SweepWithStats_NestedArrayHit_KeepsLegacyCandidateButIsNotSummaryEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply("{hits: [[null, {\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]]}");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        // Base lenient parser behaviour (unchanged): the nested hit object
+        // matches the per-hit regex and remains a candidate.
         var hit = Assert.Single(result.Hits);
         Assert.Equal(0, hit.StartMs);
         Assert.Equal(4000, hit.EndMs);
@@ -240,6 +263,8 @@ public sealed class VisionSweepServiceTests : IDisposable
     [InlineData("{error: \"image unavailable\", hits: []}", false)]
     [InlineData("{\"errors\":[\"image unavailable\"],\"hits\":[]}", false)]
     [InlineData("{\"hits\":[null],\"example\":{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}}", false)]
+    [InlineData("{hits: [[null, {\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]]}", false)]
+    [InlineData("{\"hits\":[null,{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}", true)]
     [InlineData("{\"hits\":[\"{\\\"row\\\":1,\\\"col\\\":1,\\\"type\\\":\\\"violence\\\",\\\"confidence\\\":0.9,\\\"desc\\\":\\\"test\\\"}\"]}", false)]
     [InlineData("{\"error\":\"image unavailable\",\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}", false)]
     [InlineData("{\"hits\":null,\"errors\":[]}", false)]
