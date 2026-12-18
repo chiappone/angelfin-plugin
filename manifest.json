@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.77.0",
+        "changelog": "v0.4.77.0: paginate dashboard Filters/Generation tables (25/page), hoist per-row job lookups",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.77.0/AngelFin_0.4.77.0.zip",
+        "checksum": "88D711CE310C4986C8A7884911EC6095",
+        "timestamp": "2026-12-18T21:57:33Z"
+      },
+      {
         "version": "0.4.76.0",
         "changelog": "v0.4.76.0: bound subtitlecat per-page last-resort fallback",
         "targetAbi": "12.4.0.0",
