@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.78.0",
+        "changelog": "v0.4.78.0: remove spoiler-free summary from dashboard Generation Title column",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.78.0/AngelFin_0.4.78.0.zip",
+        "checksum": "0B490B2CC800F2EF1E7499957D23F6B2",
+        "timestamp": "2026-12-18T22:16:09Z"
+      },
+      {
         "version": "0.4.77.0",
         "changelog": "v0.4.77.0: paginate dashboard Filters/Generation tables (25/page), hoist per-row job lookups",
         "targetAbi": "12.4.0.0",
