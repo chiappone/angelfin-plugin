@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.79.0",
+        "changelog": "v0.4.79.0: schema v3 series filter document + loader + series enforcement (series filters wave 1a)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.79.0/AngelFin_0.4.79.0.zip",
+        "checksum": "A55D3D66CD77DA4657F2D79ACD6FED42",
+        "timestamp": "2026-12-18T23:51:17Z"
+      },
+      {
         "version": "0.4.78.0",
         "changelog": "v0.4.78.0: remove spoiler-free summary from dashboard Generation Title column",
         "targetAbi": "12.4.0.0",
