@@ -80,6 +80,16 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     private readonly string? _filterDataDirectory;
     private readonly GenerationDraftDeployer _deployer;
 
+    /// <summary>
+    /// Series generation batch store (series filters wave 1): when present,
+    /// completed jobs that are children of a series batch defer their
+    /// per-job local deploy / Community publish / evidence upload to Wave-2
+    /// batch assembly, and non-terminal batches are rolled up from the queue
+    /// state after each completed job and at the end of every tick. Null
+    /// (legacy wiring/tests) keeps the pre-series behavior unchanged.
+    /// </summary>
+    private readonly SeriesGenerationBatchStore? _seriesBatches;
+
     public GenerationRunnerTask(
         GenerationJobQueue queue,
         IGenerationPipeline pipeline,
@@ -92,7 +102,8 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         IGenerationItemProvisioner? itemProvisioner = null,
         string? filterDataDirectory = null,
         Func<Security.DeviceToken?>? publishTokenResolver = null,
-        ICommunityPublicationStore? publicationStore = null)
+        ICommunityPublicationStore? publicationStore = null,
+        SeriesGenerationBatchStore? seriesBatches = null)
     {
         _queue = queue ?? throw new ArgumentNullException(nameof(queue));
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
@@ -106,6 +117,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         _publishTokenResolver = publishTokenResolver;
         _publicationStore = publicationStore;
         _filterDataDirectory = filterDataDirectory;
+        _seriesBatches = seriesBatches;
         _deployer = new GenerationDraftDeployer(logger);
     }
 
@@ -144,11 +156,21 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         }
 
         var jobsRun = 0;
-        while (_queue.DequeueNext() is { } job)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            jobsRun++;
-            await RunJobAsync(job, progress, cancellationToken).ConfigureAwait(false);
+            while (_queue.DequeueNext() is { } job)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                jobsRun++;
+                await RunJobAsync(job, progress, cancellationToken).ConfigureAwait(false);
+                ReconcileBatches();
+            }
+        }
+        finally
+        {
+            // Roll up series batches after the drain loop (and after every
+            // completed child above), including ticks that dequeued nothing.
+            ReconcileBatches();
         }
 
         if (jobsRun == 0)
@@ -304,6 +326,18 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                     job.JobId,
                     outcome.DraftPath);
 
+                if (_seriesBatches?.FindByChildJobId(job.JobId) is not null)
+                {
+                    // Series batch child job: its draft is a per-episode
+                    // intermediate consumed by Wave-2 batch assembly — skip the
+                    // per-job local deploy, Community publish and evidence
+                    // upload (assembly owns those for series batches).
+                    _logger.LogInformation(
+                        "AngelFin series batch child job {JobId} completed — deferring deploy/publish to batch assembly",
+                        job.JobId);
+                    return;
+                }
+
                 // Local auto-deploy: publish the finished draft into the
                 // plugin's filter data directory so it appears in the Filters
                 // list immediately. Never fails the job — failures are logged
@@ -318,6 +352,48 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 await PublishDraftToCommunityAsync(current, config, outcome.DraftPath, cancellationToken)
                     .ConfigureAwait(false);
             }
+        }
+    }
+
+    /// <summary>
+    /// Rolls up every non-terminal series generation batch from the persisted
+    /// queue job states and persists status changes (never touches terminal
+    /// batches). No-op when no batch store is wired. Best-effort: a
+    /// reconciliation failure must never fail the runner tick.
+    /// </summary>
+    private void ReconcileBatches()
+    {
+        if (_seriesBatches is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var jobs = _queue.Jobs;
+            foreach (var batch in _seriesBatches.Batches)
+            {
+                if (batch.Status is SeriesBatchStatus.Completed or SeriesBatchStatus.Partial or SeriesBatchStatus.Failed)
+                {
+                    continue;
+                }
+
+                var rolled = SeriesGenerationBatchStore.RollUp(jobs, batch.Episodes, batch.BatchId);
+                if (rolled == batch.Status)
+                {
+                    continue;
+                }
+
+                _seriesBatches.Upsert(batch with { Status = rolled, UpdatedUtc = _time.UtcNow });
+                _logger.LogInformation(
+                    "AngelFin series batch {BatchId} status -> {Status}",
+                    batch.BatchId,
+                    rolled);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AngelFin series batch reconciliation failed.");
         }
     }
 

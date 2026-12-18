@@ -52,6 +52,12 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
             msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
                 "AngelFin generation: {Message}", msg)));
 
+        services.AddSingleton(sp => new SeriesGenerationBatchStore(
+            generationDirectory(sp),
+            sp.GetRequiredService<ITimeProvider>(),
+            msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
+                "AngelFin generation: {Message}", msg)));
+
         services.TryAddSingleton<IGenerationPipeline, NotConfiguredGenerationPipeline>();
 
         services.AddSingleton(sp => new GenerationRunnerTask(
@@ -66,7 +72,8 @@ public static class AngelFinGenerationRunnerServiceCollectionExtensions
             sp.GetRequiredService<IGenerationItemProvisioner>(),
             filterDataDirectory?.Invoke(sp),
             publishTokenResolver?.Invoke(sp),
-            publicationStore?.Invoke(sp)));
+            publicationStore?.Invoke(sp),
+            sp.GetRequiredService<SeriesGenerationBatchStore>()));
         services.AddAngelFinScheduledTask<GenerationRunnerTask>();
 
         return services;

@@ -5,8 +5,12 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
+using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Scheduling;
+using AngelFin.Plugin.Tests.Generation.GateMatrix;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AngelFin.Plugin.Tests.Generation.Runner;
@@ -74,7 +78,15 @@ public sealed class GenerationRunnerTaskTests : IDisposable
     private GenerationJobQueue NewQueue(GenerationConfigStore? store = null) =>
         new(_dir, store ?? NewConfigStore(), _time, _ => { });
 
-    private GenerationRunnerTask NewRunner(GenerationJobQueue queue, IGenerationPipeline pipeline, GenerationConfigStore? store = null) =>
+    private GenerationRunnerTask NewRunner(
+        GenerationJobQueue queue,
+        IGenerationPipeline pipeline,
+        GenerationConfigStore? store = null,
+        Func<ICommunityDraftClient?>? communityClientFactory = null,
+        IGenerationItemProvisioner? itemProvisioner = null,
+        string? filterDataDirectory = null,
+        SeriesGenerationBatchStore? seriesBatches = null,
+        ILogger<GenerationRunnerTask>? logger = null) =>
         new(
             queue,
             pipeline,
@@ -82,7 +94,13 @@ public sealed class GenerationRunnerTaskTests : IDisposable
             _time,
             _registry,
             _dir,
-            NullLogger<GenerationRunnerTask>.Instance);
+            logger ?? NullLogger<GenerationRunnerTask>.Instance,
+            communityClientFactory,
+            itemProvisioner,
+            filterDataDirectory,
+            null,
+            null,
+            seriesBatches);
 
     private static Progress<double> NoProgress => new(_ => { });
 
@@ -309,5 +327,233 @@ public sealed class GenerationRunnerTaskTests : IDisposable
         // 'wordlist' resumed from persisted state; only 'merge' ran.
         Assert.Equal(["merge"], pipeline.ExecutedStageIds);
         Assert.Equal(GenerationJobStatus.Completed, queue.Jobs.Single().Status);
+    }
+
+    // ---- series generation batch integration (series filters wave 1c) ----
+
+    private const string SeriesDraftJson = """
+        {"schemaVersion":1,"work":{"title":"Pilot","year":2008},
+         "edition":{"runtimeMs":3480000},
+         "entries":[{"startMs":1000,"endMs":2000,"category":"language","recommendedAction":"mute","severity":2}]}
+        """;
+
+    private static FakePipeline DraftPipeline() =>
+        new("assemble")
+        {
+            Behaviors =
+            {
+                ["assemble"] = context =>
+                {
+                    Directory.CreateDirectory(context.WorkingDirectory);
+                    var draftPath = Path.Combine(context.WorkingDirectory, "draft.json");
+                    File.WriteAllText(draftPath, SeriesDraftJson);
+                    return new GenerationStageOutcome(true, Detail: "draft", DraftPath: draftPath);
+                }
+            }
+        };
+
+    private static SeriesGenerationBatch Batch(
+        string batchId,
+        IEnumerable<SeriesBatchEpisode> episodes,
+        SeriesBatchStatus status = SeriesBatchStatus.Queued,
+        DateTimeOffset? updatedUtc = null) =>
+        new(
+            batchId,
+            "series-1",
+            "Breaking Bad",
+            1396,
+            2008,
+            null,
+            status,
+            new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero),
+            updatedUtc,
+            episodes.ToList());
+
+    private sealed class CapturingLogger : ILogger<GenerationRunnerTask>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Messages.Add(formatter(state, exception));
+    }
+
+    /// <summary>Draft client that fails loudly if publish is ever attempted.</summary>
+    private sealed class NeverPublishDraftClient : ICommunityDraftClient
+    {
+        public int PublishCalls { get; private set; }
+
+        public Task<CommunityIngestResult> IngestDraftAsync(string jsonDocument, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("batch child jobs must not publish");
+
+        public Task<CommunityFetchLatestResult> FetchLatestAsync(
+            string filterId, string? cachedEtag = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("batch child jobs must not publish");
+
+        public Task<CommunityPublishResult> PublishFilterAsync(string jsonDocument, CancellationToken cancellationToken = default)
+        {
+            PublishCalls++;
+            throw new NotSupportedException("batch child jobs must not publish");
+        }
+
+        public Task<CommunityPublishResult> PublishRevisionAsync(
+            string filterId, string jsonDocument, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("batch child jobs must not publish");
+
+        public Task<CommunitySearchResult> SearchAsync(
+            string? query, int page, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("batch child jobs must not publish");
+
+        public Task<CommunityEvidenceUploadResult> UploadEvidenceAsync(
+            string filterId, string revisionId,
+            IReadOnlyList<CommunityEvidenceUploadItem> items,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("batch child jobs must not publish");
+    }
+
+    [Fact]
+    public async Task BatchChildJobCompletion_SkipsLocalDeployAndCommunityPublish_AndReconcilesBatchToCompleted()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var batchStore = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batchStore.Upsert(Batch(
+            "sgb-11111111-20261218120000000",
+            [new SeriesBatchEpisode("item1", 1, 1, "Pilot", job.JobId, Reused: false)]));
+
+        var filterDir = Path.Combine(_dir, "filters");
+        Directory.CreateDirectory(filterDir);
+        var item = new GenerationItemInfo(
+            "item1", "Pilot", 2008, "Episode", 3_480_000,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "1396" });
+        var client = new NeverPublishDraftClient();
+        var logger = new CapturingLogger();
+
+        await NewRunner(
+                queue,
+                DraftPipeline(),
+                communityClientFactory: () => client,
+                itemProvisioner: new FakeItemProvisioner(item),
+                filterDataDirectory: filterDir,
+                seriesBatches: batchStore,
+                logger: logger)
+            .ExecuteAsync(NoProgress, CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.NotNull(finished.DraftPath);
+
+        // Per-job deploy/publish/evidence deferred to Wave-2 batch assembly.
+        Assert.Null(finished.LocalFilterId);
+        Assert.Null(finished.LocalDeployError);
+        Assert.Null(finished.CommunityFilterId);
+        Assert.Null(finished.CommunityIngestError);
+        Assert.Equal(0, client.PublishCalls);
+        Assert.False(Directory.Exists(filterDir) && Directory.EnumerateFiles(filterDir).Any());
+        Assert.Contains(logger.Messages, m => m.Contains("deferring deploy/publish to batch assembly"));
+        Assert.Contains(
+            logger.Messages,
+            m => m.Contains("AngelFin series batch sgb-11111111-20261218120000000 status -> Completed"));
+
+        // Batch reconciled to terminal Completed with UpdatedUtc stamped.
+        var persisted = new SeriesGenerationBatchStore(_dir).Get("sgb-11111111-20261218120000000")!;
+        Assert.Equal(SeriesBatchStatus.Completed, persisted.Status);
+        Assert.NotNull(persisted.UpdatedUtc);
+    }
+
+    [Fact]
+    public async Task BatchReconciliation_ReachesPartial_WhenOneChildCompletedAndOneFailed()
+    {
+        var store = NewConfigStore();
+        var queue = NewQueue(store);
+        var (job1, _) = queue.Enqueue(new GenerationJobRequest("item1", "edition-a", ["language"]), "fp1");
+        var (job2, _) = queue.Enqueue(new GenerationJobRequest("item2", "edition-a", ["language"]), "fp1");
+        Assert.NotNull(job1);
+        Assert.NotNull(job2);
+        queue.Update(job2! with { Status = GenerationJobStatus.Failed, UpdatedUtc = _time.UtcNow });
+
+        var batchStore = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batchStore.Upsert(Batch(
+            "sgb-22222222-20261218120000000",
+            [
+                new SeriesBatchEpisode("item1", 1, 1, "Pilot", job1!.JobId, Reused: false),
+                new SeriesBatchEpisode("item2", 1, 2, "Cat's in the Bag", job2.JobId, Reused: false)
+            ]));
+
+        await NewRunner(queue, DraftPipeline(), seriesBatches: batchStore)
+            .ExecuteAsync(NoProgress, CancellationToken.None);
+
+        Assert.Equal(GenerationJobStatus.Completed, queue.Jobs.Single(j => j.JobId == job1.JobId).Status);
+        var persisted = batchStore.Get("sgb-22222222-20261218120000000")!;
+        Assert.Equal(SeriesBatchStatus.Partial, persisted.Status);
+        Assert.NotNull(persisted.UpdatedUtc);
+    }
+
+    [Fact]
+    public async Task BatchReconciliation_ReachesFailed_WhenOnlyChildFails()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var batchStore = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batchStore.Upsert(Batch(
+            "sgb-33333333-20261218120000000",
+            [new SeriesBatchEpisode("item1", 1, 1, "Pilot", job.JobId, Reused: false)]));
+
+        var failingPipeline = new FakePipeline("wordlist", "assemble")
+        {
+            Behaviors =
+            {
+                ["wordlist"] = _ => new GenerationStageOutcome(false, Detail: "boom")
+            }
+        };
+
+        await NewRunner(queue, failingPipeline, seriesBatches: batchStore)
+            .ExecuteAsync(NoProgress, CancellationToken.None);
+
+        Assert.Equal(GenerationJobStatus.Failed, queue.Jobs.Single().Status);
+        var persisted = batchStore.Get("sgb-33333333-20261218120000000")!;
+        Assert.Equal(SeriesBatchStatus.Failed, persisted.Status);
+    }
+
+    [Fact]
+    public async Task NonBatchJob_WithBatchStoreWired_StillDeploysLocally_AndTerminalBatchesStayUntouched()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue);
+        var batchStore = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        var terminalUpdated = new DateTimeOffset(2026, 12, 18, 13, 0, 0, TimeSpan.Zero);
+        batchStore.Upsert(Batch(
+            "sgb-44444444-20261218120000000",
+            [new SeriesBatchEpisode("other-item", 1, 1, "Other", "gen-other", Reused: false)],
+            status: SeriesBatchStatus.Completed,
+            updatedUtc: terminalUpdated));
+
+        var filterDir = Path.Combine(_dir, "filters");
+        Directory.CreateDirectory(filterDir);
+        var item = new GenerationItemInfo(
+            "item1", "Pilot", 2008, "Video", 3_480_000,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "550" });
+
+        await NewRunner(
+                queue,
+                DraftPipeline(),
+                itemProvisioner: new FakeItemProvisioner(item),
+                filterDataDirectory: filterDir,
+                seriesBatches: batchStore)
+            .ExecuteAsync(NoProgress, CancellationToken.None);
+
+        var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Completed, finished.Status);
+        Assert.NotNull(finished.LocalFilterId);
+        Assert.True(Directory.EnumerateFiles(filterDir).Any());
+
+        // Terminal batches are never rewritten by reconciliation.
+        var persisted = batchStore.Get("sgb-44444444-20261218120000000")!;
+        Assert.Equal(SeriesBatchStatus.Completed, persisted.Status);
+        Assert.Equal(terminalUpdated, persisted.UpdatedUtc);
     }
 }
