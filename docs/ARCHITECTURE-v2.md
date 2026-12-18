@@ -159,7 +159,7 @@ Coverage per category: `notAnalyzed`, `partial`, or `complete` (the declared ana
 
 Sources: `wordlist`, `llm`, `vision-confirm`, `vision-sweep`, `manual`, `imported`. Keep generation method, entry review, full-timeline review, edition match and moderator verification separate. Verification is revision-specific. Human review can outperform automated generation; do not rank filters solely by pipeline type.
 
-Optional `meta.filteredContentSummary` is a plain nonblank string of at most 600 characters generated deterministically offline once from the final normalized draft entries. It summarizes categories/actions with a closed safe taxonomy, never quotes labels, words, paths or evidence, omits unknown severity, discloses subtitle-only analysis when no vision stage ran, and is absent on legacy documents. An empty filter reports that no mutes or skips are recommended — not that content is safe.
+Optional `meta.filteredContentSummary` is a plain nonblank string of at most 600 characters generated deterministically offline once from the final normalized draft entries. It summarizes categories/actions with a closed safe taxonomy, aggregates repeated displayed phrases, uses a neutral broad-category description for ambiguous subtypes, never quotes labels, words, paths or evidence, omits unknown severity, discloses the subtitle-only limitation whenever no visual analysis actually succeeded (not merely when vision is configured), and is absent on legacy documents. An empty filter reports that no mutes or skips are recommended — not that content is safe.
 
 ### 3.5 Revisions and composition
 

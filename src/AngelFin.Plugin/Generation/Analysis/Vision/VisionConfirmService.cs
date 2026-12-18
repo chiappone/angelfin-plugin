@@ -131,6 +131,7 @@ public sealed class VisionConfirmService
         var confirmed = 0;
         var dropped = 0;
         var unverified = 0;
+        var analyzedWindows = 0;
         var droppedIdx = new HashSet<int>();
         var confirmedEntries = new List<VisionConfirmedEntry>();
 
@@ -172,6 +173,10 @@ public sealed class VisionConfirmService
                 unverified += group.Count;
                 continue;
             }
+
+            // A parseable verdict means the model actually inspected the
+            // frames, even if confidence is too low to confirm/drop.
+            analyzedWindows++;
 
             var hasContent = verdict.Value.Nudity || verdict.Value.Sexual || verdict.Value.Violence;
             var confident = verdict.Value.Confidence >= ConfidenceThreshold;
@@ -217,7 +222,7 @@ public sealed class VisionConfirmService
             }
         }
 
-        return new VisionConfirmResult(finalEntries, confirmed, dropped, unverified, confirmedEntries);
+        return new VisionConfirmResult(finalEntries, confirmed, dropped, unverified, confirmedEntries, analyzedWindows);
     }
 
     /// <summary>

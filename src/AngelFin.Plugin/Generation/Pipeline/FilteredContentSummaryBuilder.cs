@@ -44,11 +44,11 @@ internal static class FilteredContentSummaryBuilder
             new("religious profanity",
                 ["religious profanity", "blasphemy", "blasphemous", "religious"]),
             new("sexual language", ["sexual language", "sexual reference"]),
-            new("slurs", ["slur", "slurs", "racial slur", "sexist slur", "slur or insult"]),
+            new("slurs", ["slur", "slurs", "racial slur", "sexist slur"]),
         ]),
         new("sexNudity", "sexual content or nudity",
         [
-            new("nudity", ["nudity", "nude", "naked", "body parts", "lingerie"]),
+            new("nudity", ["nudity", "nude", "naked", "body parts"]),
             new("sexual content",
             [
                 "sexual", "sexual content", "sexual reference", "crude sexual reference",
@@ -72,10 +72,10 @@ internal static class FilteredContentSummaryBuilder
         new("substances", "substance use",
         [
             new("alcohol",
-                ["alcohol", "drinking", "drunk", "beer", "wine", "liquor", "intoxication"]),
+                ["alcohol", "drinking", "drunk", "beer", "wine", "liquor"]),
             new("drugs",
                 ["drug", "drugs", "drug use", "narcotic", "narcotics", "marijuana", "cannabis",
-                 "cocaine", "heroin", "substance", "substances", "intoxication"]),
+                 "cocaine", "heroin"]),
             new("smoking",
                 ["smoking", "smoke", "tobacco", "cigarette", "cigarettes", "vaping", "vape"]),
         ]),
@@ -100,16 +100,28 @@ internal static class FilteredContentSummaryBuilder
     private static Dictionary<string, int> BuildSubtypeIndex()
     {
         var index = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (var c = 0; c < Categories.Length; c++)
+        foreach (var category in Categories)
         {
-            var category = Categories[c];
+            // Aliases are claims about what the model recorded. If a normalized
+            // key is shared by more than one subtype (e.g. ambiguous wording),
+            // do not pick the first one — leave it unmapped so the entry falls
+            // back to the category's neutral broad description.
+            var owners = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
             for (var s = 0; s < category.Subtypes.Length; s++)
             {
                 var subtype = category.Subtypes[s];
-                AddAlias(index, category.Id, subtype.Noun, s);
+                AddOwner(owners, subtype.Noun, s);
                 foreach (var alias in subtype.Aliases)
                 {
-                    AddAlias(index, category.Id, alias, s);
+                    AddOwner(owners, alias, s);
+                }
+            }
+
+            foreach (var (key, subtypeIndices) in owners)
+            {
+                if (subtypeIndices.Count == 1)
+                {
+                    index[$"{category.Id}|{key}"] = subtypeIndices.First();
                 }
             }
         }
@@ -117,13 +129,21 @@ internal static class FilteredContentSummaryBuilder
         return index;
     }
 
-    private static void AddAlias(Dictionary<string, int> index, string categoryId, string alias, int subtypeIndex)
+    private static void AddOwner(
+        Dictionary<string, HashSet<int>> owners, string alias, int subtypeIndex)
     {
-        var key = $"{categoryId}|{NormalizeKey(alias)}";
-        if (key.Length > categoryId.Length + 1)
+        var key = NormalizeKey(alias);
+        if (key.Length == 0)
         {
-            index.TryAdd(key, subtypeIndex);
+            return;
         }
+
+        if (!owners.TryGetValue(key, out var set))
+        {
+            owners[key] = set = new HashSet<int>();
+        }
+
+        set.Add(subtypeIndex);
     }
 
     private static string NormalizeKey(string? raw)
@@ -145,12 +165,15 @@ internal static class FilteredContentSummaryBuilder
         return builder.ToString();
     }
 
-    private readonly record struct GroupKey(int ActionOrder, int CategoryOrder, int SubtypeOrder, string Noun);
+    private readonly record struct GroupKey(int ActionOrder, int CategoryOrder, string Noun);
+
+    private readonly record struct GroupStat(int Count, int SortSubtypeOrder);
 
     /// <summary>
     /// Builds the summary from the final draft entries. <paramref name="hasVision"/>
-    /// reflects whether any vision stage actually ran; when false the result
-    /// explicitly discloses the subtitle-only limitation.
+    /// reflects whether visual analysis actually succeeded (a parsed confirm
+    /// verdict or an analyzed sweep sheet); when false the result explicitly
+    /// discloses the subtitle-only limitation.
     /// </summary>
     internal static string Build(IReadOnlyList<FilterEntry> entries, bool hasVision)
     {
@@ -231,7 +254,7 @@ internal static class FilteredContentSummaryBuilder
 
     private static Dictionary<GroupKey, int> BuildGroups(IReadOnlyList<FilterEntry> entries, bool forceBroad)
     {
-        var groups = new Dictionary<GroupKey, int>();
+        var stats = new Dictionary<GroupKey, GroupStat>();
         foreach (var entry in entries)
         {
             var actionOrder = NormalizeActionOrder(entry.RecommendedAction);
@@ -269,17 +292,29 @@ internal static class FilteredContentSummaryBuilder
                 noun = "unspecified content";
             }
 
-            var key = new GroupKey(actionOrder, categoryOrder, subtypeOrder, noun);
-            groups.TryGetValue(key, out var count);
-            groups[key] = count + 1;
+            // Key by the DISPLAYED noun within action/category so an explicit
+            // subtype and a fallback that render the same wording (e.g. two
+            // violence segments, one with subtype "violence" and one unmapped)
+            // aggregate into a single count instead of repeating the phrase.
+            var key = new GroupKey(actionOrder, categoryOrder, noun);
+            if (stats.TryGetValue(key, out var existing))
+            {
+                stats[key] = new GroupStat(
+                    existing.Count + 1,
+                    Math.Min(existing.SortSubtypeOrder, subtypeOrder));
+            }
+            else
+            {
+                stats[key] = new GroupStat(1, subtypeOrder);
+            }
         }
 
-        return groups
+        return stats
             .OrderBy(g => g.Key.ActionOrder)
             .ThenBy(g => g.Key.CategoryOrder)
-            .ThenBy(g => g.Key.SubtypeOrder)
+            .ThenBy(g => g.Value.SortSubtypeOrder)
             .ThenBy(g => g.Key.Noun, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.Value);
+            .ToDictionary(g => g.Key, g => g.Value.Count);
     }
 
     private static string FormatCountPhrase(int actionOrder, string noun, int count)

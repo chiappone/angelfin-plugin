@@ -12,13 +12,18 @@ namespace AngelFin.Plugin.Generation.Analysis.Vision;
 /// the vision model (entry start timestamp + category + verdict confidence) —
 /// the review queue shows the trickplay frame at each timestamp as evidence.
 /// Optional so artifacts persisted before it existed still deserialize.
+/// <see cref="WindowsAnalyzed"/> counts windows where the vision model
+/// returned a parseable verdict (regardless of outcome), so callers can tell
+/// whether visual analysis actually happened rather than merely being
+/// configured or attempted.
 /// </summary>
 public sealed record VisionConfirmResult(
     IReadOnlyList<FilterEntry> Entries,
     int Confirmed,
     int Dropped,
     int Unverified,
-    IReadOnlyList<VisionConfirmedEntry>? ConfirmedEntries = null);
+    IReadOnlyList<VisionConfirmedEntry>? ConfirmedEntries = null,
+    int WindowsAnalyzed = 0);
 
 /// <summary>One entry confirmed by the vision model: where the evidence frame sits and why.</summary>
 public sealed record VisionConfirmedEntry(long HitStartMs, string Type, double Confidence);
@@ -50,6 +55,16 @@ public sealed record VisionSweepHit(
 /// </summary>
 public sealed record VisionSweepResult(
     IReadOnlyList<VisionSweepHit> Hits,
+    int SheetsTotal,
+    int SheetsAnalyzed,
+    int SheetsFailed);
+
+/// <summary>
+/// Persisted sheet-level accounting for the sweep stage (written beside
+/// <c>vision-sweep.json</c>): lets draft assembly know whether any sheet was
+/// actually analyzed, even when the sweep produced zero hits.
+/// </summary>
+public sealed record VisionSweepStats(
     int SheetsTotal,
     int SheetsAnalyzed,
     int SheetsFailed);

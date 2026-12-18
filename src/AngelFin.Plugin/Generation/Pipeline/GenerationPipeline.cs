@@ -267,6 +267,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         {
             WriteArtifact(context.WorkingDirectory, "vision-sweep.json", current);
             VisionEvidenceBuilder.WriteSweepHits(context.WorkingDirectory, Array.Empty<VisionSweepHit>());
+            WriteArtifact(context.WorkingDirectory, "vision-sweep-stats.json",
+                new VisionSweepStats(0, 0, 0));
             return new GenerationStageOutcome(true, $"Vision sweep skipped ({sweepReason}).");
         }
 
@@ -275,6 +277,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         {
             WriteArtifact(context.WorkingDirectory, "vision-sweep.json", current);
             VisionEvidenceBuilder.WriteSweepHits(context.WorkingDirectory, Array.Empty<VisionSweepHit>());
+            WriteArtifact(context.WorkingDirectory, "vision-sweep-stats.json",
+                new VisionSweepStats(0, 0, 0));
             return new GenerationStageOutcome(true,
                 "No trickplay sheets for this item — whole-movie sweep unavailable.");
         }
@@ -289,6 +293,10 @@ public sealed class GenerationPipeline : IGenerationPipeline
         WriteArtifact(context.WorkingDirectory, "vision-sweep.json", merged);
         // Raw hits for evidence matching at assemble time (absolute timestamps).
         VisionEvidenceBuilder.WriteSweepHits(context.WorkingDirectory, hits);
+        // Sheet accounting for draft assembly: proves visual analysis happened
+        // even when the sweep found zero hits.
+        WriteArtifact(context.WorkingDirectory, "vision-sweep-stats.json",
+            new VisionSweepStats(sweep.SheetsTotal, sweep.SheetsAnalyzed, sweep.SheetsFailed));
         var failedDetail = sweep.SheetsFailed > 0
             ? $" — {sweep.SheetsFailed} sheet(s) failed/unparseable"
             : string.Empty;
@@ -311,7 +319,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
     // ---- stage 7: assemble draft ------------------------------------------
 
     private FilterMeta BuildDraftMeta(
-        GenerationConfig config, CoverageGateDecision? decision, List<FilterEntry> entries, bool hasTrickplay)
+        GenerationConfig config, CoverageGateDecision? decision, List<FilterEntry> entries,
+        bool hasTrickplay, bool visionAnalysisSucceeded)
     {
         // §3.4 method disclosure: which analyzers actually ran. Vision is the
         // headline fact — a subtitles-only draft misses what isn't spoken.
@@ -348,7 +357,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 Mute = entries.Count(e => string.Equals(e.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase)),
                 Skip = entries.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase))
             },
-            FilteredContentSummary = FilteredContentSummaryBuilder.Build(entries, vision)
+            FilteredContentSummary = FilteredContentSummaryBuilder.Build(entries, visionAnalysisSucceeded)
         };
     }
 
@@ -392,7 +401,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
             Coverage = BuildCoverage(context, decision),
             Meta = BuildDraftMeta(
                 config, decision, normalized,
-                hasTrickplay: _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId) is not null)
+                hasTrickplay: _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId) is not null,
+                visionAnalysisSucceeded: HasSuccessfulVisionAnalysis(context.WorkingDirectory))
         };
 
         var draftPath = Path.Combine(context.WorkingDirectory, DraftFileName);
@@ -436,6 +446,24 @@ public sealed class GenerationPipeline : IGenerationPipeline
         if (!config.LlmGenerationReady) { reason = "no LLM endpoint configured"; return false; }
         reason = string.Empty;
         return true;
+    }
+
+    /// <summary>
+    /// True only when a persisted vision artifact proves at least one visual
+    /// analysis actually succeeded: a parsed confirm verdict window or an
+    /// analyzed sweep sheet. Configuration toggles, trickplay presence,
+    /// candidate counts and hit counts are not proof of analysis.
+    /// </summary>
+    private static bool HasSuccessfulVisionAnalysis(string workDir)
+    {
+        var confirm = ReadArtifact<VisionConfirmResult>(workDir, "vision-confirm.json");
+        if (confirm is { WindowsAnalyzed: > 0 })
+        {
+            return true;
+        }
+
+        var sweepStats = ReadArtifact<VisionSweepStats>(workDir, "vision-sweep-stats.json");
+        return sweepStats is { SheetsAnalyzed: > 0 };
     }
 
     /// <summary>Entries as of before vision stages: wordlist + LLM outputs.</summary>

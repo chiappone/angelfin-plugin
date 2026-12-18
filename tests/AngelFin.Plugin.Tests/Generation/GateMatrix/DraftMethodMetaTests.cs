@@ -49,7 +49,71 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
             });
     }
 
-    private GenerationConfigStore NewLlmConfigStore()
+    /// <summary>Answers vision requests with a valid empty sweep result and text requests with [].</summary>
+    private sealed class SweepEmptyHitsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+            var reply = body.Contains("\"image_url\"", StringComparison.Ordinal)
+                ? "{\"hits\":[]}"
+                : "[]";
+            var envelope = "{\"choices\":[{\"message\":{\"content\":"
+                + JsonSerializer.Serialize(reply) + "}}]}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    /// <summary>
+    /// Answers text classification with one violence [REVIEW] candidate and
+    /// vision requests with a confident confirmation verdict.
+    /// </summary>
+    private sealed class ConfirmVerdictHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+            var reply = body.Contains("\"image_url\"", StringComparison.Ordinal)
+                ? "{\"nudity\":false,\"sexual\":false,\"violence\":true,\"confidence\":0.9}"
+                : "[{\"startMs\":10000,\"endMs\":20000,\"category\":\"violence\",\"subcategory\":\"violence\",\"severity\":4,\"label\":\"fight scene\",\"action\":\"skip\"}]";
+            var envelope = "{\"choices\":[{\"message\":{\"content\":"
+                + JsonSerializer.Serialize(reply) + "}}]}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    /// <summary>Text classification returns []; every vision request fails with HTTP 500.</summary>
+    private sealed class FailingVisionHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+            if (body.Contains("\"image_url\"", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)
+                {
+                    Content = new StringContent("boom", Encoding.UTF8, "text/plain")
+                });
+            }
+
+            const string envelope = "{\"choices\":[{\"message\":{\"content\":\"[]\"}}]}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(envelope, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    private GenerationConfigStore NewLlmConfigStore(bool visionConfirm = true, bool visionSweep = true)
     {
         var store = new GenerationConfigStore(Dir);
         store.Save(new GenerationConfig
@@ -57,16 +121,17 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
             GenerationEnabled = true,
             LlmEndpointUrl = "http://llm.test/v1",
             LlmModel = "test-model",
-            VisionConfirmEnabled = true,
-            VisionSweepEnabled = true
+            VisionConfirmEnabled = visionConfirm,
+            VisionSweepEnabled = visionSweep
         });
         return store;
     }
 
     private static GenerationPipeline NewLlmPipeline(
-        GenerationConfigStore store, string dataDir, ISubtitleAcquisitionService subtitles)
+        GenerationConfigStore store, string dataDir, ISubtitleAcquisitionService subtitles,
+        HttpMessageHandler? handler = null)
     {
-        var llm = new LlmChatClient(new HttpClient(new EmptyArrayHandler()));
+        var llm = new LlmChatClient(new HttpClient(handler ?? new EmptyArrayHandler()));
         var trickplay = new TrickplaySheetReader();
         return new GenerationPipeline(
             subtitles,
@@ -153,7 +218,7 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     }
 
     [Fact]
-    public async Task Draft_WithTrickplay_SummaryDoesNotClaimSubtitleOnlyLimitation()
+    public async Task Draft_WithTrickplay_NoUsableVisionAnalysis_KeepsSubtitleOnlyLimitation()
     {
         WriteTrickplay();
         var store = NewLlmConfigStore();
@@ -162,7 +227,64 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
         var doc = await RunAllStages(pipeline, store);
 
         Assert.Equal(
+            "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5. This summary is based on subtitles only; visual content was not analyzed.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.Contains("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Draft_WithTrickplay_ValidEmptySweepReply_OmitsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepEmptyHitsHandler());
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Equal(
             "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5.",
+            doc.Meta!.FilteredContentSummary);
+        Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Draft_ConfirmOnlyZeroCandidates_KeepsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(store, Dir, new FakeSubtitleAcquisition(TestSrt));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Draft_AllVisionRequestsFail_KeepsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new FailingVisionHandler());
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Contains("subtitles only", doc.Meta!.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Draft_ConfirmOnlyConfirmedVerdict_OmitsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new ConfirmVerdictHandler());
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5.",
             doc.Meta!.FilteredContentSummary);
         Assert.DoesNotContain("subtitles only", doc.Meta.FilteredContentSummary!, StringComparison.OrdinalIgnoreCase);
     }

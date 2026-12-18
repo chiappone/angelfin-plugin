@@ -107,6 +107,64 @@ public sealed class FilteredContentSummaryTests
     }
 
     [Fact]
+    public void SameDisplayedNoun_FromExplicitAndFallbackSubtypes_IsAggregatedOnce()
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry("skip", "violence", null, severity: 3),
+            Entry("skip", "violence", "gunfire", severity: 4),
+            Entry("skip", "violence", "violence", severity: 2),
+            Entry("skip", "violence", "graphic violence", severity: 5),
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            "The filter recommends skipping 3 segments involving violence and 1 segment involving graphic violence. The highest recorded severity is 5/5.",
+            summary);
+    }
+
+    [Theory]
+    [InlineData("mute", "language", "slur or insult", "muting 1 instance of objectionable language")]
+    [InlineData("skip", "sexNudity", "lingerie", "skipping 1 segment involving sexual content or nudity")]
+    [InlineData("skip", "substances", "intoxication", "skipping 1 segment involving substance use")]
+    [InlineData("skip", "substances", "substance", "skipping 1 segment involving substance use")]
+    [InlineData("skip", "substances", "substances", "skipping 1 segment involving substance use")]
+    public void AmbiguousSubtypes_FallBackToNeutralBroadCategory(
+        string action, string category, string subcategory, string expectedPhrase)
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry(action, category, subcategory, severity: 3)
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            $"The filter recommends {expectedPhrase}. The highest recorded severity is 3/5.",
+            summary);
+    }
+
+    [Theory]
+    [InlineData("mute", "language", "slur", "muting 1 instance of slurs")]
+    [InlineData("skip", "sexNudity", "nudity", "skipping 1 segment involving nudity")]
+    [InlineData("skip", "substances", "smoking", "skipping 1 segment involving smoking")]
+    public void ClearSubtypes_KeepSpecificSafeDescription(
+        string action, string category, string subcategory, string expectedPhrase)
+    {
+        var entries = new List<FilterEntry>
+        {
+            Entry(action, category, subcategory, severity: 2)
+        };
+
+        var summary = FilteredContentSummaryBuilder.Build(entries, hasVision: true);
+
+        Assert.Equal(
+            $"The filter recommends {expectedPhrase}. The highest recorded severity is 2/5.",
+            summary);
+    }
+
+    [Fact]
     public void MaliciousLabelsAndUnmappedSubcategories_NeverLeakRawText()
     {
         var entries = new List<FilterEntry>
