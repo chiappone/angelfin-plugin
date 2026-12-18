@@ -31,7 +31,10 @@ public static class SessionSnapshotMapper
         IReadOnlyDictionary<string, string>? providerIds = null,
         string? title = null,
         int? productionYear = null,
-        long? runtimeTicks = null)
+        long? runtimeTicks = null,
+        string? seriesTmdbId = null,
+        int? seasonNumber = null,
+        int? episodeNumber = null)
     {
         return new SessionSnapshot
         {
@@ -51,6 +54,9 @@ public static class SessionSnapshotMapper
             Title = title,
             ProductionYear = productionYear,
             RuntimeMs = runtimeTicks is long ticks && ticks > 0 ? ticks / TimeSpan.TicksPerMillisecond : null,
+            SeriesTmdbId = seriesTmdbId,
+            SeasonNumber = seasonNumber,
+            EpisodeNumber = episodeNumber,
             PlayedToCompletion = playedToCompletion,
             ObservedAtUtc = observedAtUtc
         };

@@ -35,6 +35,9 @@ public sealed record EditionMatchDecision
     /// <summary>The persisted binding consulted (null when none existed).</summary>
     public EditionBinding? Binding { get; init; }
 
+    /// <summary>Matched episode block for a v3 series document (null for movie documents).</summary>
+    public FilterEpisode? Episode { get; init; }
+
     public static EditionMatchDecision NoMatch(string reason) => new()
     {
         Outcome = MatchOutcome.Incompatible,
@@ -64,6 +67,13 @@ public static class EditionMatchService
         EditionBinding? binding = null,
         Action<string>? onLowConfidence = null)
     {
+        // v3 series documents match by (series TMDB id, season/episode, episode
+        // runtime); the movie path below stays byte-identical.
+        if (EffectiveTimeline.IsSeriesDocument(document))
+        {
+            return DecideSeries(snapshot, document, binding);
+        }
+
         // PLG-020: merge the mapped snapshot provider ids (TmdbId/ImdbId come
         // from the item's ProviderIds via the mapper) so both shapes feed the
         // authoritative resolution path.
@@ -160,16 +170,136 @@ public static class EditionMatchService
     }
 
     /// <summary>
+    /// Series-document matching (series filters contract §2.4). Never uses the
+    /// title+year fallback: identity is the SERIES TMDB id + episode coordinates,
+    /// then the strict predicate against the episode's edition runtime.
+    /// </summary>
+    private static EditionMatchDecision DecideSeries(
+        SessionSnapshot snapshot,
+        FilterDocument document,
+        EditionBinding? binding)
+    {
+        var docTmdbId = document.Work?.TmdbId;
+        if (docTmdbId is null)
+        {
+            return SeriesIncompatible("series filter has no work.tmdbId");
+        }
+
+        var docTmdb = docTmdbId.Value.ToString(CultureInfo.InvariantCulture);
+
+        if (string.IsNullOrWhiteSpace(snapshot.SeriesTmdbId))
+        {
+            return SeriesIncompatible("no series TMDB id on episode (SeriesProviderIds.Tmdb missing)");
+        }
+
+        if (!string.Equals(snapshot.SeriesTmdbId.Trim(), docTmdb, StringComparison.OrdinalIgnoreCase))
+        {
+            return SeriesIncompatible($"series TMDB id mismatch (item {snapshot.SeriesTmdbId} vs filter {docTmdb})");
+        }
+
+        if (snapshot.SeasonNumber is null || snapshot.EpisodeNumber is null)
+        {
+            return SeriesIncompatible("episode coordinates missing (season/episode number)");
+        }
+
+        var season = snapshot.SeasonNumber.Value;
+        var episodeNumber = snapshot.EpisodeNumber.Value;
+        var episode = document.Episodes?.FirstOrDefault(candidate =>
+            candidate is not null
+            && candidate.SeasonNumber == season
+            && candidate.EpisodeNumber == episodeNumber);
+        if (episode is null)
+        {
+            return SeriesIncompatible($"episode S{season:00}E{episodeNumber:00} is not covered by this series filter");
+        }
+
+        var episodeEdition = episode.Edition;
+        var editionRuntimeMs = episodeEdition is { RuntimeMs: > 0 } ? episodeEdition.RuntimeMs : (long?)null;
+
+        var outcome = EditionMatchPredicate.Match(
+            localTmdbId: snapshot.SeriesTmdbId,
+            localRuntimeMs: snapshot.RuntimeMs,
+            localEditionLabel: null,
+            editionTmdbId: docTmdb,
+            editionRuntimeMs: editionRuntimeMs,
+            editionLabel: episodeEdition?.Name);
+
+        switch (outcome)
+        {
+            case MatchOutcome.Confirmed:
+                return new EditionMatchDecision
+                {
+                    Outcome = MatchOutcome.Confirmed,
+                    EnforceAllowed = true,
+                    Reason = $"series tmdb + S{season:00}E{episodeNumber:00} + runtime confirmed (Δ{snapshot.RuntimeMs - editionRuntimeMs} ms)",
+                    Episode = episode
+                };
+
+            case MatchOutcome.Incompatible:
+                // Cannot occur after the id gate above; return the same shape defensively.
+                return SeriesIncompatible("TMDB id mismatch", episode);
+
+            default:
+                var predicateReason = snapshot.RuntimeMs is null || editionRuntimeMs is null
+                    ? "runtime missing on " + (snapshot.RuntimeMs is null ? "item" : "filter episode edition")
+                    : $"runtime mismatch (item {snapshot.RuntimeMs} ms vs episode {editionRuntimeMs} ms, Δ{Math.Abs(snapshot.RuntimeMs!.Value - editionRuntimeMs!.Value)} ms > {EditionMatchPredicate.RuntimeToleranceMs} ms)";
+
+                if (binding is not null && IsBindingValid(
+                        binding,
+                        document,
+                        docTmdb,
+                        snapshot.RuntimeMs,
+                        editionRuntimeMsOverride: episodeEdition?.RuntimeMs))
+                {
+                    return new EditionMatchDecision
+                    {
+                        Outcome = MatchOutcome.Unconfirmed,
+                        EnforceAllowed = true,
+                        Reason = predicateReason + " — enforced via accepted binding " + binding.FilterId,
+                        FromAcceptedBinding = true,
+                        Binding = binding,
+                        Episode = episode
+                    };
+                }
+
+                var staleReason = binding is null
+                    ? predicateReason + " — no accepted binding"
+                    : predicateReason + " — accepted binding is STALE (edition/file changed since bind)";
+
+                return new EditionMatchDecision
+                {
+                    Outcome = MatchOutcome.Unconfirmed,
+                    EnforceAllowed = false,
+                    Reason = staleReason,
+                    Binding = binding,
+                    Episode = episode
+                };
+        }
+    }
+
+    private static EditionMatchDecision SeriesIncompatible(string reason, FilterEpisode? episode = null) => new()
+    {
+        Outcome = MatchOutcome.Incompatible,
+        EnforceAllowed = false,
+        Reason = reason,
+        Episode = episode
+    };
+
+    /// <summary>
     /// Revalidate a persisted binding (PLG-022): the binding is valid only when
     /// it still points at the same filter revision AND the edition it was bound
     /// against still agrees with the document's edition AND the item's current
     /// runtime (a runtime change &gt; tolerance, e.g. a different file, invalidates it).
+    /// <paramref name="editionRuntimeMsOverride"/> lets series matching validate
+    /// against the matched episode's edition runtime instead of the document's
+    /// top-level edition runtime.
     /// </summary>
     public static bool IsBindingValid(
         EditionBinding binding,
         FilterDocument document,
         string? documentTmdbId,
-        long? localRuntimeMs)
+        long? localRuntimeMs,
+        long? editionRuntimeMsOverride = null)
     {
         if (!string.Equals(binding.FilterId, document.FilterId, StringComparison.Ordinal))
         {
@@ -195,7 +325,10 @@ public static class EditionMatchService
             return false; // edition/work changed
         }
 
-        var documentRuntimeMs = document.Edition.RuntimeMs > 0 ? document.Edition.RuntimeMs : (long?)null;
+        var effectiveDocumentRuntimeMs = editionRuntimeMsOverride ?? document.Edition?.RuntimeMs;
+        var documentRuntimeMs = effectiveDocumentRuntimeMs is long docRuntimeValue && docRuntimeValue > 0
+            ? docRuntimeValue
+            : (long?)null;
 
         // Filter document's edition changed since bind time (file change).
         if (documentRuntimeMs is long docRuntime

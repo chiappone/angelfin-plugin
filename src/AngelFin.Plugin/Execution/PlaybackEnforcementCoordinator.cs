@@ -258,10 +258,13 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             || !state.AudioLanguages.SequenceEqual(
                 snapshot.AudioLanguages, StringComparer.OrdinalIgnoreCase))
         {
-            var document = ResolveMatch(snapshot)?.Document;
-            var newStatus = document is null
+            var m = ResolveMatch(snapshot);
+            var newStatus = m is null
                 ? state.BindingStatus
-                : _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage).Status;
+                : _audioBinding.Evaluate(
+                    snapshot,
+                    (m.Episode is null ? m.Document : EffectiveTimeline.ForEpisode(m.Document, m.Episode))
+                        .Edition?.AudioLanguage).Status;
 
             if (newStatus != state.BindingStatus)
             {
@@ -398,7 +401,16 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             }
 
             var document = match.Document;
+            var episode = match.Episode;
             var decision = match.Decision;
+            // v3 series documents enforce through the matched episode block:
+            // EffectiveTimeline projects it onto a movie-shaped document so all
+            // edition-dependent behavior (plan compile, warnings, audio binding,
+            // bindings, title) uses the episode's edition/entries.
+            var timeline = episode is null ? document : EffectiveTimeline.ForEpisode(document, episode);
+            var filterTitle = episode is not null
+                ? $"{document.Work.Title} S{episode.SeasonNumber:00}E{episode.EpisodeNumber:00}"
+                : document.Work.Title ?? document.FilterId;
 
             // PLG-030: resolve the effective preferences for this session's user
             // (per-user file merged over server defaults; falls back to the
@@ -432,7 +444,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                     snapshot.SessionId, document.FilterId, decision.Reason);
             }
 
-            var plan = CompilePlan(document, snapshot, prefs);
+            var plan = CompilePlan(timeline, snapshot, prefs);
             if (plan.MuteIntervals.Count == 0 && plan.SkipIntervals.Count == 0)
             {
                 return null;
@@ -440,7 +452,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
             foreach (var warning in plan.Warnings)
             {
-                _logger.LogWarning("AngelFin plan warning ({Title}): {Warning}", document.Work.Title, warning);
+                _logger.LogWarning("AngelFin plan warning ({Title}): {Warning}", timeline.Work.Title, warning);
             }
 
             var state = new SessionEnforcementState
@@ -458,16 +470,16 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                         UserSeekGraceMs = prefs.UserSeekGraceMs
                     },
                     _timeProvider),
-                FilterTitle = document.Work.Title ?? document.FilterId,
+                FilterTitle = filterTitle,
                 AudioStreamIndex = snapshot.AudioStreamIndex,
                 AudioLanguages = snapshot.AudioLanguages.ToList(),
-                BindingStatus = _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage).Status,
+                BindingStatus = _audioBinding.Evaluate(snapshot, timeline.Edition?.AudioLanguage).Status,
                 Adapter = sessionAdapter,
                 ReportOnly = !enforceAllowed,
                 PendingBinding = enforceAllowed || decision.Outcome == MatchOutcome.Confirmed
                     ? null
                     : new BindingCandidate(
-                        document, snapshot.ItemId, snapshot.MediaSourceId ?? string.Empty, snapshot.RuntimeMs)
+                        timeline, snapshot.ItemId, snapshot.MediaSourceId ?? string.Empty, snapshot.RuntimeMs)
             };
 
             state.Mute.CommandRequested += (_, args) =>
@@ -501,7 +513,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             // PLG-022: capture edition metadata + persist the binding on a confirmed match.
             if (decision.Outcome == MatchOutcome.Confirmed)
             {
-                SaveBinding(document, snapshot);
+                SaveBinding(timeline, snapshot);
             }
 
             // PLG-061: while we own (enforce) this session, the Node mute-watcher
@@ -534,7 +546,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         }
     }
 
-    private sealed record FilterMatch(FilterDocument Document, EditionMatchDecision Decision);
+    private sealed record FilterMatch(FilterDocument Document, EditionMatchDecision Decision, FilterEpisode? Episode);
 
     /// <summary>
     /// PLG-020/021 (spec §3.3): resolve the playing item to a work and select a
@@ -577,7 +589,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
             if (decision.Outcome == MatchOutcome.Confirmed)
             {
-                return new FilterMatch(document, decision); // confirmed wins outright
+                return new FilterMatch(document, decision, decision.Episode); // confirmed wins outright
             }
 
             if (decision.Outcome == MatchOutcome.Incompatible)
@@ -588,7 +600,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
 
             if (best is null || (decision.FromAcceptedBinding && !best.Decision.FromAcceptedBinding))
             {
-                best = new FilterMatch(document, decision);
+                best = new FilterMatch(document, decision, decision.Episode);
             }
         }
 

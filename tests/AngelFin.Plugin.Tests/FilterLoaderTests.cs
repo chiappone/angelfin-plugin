@@ -191,12 +191,12 @@ public sealed class FilterLoaderTests : IDisposable
     {
         var json = """
             {
-                "schemaVersion": 2, "filterId": "flt_v2",
+                "schemaVersion": 4, "filterId": "flt_v4",
                 "edition": { "runtimeMs": 3600000 },
                 "entries": []
             }
             """;
-        WriteDoc("v2.json", json);
+        WriteDoc("v4.json", json);
         var result = CreateLoader().LoadFromDirectory();
 
         Assert.Empty(result.Loaded);

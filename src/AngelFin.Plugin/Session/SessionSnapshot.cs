@@ -65,6 +65,15 @@ public sealed record SessionSnapshot
     /// <summary>The item's runtime in milliseconds (RunTimeTicks / 10,000), when known.</summary>
     public long? RuntimeMs { get; init; }
 
+    /// <summary>The episode's SERIES TMDB id (from the series provider ids), when the item is an episode.</summary>
+    public string? SeriesTmdbId { get; init; }
+
+    /// <summary>Season number of the playing episode (Jellyfin ParentIndexNumber).</summary>
+    public int? SeasonNumber { get; init; }
+
+    /// <summary>Episode number of the playing episode (Jellyfin IndexNumber).</summary>
+    public int? EpisodeNumber { get; init; }
+
     /// <summary>Whether playback ran to completion (stop events only).</summary>
     public bool? PlayedToCompletion { get; init; }
 

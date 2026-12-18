@@ -7,6 +7,7 @@ using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Plugins;
@@ -45,6 +46,7 @@ public class AngelFinPlugin :
         MediaBrowser.Controller.IServerApplicationPaths applicationPaths,
         MediaBrowser.Model.Serialization.IXmlSerializer xmlSerializer,
         ISessionManager sessionManager,
+        ILibraryManager libraryManager,
         ILoggerFactory loggerFactory,
         ILogger<AngelFinPlugin> logger)
         : base(applicationPaths, xmlSerializer)
@@ -114,7 +116,8 @@ public class AngelFinPlugin :
 
             var source = new JellyfinSessionEventSource(
                 new JellyfinSessionPlaybackEvents(sessionManager),
-                loggerFactory.CreateLogger<JellyfinSessionEventSource>());
+                loggerFactory.CreateLogger<JellyfinSessionEventSource>(),
+                libraryManager);
 
             // PLG-030: per-user preference store under data/angelfin/prefs;
             // server defaults are seeded from the plugin configuration (and

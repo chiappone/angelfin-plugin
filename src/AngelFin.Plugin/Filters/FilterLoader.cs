@@ -218,15 +218,27 @@ public sealed class FilterLoader
         options ??= _options;
         var errors = new List<string>();
 
-        if (doc.SchemaVersion != 1)
+        if (doc.SchemaVersion is not (1 or 2 or 3))
         {
-            errors.Add($"Unsupported schemaVersion {doc.SchemaVersion} (only major version 1 is supported)");
+            errors.Add($"Unsupported schemaVersion {doc.SchemaVersion} (supported: 1, 2, 3)");
             return errors;
         }
 
+        if (doc.SchemaVersion == 3)
+        {
+            ValidateSeries(doc, options, errors);
+            return errors;
+        }
+
+        // v1/v2 keep the legacy validation byte-for-byte.
         if (string.IsNullOrWhiteSpace(doc.FilterId))
         {
             errors.Add("filterId is required");
+        }
+
+        if (doc.Episodes is { Count: > 0 })
+        {
+            errors.Add("episodes[] is only valid on schemaVersion 3 series documents");
         }
 
         if (doc.Edition is null || doc.Edition.RuntimeMs <= 0)
@@ -235,16 +247,153 @@ public sealed class FilterLoader
             return errors;
         }
 
-        var runtime = doc.Edition.RuntimeMs;
+        var runtime = ClampRuntime(doc.Edition.RuntimeMs, options);
+        ValidateEntries(doc.Entries, runtime, prefix: null, options, errors);
+
+        // §7 sanity caps on cumulative coverage.
+        ValidateCumulativeCaps(doc.Entries, runtime, prefix: null, options, doc.FilterId, errors);
+
+        return errors;
+    }
+
+    private static long ClampRuntime(long runtimeMs, FilterLoadOptions options)
+    {
         if (options.RuntimeClampMs is long clamp && clamp > 0)
         {
-            runtime = Math.Min(runtime, clamp);
+            return Math.Min(runtimeMs, clamp);
         }
 
-        for (var i = 0; i < doc.Entries.Count; i++)
+        return runtimeMs;
+    }
+
+    /// <summary>
+    /// Schema-v3 series document validation (series filters contract §1.3).
+    /// Entry + cumulative-cap rules are shared with the v1 path so the two
+    /// validators cannot drift.
+    /// </summary>
+    private void ValidateSeries(FilterDocument doc, FilterLoadOptions options, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(doc.FilterId))
         {
-            var e = doc.Entries[i];
-            var idx = $"entries[{i}]";
+            errors.Add("filterId is required");
+        }
+
+        var work = doc.Work ?? new WorkInfo();
+        if (!string.Equals(work.MediaType, "series", StringComparison.OrdinalIgnoreCase))
+        {
+            errors.Add("schemaVersion 3 requires work.mediaType \"series\"");
+        }
+
+        if (string.IsNullOrWhiteSpace(work.Title))
+        {
+            errors.Add("schemaVersion 3 requires work.title");
+        }
+
+        if (work.TmdbId is not long tmdbId || tmdbId <= 0)
+        {
+            errors.Add("schemaVersion 3 requires work.tmdbId (the TMDB series id)");
+        }
+
+        if (doc.Episodes is not { Count: > 0 })
+        {
+            errors.Add("schemaVersion 3 requires a non-empty episodes[] array");
+            return;
+        }
+
+        if (doc.Entries is { Count: > 0 })
+        {
+            errors.Add("schemaVersion 3 entries must live in episodes[] (top-level entries must be empty)");
+        }
+
+        // Top-level edition/coverage are ignored for v3 (episodes own their editions).
+        var seen = new HashSet<(int Season, int Episode)>();
+        (int Season, int Episode)? previous = null;
+        for (var i = 0; i < doc.Episodes.Count; i++)
+        {
+            var ep = doc.Episodes[i];
+            var prefix = $"episodes[{i}]";
+            if (ep is null)
+            {
+                errors.Add($"{prefix}: episode block is required");
+                continue;
+            }
+
+            var season = ep.SeasonNumber;
+            var episodeNumber = ep.EpisodeNumber;
+            if (season is null)
+            {
+                errors.Add($"{prefix}: seasonNumber is required");
+            }
+            else if (season < 0)
+            {
+                errors.Add($"{prefix}: seasonNumber must be >= 0");
+            }
+
+            if (episodeNumber is null)
+            {
+                errors.Add($"{prefix}: episodeNumber is required");
+            }
+            else if (episodeNumber < 0)
+            {
+                errors.Add($"{prefix}: episodeNumber must be >= 0");
+            }
+
+            if (ep.Edition is null || ep.Edition.RuntimeMs <= 0)
+            {
+                errors.Add($"{prefix}: edition.runtimeMs must be > 0");
+                continue;
+            }
+
+            if (season is int s && episodeNumber is int e && s >= 0 && e >= 0)
+            {
+                if (!seen.Add((s, e)))
+                {
+                    errors.Add($"{prefix}: duplicate episode S{s:00}E{e:00}");
+                }
+
+                if (previous is (int prevSeason, int prevEpisode)
+                    && (s < prevSeason || (s == prevSeason && e < prevEpisode)))
+                {
+                    errors.Add($"{prefix}: episodes not sorted by (seasonNumber, episodeNumber)");
+                }
+
+                previous = (s, e);
+            }
+
+            var runtime = ClampRuntime(ep.Edition.RuntimeMs, options);
+            var entries = ep.Entries ?? new List<FilterEntry>();
+            ValidateEntries(entries, runtime, prefix, options, errors);
+            ValidateCumulativeCaps(entries, runtime, prefix, options, doc.FilterId, errors);
+        }
+    }
+
+    /// <summary>
+    /// Shared per-entry validation used by the v1/v2 path (prefix null ->
+    /// <c>entries[i]</c>) and the v3 series path (prefix <c>episodes[k]</c> ->
+    /// <c>episodes[k].entries[i]</c>).
+    /// </summary>
+    private void ValidateEntries(
+        IReadOnlyList<FilterEntry>? entries,
+        long runtime,
+        string? prefix,
+        FilterLoadOptions options,
+        List<string> errors)
+    {
+        if (entries is null)
+        {
+            return;
+        }
+
+        FilterEntry? previous = null;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            var idx = prefix is null ? $"entries[{i}]" : $"{prefix}.entries[{i}]";
+            if (e is null)
+            {
+                errors.Add($"{idx}: entry must not be null");
+                continue;
+            }
 
             // Forward-only timeline: reject negative offsets outright (spec §7).
             if (e.StartMs < 0)
@@ -292,41 +441,53 @@ public sealed class FilterLoader
 
             // Entries must be sorted by start time (spec §3.2). Overlapping raw
             // annotations are allowed; normalization happens in the compile engine (PLG-015).
-            if (i > 0 && e.StartMs < doc.Entries[i - 1].StartMs)
+            if (previous is not null && e.StartMs < previous.StartMs)
             {
-                errors.Add($"{idx}: entries not sorted by startMs ({e.StartMs} < {doc.Entries[i - 1].StartMs})");
+                errors.Add($"{idx}: entries not sorted by startMs ({e.StartMs} < {previous.StartMs})");
             }
-        }
 
-        // §7 sanity caps on cumulative coverage.
-        var skipMs = SumDuration(doc, "skip");
-        var muteMs = SumDuration(doc, "mute");
+            previous = e;
+        }
+    }
+
+    /// <summary>Shared cumulative coverage caps (skip/mute) for v1/v2 and per-episode v3.</summary>
+    private void ValidateCumulativeCaps(
+        IReadOnlyList<FilterEntry>? entries,
+        long runtime,
+        string? prefix,
+        FilterLoadOptions options,
+        string filterId,
+        List<string> errors)
+    {
+        var label = prefix is null ? string.Empty : $"{prefix}: ";
+        var skipMs = SumDuration(entries, "skip");
+        var muteMs = SumDuration(entries, "mute");
         var skipFraction = (double)skipMs / runtime;
         var muteFraction = (double)muteMs / runtime;
 
         if (skipFraction > options.SkipCapHard)
         {
-            errors.Add($"cumulative skip coverage {skipFraction:P1} exceeds hard cap {options.SkipCapHard:P0} of runtime");
+            errors.Add($"{label}cumulative skip coverage {skipFraction:P1} exceeds hard cap {options.SkipCapHard:P0} of runtime");
         }
         else if (skipFraction > options.SkipCapWarning)
         {
             _logger.LogWarning(
                 "Filter {FilterId}: cumulative skip coverage {Skip:P1} exceeds warning threshold {Warn:P0} of runtime",
-                doc.FilterId, skipFraction, options.SkipCapWarning);
+                filterId, skipFraction, options.SkipCapWarning);
         }
 
         if (muteFraction > options.MuteCapHard)
         {
-            errors.Add($"cumulative mute coverage {muteFraction:P1} exceeds hard cap {options.MuteCapHard:P0} of runtime");
+            errors.Add($"{label}cumulative mute coverage {muteFraction:P1} exceeds hard cap {options.MuteCapHard:P0} of runtime");
         }
-
-        return errors;
     }
 
-    private static long SumDuration(FilterDocument doc, string action) =>
-        doc.Entries
-            .Where(e => e.RecommendedAction.Equals(action, StringComparison.OrdinalIgnoreCase))
-            .Sum(e => Math.Max(0, e.EndMs - e.StartMs));
+    private static long SumDuration(IReadOnlyList<FilterEntry>? entries, string action) =>
+        entries is null
+            ? 0
+            : entries
+                .Where(e => e is not null && string.Equals(e.RecommendedAction, action, StringComparison.OrdinalIgnoreCase))
+                .Sum(e => Math.Max(0, e.EndMs - e.StartMs));
 
     private void Quarantine(FilterLoadResult? collector, string path, string reason)
     {

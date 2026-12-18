@@ -34,6 +34,13 @@ public sealed class FilterDocument
     [JsonPropertyName("entries")]
     public List<FilterEntry> Entries { get; set; } = new();
 
+    /// <summary>
+    /// Schema-v3 series documents carry a per-episode timeline block list;
+    /// absent (null) on v1/v2 movie documents (series filters contract §1.2).
+    /// </summary>
+    [JsonPropertyName("episodes")]
+    public List<FilterEpisode>? Episodes { get; set; }
+
     [JsonPropertyName("meta")]
     public FilterMeta? Meta { get; set; }
 }
