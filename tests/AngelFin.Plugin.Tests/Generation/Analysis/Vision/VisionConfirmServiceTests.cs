@@ -169,6 +169,91 @@ public sealed class VisionConfirmServiceTests : IDisposable
         Assert.Equal(expectedUnverified, result.Unverified);
     }
 
+    /// <summary>
+    /// A lone escaped surrogate in a field only the summary-disclosure observer
+    /// reads must fail closed for summary evidence without escaping the
+    /// observer, aborting generation, or altering legacy candidate decisions.
+    /// </summary>
+    [Fact]
+    public async Task Confirm_LoneSurrogateInIgnoredErrorField_CompletesWithLegacyConfirmAndZeroEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, sheetsOnDisk: 1);
+        var review = VisionSheetFixture.Entry(0, 8000, "sexNudity", "[REVIEW] scene");
+        var handler = new FakeVisionHandler();
+        handler.Reply("""{"error":"\uD800","violence":true,"confidence":0.9}""");
+        var service = CreateService(handler);
+
+        var result = await service.ConfirmAsync(set, new[] { review }, "m", Endpoint, "k", default);
+
+        Assert.Equal(1, result.Confirmed);
+        Assert.Equal(0, result.Dropped);
+        Assert.Equal(0, result.Unverified);
+        Assert.Equal(0, result.WindowsAnalyzed);
+        Assert.Equal("scene", review.Label);
+        Assert.Equal("skip", review.RecommendedAction);
+        Assert.Same(review, Assert.Single(result.Entries));
+    }
+
+    /// <summary>
+    /// A malformed-Unicode failure in one reply must not discard trusted
+    /// evidence carried by another reply's valid verdict.
+    /// </summary>
+    [Fact]
+    public async Task Confirm_MalformedUnicodeReply_DoesNotEraseEvidenceFromOtherReplies()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, sheetsOnDisk: 1);
+        var first = VisionSheetFixture.Entry(0, 8000, "sexNudity", "[REVIEW] scene a");
+        var second = VisionSheetFixture.Entry(70000, 78000, "sexNudity", "[REVIEW] scene b");
+        var handler = new FakeVisionHandler();
+        handler.Reply("""{"error":"\uD800","violence":true,"confidence":0.9}""");
+        handler.Reply("""{"nudity":false,"sexual":false,"violence":false,"confidence":0.9}""");
+        var service = CreateService(handler);
+
+        var result = await service.ConfirmAsync(set, new[] { first, second }, "m", Endpoint, "k", default);
+
+        Assert.Equal(1, result.Confirmed);
+        Assert.Equal(1, result.Dropped);
+        Assert.Equal(0, result.Unverified);
+        Assert.Equal(1, result.WindowsAnalyzed);
+    }
+
+    /// <summary>
+    /// Valid Unicode escapes (including a surrogate pair) still count as a
+    /// recognizable verdict — only malformed-Unicode decoding fails closed.
+    /// </summary>
+    [Fact]
+    public async Task Confirm_ValidUnicodeInIgnoredField_CountsAsAnalyzedWindow()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, sheetsOnDisk: 1);
+        var review = VisionSheetFixture.Entry(0, 8000, "sexNudity", "[REVIEW] scene");
+        var handler = new FakeVisionHandler();
+        handler.Reply("""{"caf\u00e9 \uD83D\uDE00":1,"violence":true,"confidence":0.9}""");
+        var service = CreateService(handler);
+
+        var result = await service.ConfirmAsync(set, new[] { review }, "m", Endpoint, "k", default);
+
+        Assert.Equal(1, result.Confirmed);
+        Assert.Equal(1, result.WindowsAnalyzed);
+    }
+
+    [Theory]
+    [InlineData("{\"error\":\"\\uD800\",\"violence\":true,\"confidence\":0.9}")]
+    [InlineData("{\"\\uD800\":1,\"violence\":true,\"confidence\":0.9}")]
+    [InlineData("{\"note\":\"\\uD800\",\"violence\":true,\"confidence\":0.9}")]
+    [InlineData("{error: \"\\uD800\", violence: true, confidence: 0.9}")]
+    public void HasRecognizableVerdict_MalformedUnicode_FailsClosedWithoutThrowing(string reply)
+    {
+        Assert.False(VisionConfirmService.HasRecognizableVerdict(reply));
+    }
+
+    [Theory]
+    [InlineData("{\"caf\\u00e9 \\uD83D\\uDE00\":1,\"violence\":true,\"confidence\":0.9}")]
+    [InlineData("{\"note\":\"caf\\u00e9 \\uD83D\\uDE00\",\"violence\":false,\"confidence\":0.9}")]
+    public void HasRecognizableVerdict_ValidUnicode_CountsAsRecognizable(string reply)
+    {
+        Assert.True(VisionConfirmService.HasRecognizableVerdict(reply));
+    }
+
     [Fact]
     public async Task Confirm_BoundaryConfidence_ExactlyPointSix_ConfirmsAndDrops()
     {

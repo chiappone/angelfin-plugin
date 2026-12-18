@@ -330,9 +330,32 @@ public sealed class VisionConfirmService
 
         try
         {
+            return HasRecognizableVerdictCore(span);
+        }
+        catch (InvalidOperationException)
+        {
+            // System.Text.Json decodes names/strings lazily: a malformed
+            // Unicode escape (for example a lone surrogate) in a field the
+            // observer reads makes GetString()/property.Name throw
+            // InvalidOperationException. Summary evidence fails closed for
+            // this reply only; legacy verdict parsing and candidates are
+            // untouched.
+            return false;
+        }
+    }
+
+    private static bool HasRecognizableVerdictCore(string span)
+    {
+        try
+        {
             using var doc = JsonDocument.Parse(span);
-            return doc.RootElement.ValueKind == JsonValueKind.Object &&
-                   !VisionReplyScan.HasMeaningfulJsonError(doc.RootElement) &&
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            VisionReplyScan.EnsureDecodableStrings(doc.RootElement);
+            return !VisionReplyScan.HasMeaningfulJsonError(doc.RootElement) &&
                    HasRecognizableContentField(doc.RootElement);
         }
         catch (JsonException)
@@ -348,6 +371,12 @@ public sealed class VisionConfirmService
     private static bool HasRecognizableMalformedVerdict(string span)
     {
         var properties = VisionReplyScan.ReadTopLevelProperties(span);
+        foreach (var property in properties)
+        {
+            VisionReplyScan.EnsureDecodableRawNameIfJson(property.Name);
+            VisionReplyScan.EnsureDecodableRawValueIfJson(property.RawValue);
+        }
+
         if (VisionReplyScan.HasMeaningfulRawError(properties))
         {
             return false;

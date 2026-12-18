@@ -275,6 +275,123 @@ public sealed class VisionSweepServiceTests : IDisposable
         Assert.Equal(expected, VisionSweepService.HasRecognizableSweepResult(reply));
     }
 
+    [Theory]
+    [InlineData("{\"error\":\"\\uD800\",\"hits\":[]}")]
+    [InlineData("{\"error\":\"\\uD800\",\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}")]
+    [InlineData("{\"note\":\"\\uD800\",\"hits\":[]}")]
+    [InlineData("{\"note\":\"\\uD800\",\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}")]
+    [InlineData("{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"\\uD800\",\"confidence\":0.9,\"desc\":\"test\"}]}")]
+    [InlineData("{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\",\"\\uD800\":1}]}")]
+    [InlineData("{\"\\uD800\":1,\"hits\":[]}")]
+    [InlineData("{hits: [{\"row\":1,\"col\":1,\"type\":\"\\uD800\",\"confidence\":0.9,\"desc\":\"test\"}, {\"row\":2,\"col\":2,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"fight\"}]}")]
+    [InlineData("{hits: [{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"\\uD800\"}]}")]
+    [InlineData("{hits: [{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\",\"\\uD800\":1}]}")]
+    public void HasRecognizableSweepResult_MalformedUnicode_FailsClosedWithoutThrowing(string reply)
+    {
+        Assert.False(VisionSweepService.HasRecognizableSweepResult(reply));
+    }
+
+    [Theory]
+    [InlineData("{\"caf\\u00e9 \\uD83D\\uDE00\":1,\"hits\":[]}")]
+    [InlineData("{\"note\":\"caf\\u00e9 \\uD83D\\uDE00\",\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"test\"}]}")]
+    [InlineData("{\"hits\":[{\"row\":1,\"col\":1,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"caf\\u00e9 \\uD83D\\uDE00\"}]}")]
+    public void HasRecognizableSweepResult_ValidUnicode_CountsAsEvidence(string reply)
+    {
+        Assert.True(VisionSweepService.HasRecognizableSweepResult(reply));
+    }
+
+    [Fact]
+    public async Task SweepWithStats_LoneSurrogateInIgnoredErrorField_CompletesWithLegacyCandidateAndZeroEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply("""{"error":"\uD800","hits":[{"row":1,"col":1,"type":"violence","confidence":0.9,"desc":"test"}]}""");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal(0, hit.StartMs);
+        Assert.Equal(4000, hit.EndMs);
+        Assert.Equal("violence", hit.Type);
+        Assert.Equal("test", hit.Description);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+    }
+
+    [Fact]
+    public async Task SweepWithStats_LoneSurrogateInIsolatedArrayFallback_CompletesWithLegacyCandidateAndZeroEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply("{hits: [{\"row\":1,\"col\":1,\"type\":\"\\uD800\",\"confidence\":0.9,\"desc\":\"test\"}, {\"row\":2,\"col\":2,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"fight\"}]}");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal(36000, hit.StartMs);
+        Assert.Equal(40000, hit.EndMs);
+        Assert.Equal("violence", hit.Type);
+        Assert.Equal("fight", hit.Description);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+    }
+
+    [Fact]
+    public async Task SweepWithStats_LoneSurrogateInDirectHitType_CompletesWithLegacyFailureStatusAndZeroEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply("""{"hits":[{"row":1,"col":1,"type":"\uD800","confidence":0.9,"desc":"test"}]}""");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        Assert.Empty(result.Hits);
+        Assert.Equal(1, result.SheetsTotal);
+        Assert.Equal(0, result.SheetsAnalyzed);
+        Assert.Equal(1, result.SheetsFailed);
+        Assert.Equal(0, result.SummaryEvidenceSheets);
+    }
+
+    [Fact]
+    public async Task SweepWithStats_MalformedUnicodeReply_DoesNotEraseEvidenceFromOtherReplies()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 128, sheetsOnDisk: 2);
+        var handler = new FakeVisionHandler();
+        handler.Reply("""{"error":"\uD800","hits":[{"row":1,"col":1,"type":"violence","confidence":0.9,"desc":"sheet zero"}]}""");
+        handler.Reply("""{"hits":[{"row":1,"col":1,"type":"violence","confidence":0.9,"desc":"sheet one"}]}""");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        Assert.Equal(2, result.Hits.Count);
+        Assert.Equal(0, result.Hits[0].StartMs);
+        Assert.Equal(64 * 4000, result.Hits[1].StartMs);
+        Assert.Equal(2, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(1, result.SummaryEvidenceSheets);
+    }
+
+    [Fact]
+    public async Task SweepWithStats_ValidUnicodeInIgnoredField_CountsAsSummaryEvidence()
+    {
+        var set = VisionSheetFixture.CreateSet(_root, 8, 8, 4000, 64, sheetsOnDisk: 1);
+        var handler = new FakeVisionHandler();
+        handler.Reply("""{"caf\u00e9 \uD83D\uDE00":1,"hits":[]}""");
+        var service = CreateService(handler);
+
+        var result = await service.SweepWithStatsAsync(set, "m", Endpoint, "k", default);
+
+        Assert.Empty(result.Hits);
+        Assert.Equal(1, result.SheetsAnalyzed);
+        Assert.Equal(0, result.SheetsFailed);
+        Assert.Equal(1, result.SummaryEvidenceSheets);
+    }
+
     [Fact]
     public async Task Sweep_GarbageReplyWithoutHitsKey_SkipsSheet_Continues()
     {

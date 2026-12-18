@@ -344,9 +344,32 @@ public sealed class VisionSweepService
 
         try
         {
+            return HasRecognizableSweepResultCore(span);
+        }
+        catch (InvalidOperationException)
+        {
+            // System.Text.Json decodes names/strings lazily: a malformed
+            // Unicode escape (for example a lone surrogate) in a field the
+            // observer reads makes GetString()/property.Name throw
+            // InvalidOperationException. Summary evidence fails closed for
+            // this reply only; legacy sweep candidates and status accounting
+            // are untouched.
+            return false;
+        }
+    }
+
+    private static bool HasRecognizableSweepResultCore(string span)
+    {
+        try
+        {
             using var doc = JsonDocument.Parse(span);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
-                VisionReplyScan.HasMeaningfulJsonError(doc.RootElement))
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            VisionReplyScan.EnsureDecodableStrings(doc.RootElement);
+            if (VisionReplyScan.HasMeaningfulJsonError(doc.RootElement))
             {
                 return false;
             }
@@ -381,6 +404,12 @@ public sealed class VisionSweepService
     private static bool HasRecognizableMalformedSweepResult(string span)
     {
         var properties = VisionReplyScan.ReadTopLevelProperties(span);
+        foreach (var property in properties)
+        {
+            VisionReplyScan.EnsureDecodableRawNameIfJson(property.Name);
+            VisionReplyScan.EnsureDecodableRawValueIfJson(property.RawValue);
+        }
+
         if (VisionReplyScan.HasMeaningfulRawError(properties))
         {
             return false;
@@ -420,6 +449,7 @@ public sealed class VisionSweepService
                 return false;
             }
 
+            VisionReplyScan.EnsureDecodableStrings(doc.RootElement);
             if (doc.RootElement.GetArrayLength() == 0)
             {
                 return true;
@@ -460,7 +490,8 @@ public sealed class VisionSweepService
             !element.TryGetProperty("confidence", out var confidence) ||
             confidence.ValueKind != JsonValueKind.Number ||
             !element.TryGetProperty("desc", out var desc) ||
-            desc.ValueKind != JsonValueKind.String)
+            desc.ValueKind != JsonValueKind.String ||
+            desc.GetString() is null)
         {
             return false;
         }

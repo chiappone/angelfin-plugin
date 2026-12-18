@@ -24,6 +24,76 @@ internal static class VisionReplyScan
         name.Equals("errors", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Forces decoding of every property name and string value in a parsed
+    /// JSON element so malformed Unicode escapes (for example a lone
+    /// surrogate) fail closed for summary-evidence accounting instead of
+    /// being silently ignored in fields the observer does not otherwise read.
+    /// Decoding failures throw <see cref="InvalidOperationException"/>; the
+    /// summary observers catch that locally and report no trusted evidence.
+    /// </summary>
+    internal static void EnsureDecodableStrings(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    _ = property.Name;
+                    EnsureDecodableStrings(property.Value);
+                }
+
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    EnsureDecodableStrings(item);
+                }
+
+                break;
+            case JsonValueKind.String:
+                _ = element.GetString();
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Best-effort Unicode validation for a raw property slice of a malformed
+    /// wrapper: when the slice happens to be valid JSON, force decoding of its
+    /// names/strings so malformed escapes propagate to the observer boundary.
+    /// Non-JSON slices are ignored because the wrapper itself is malformed.
+    /// </summary>
+    internal static void EnsureDecodableRawValueIfJson(string rawValue)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawValue);
+            EnsureDecodableStrings(doc.RootElement);
+        }
+        catch (JsonException)
+        {
+            // Not valid standalone JSON — nothing to decode.
+        }
+    }
+
+    /// <summary>
+    /// Best-effort Unicode validation for a raw top-level property name from
+    /// a malformed wrapper. Quoted JSON string escapes are decoded when the
+    /// name is representable as a JSON string; undecodable names propagate.
+    /// </summary>
+    internal static void EnsureDecodableRawNameIfJson(string name)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse("\"" + name + "\"");
+            EnsureDecodableStrings(doc.RootElement);
+        }
+        catch (JsonException)
+        {
+            // Name contains syntax that cannot be represented as a JSON string.
+        }
+    }
+
+    /// <summary>
     /// True when a JSON object carries a meaningful top-level error payload.
     /// Null, false, blank strings, empty arrays and empty objects are treated
     /// as non-errors (e.g. a clean result with <c>"errors":[]</c>).

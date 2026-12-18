@@ -496,4 +496,139 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
             File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
         Assert.Equal(1, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
     }
+
+    [Fact]
+    public async Task Draft_ConfirmOnlyLoneSurrogateReply_CompletesWithLegacyCandidateAndSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt),
+            new ConfirmReplyHandler("""{"error":"\uD800","violence":true,"confidence":0.9}"""));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var violence = Assert.Single(doc.Entries, e => e.Category == "violence");
+        Assert.Equal("skip", violence.RecommendedAction);
+        Assert.Equal("fight scene", violence.Label);
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. This summary is based on subtitles only; visual content was not analyzed.",
+            doc.Meta!.FilteredContentSummary);
+        using var artifact = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
+        Assert.Equal(1, artifact.RootElement.GetProperty("confirmed").GetInt32());
+        Assert.Equal(0, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_ConfirmOnlyValidUnicodeVerdict_OmitsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: true, visionSweep: false);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt),
+            new ConfirmReplyHandler("""{"caf\u00e9 \uD83D\uDE00":1,"violence":true,"confidence":0.9}"""));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5.",
+            doc.Meta!.FilteredContentSummary);
+        using var artifact = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-confirm.json")));
+        Assert.Equal(1, artifact.RootElement.GetProperty("windowsAnalyzed").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_SweepOnlyLoneSurrogateErrorReply_CompletesWithLegacyCandidateAndNeutralLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(
+                """{"error":"\uD800","hits":[{"row":1,"col":1,"type":"violence","confidence":0.9,"desc":"test"}]}"""));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var visionEntry = Assert.Single(doc.Entries, e => e.Provenance?.Source == "vision-sweep");
+        Assert.Equal(0, visionEntry.StartMs);
+        Assert.Equal(7000, visionEntry.EndMs);
+        Assert.Equal("[VISION v0.90] test", visionEntry.Label);
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_SweepOnlyLoneSurrogateInIsolatedArrayFallback_CompletesWithLegacyCandidateAndNeutralLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(
+                "{hits: [{\"row\":1,\"col\":1,\"type\":\"\\uD800\",\"confidence\":0.9,\"desc\":\"test\"}, {\"row\":2,\"col\":2,\"type\":\"violence\",\"confidence\":0.9,\"desc\":\"fight\"}]}"));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        var visionEntry = Assert.Single(doc.Entries, e => e.Provenance?.Source == "vision-sweep");
+        Assert.Equal(34000, visionEntry.StartMs);
+        Assert.Equal(43000, visionEntry.EndMs);
+        Assert.Equal("[VISION v0.90] fight", visionEntry.Label);
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language and skipping 1 segment involving violence. The highest recorded severity is 4/5. Visual analysis could not be verified.",
+            doc.Meta!.FilteredContentSummary);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_SweepOnlyLoneSurrogateInDirectHitType_CompletesWithSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(
+                """{"hits":[{"row":1,"col":1,"type":"\uD800","confidence":0.9,"desc":"test"}]}"""));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.DoesNotContain(doc.Entries, e => e.Provenance?.Source == "vision-sweep");
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5. This summary is based on subtitles only; visual content was not analyzed.",
+            doc.Meta!.FilteredContentSummary);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
+    }
+
+    [Fact]
+    public async Task Draft_SweepOnlyValidUnicodeSweepReply_OmitsSubtitleOnlyLimitation()
+    {
+        WriteTrickplay();
+        var store = NewLlmConfigStore(visionConfirm: false, visionSweep: true);
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler(
+                """{"caf\u00e9 \uD83D\uDE00":1,"hits":[]}"""));
+
+        var doc = await RunAllStages(pipeline, store);
+
+        Assert.Equal(
+            "The filter recommends muting 2 instances of strong language. The highest recorded severity is 2/5.",
+            doc.Meta!.FilteredContentSummary);
+        using var stats = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(Dir, "job-meta", "vision-sweep-stats.json")));
+        Assert.Equal(1, stats.RootElement.GetProperty("sheetsAnalyzed").GetInt32());
+        Assert.Equal(0, stats.RootElement.GetProperty("sheetsFailed").GetInt32());
+        Assert.Equal(1, stats.RootElement.GetProperty("summaryEvidenceSheets").GetInt32());
+    }
 }
