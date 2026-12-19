@@ -161,12 +161,112 @@ public sealed class GenerationDraftDeployer
     }
 
     /// <summary>
+    /// Deploys an assembled schema-v3 series draft (JSON string) into
+    /// <paramref name="targetDirectory"/> as <c>{title-slug}.json</c>.
+    /// Parsing and validation fail closed (the series contract requires
+    /// schemaVersion 3 series documents with per-episode editions/entries);
+    /// provider ids are stamped from the SERIES item facts; identical existing
+    /// content is left untouched and differing content bumps the revision and
+    /// writes clean v3 JSON (never top-level edition/entries/coverage). Never
+    /// throws.
+    /// </summary>
+    public GenerationDraftDeployOutcome DeploySeries(
+        string draftJson, string? targetDirectory, GenerationItemInfo? seriesItem = null)
+    {
+        if (string.IsNullOrWhiteSpace(targetDirectory))
+        {
+            return new GenerationDraftDeployOutcome(false, Error: "filter data directory is not configured");
+        }
+
+        try
+        {
+            var doc = new FilterLoader(_logger, new FilterLoadOptions())
+                .TryParseJson(draftJson ?? string.Empty, "series-draft");
+            if (doc is null)
+            {
+                return new GenerationDraftDeployOutcome(false, Error: "series draft failed schema-v3 parsing — not deployed");
+            }
+
+            var filterId = ResolveFilterId(doc);
+            if (filterId is null)
+            {
+                return new GenerationDraftDeployOutcome(false,
+                    Error: "draft has neither a filterId nor a work.title to derive one from — not deployed");
+            }
+
+            // Stamp provider ids from the series item facts when the draft
+            // lacks them; fail closed when still missing (edition matching
+            // requires work.tmdbId on both sides).
+            if (!StampProviderIds(doc, seriesItem))
+            {
+                return new GenerationDraftDeployOutcome(false,
+                    Error: "local deploy requires the item's TMDB provider id (edition matching cannot match a filter without work.tmdbId); item has none — not deployed");
+            }
+
+            var errors = new FilterLoader(_logger, new FilterLoadOptions()).Validate(doc);
+            if (errors.Count > 0)
+            {
+                return new GenerationDraftDeployOutcome(false,
+                    Error: "series draft failed validation: " + string.Join("; ", errors));
+            }
+
+            doc.FilterId = filterId;
+            var fileName = TitleSlug(doc.Work.Title) + ".json";
+            if (string.IsNullOrWhiteSpace(fileName[..^5]))
+            {
+                return new GenerationDraftDeployOutcome(false, Error: "draft work.title produced an empty file name — not deployed");
+            }
+
+            Directory.CreateDirectory(targetDirectory);
+            var targetPath = Path.Combine(targetDirectory, fileName);
+
+            FilterDocument? existing = null;
+            if (File.Exists(targetPath))
+            {
+                try
+                {
+                    existing = new FilterLoader(_logger, new FilterLoadOptions())
+                        .TryParseJson(File.ReadAllText(targetPath), targetPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    existing = null;
+                }
+            }
+
+            if (existing is not null && SameDocument(doc, existing))
+            {
+                _logger.LogDebug(
+                    "AngelFin local series filter deploy: {File} already matches the draft — leaving revision {Revision} untouched.",
+                    targetPath,
+                    existing.Revision);
+                return new GenerationDraftDeployOutcome(true, filterId, fileName);
+            }
+
+            doc.Revision = (existing?.Revision ?? 0) + 1;
+            var generatedBy = SeriesDraftAssembler.ExtractGeneratedBy(draftJson ?? string.Empty);
+            File.WriteAllText(targetPath, SeriesDraftAssembler.Serialize(doc, generatedBy));
+            _logger.LogInformation(
+                "AngelFin local series filter deploy: wrote {File} (filterId={FilterId}, revision={Revision}, {Episodes} episodes).",
+                targetPath,
+                filterId,
+                doc.Revision,
+                doc.Episodes?.Count ?? 0);
+            return new GenerationDraftDeployOutcome(true, filterId, fileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return new GenerationDraftDeployOutcome(false, Error: $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Reuses the draft's own filterId when it carries one; otherwise derives
     /// <c>flt_{slug}_{year}</c> from work.title/work.year (lowercase,
     /// non-alphanumerics collapsed to single underscores and trimmed).
     /// "Fight Club" / 1999 → <c>flt_fight_club_1999</c>.
     /// </summary>
-    private static string? ResolveFilterId(FilterDocument doc)
+    internal static string? ResolveFilterId(FilterDocument doc)
     {
         if (!string.IsNullOrWhiteSpace(doc.FilterId))
         {
@@ -238,10 +338,10 @@ public sealed class GenerationDraftDeployer
     }
 
     /// <summary>File-name slug: lowercase, non-alphanumerics collapsed to single hyphens, trimmed.</summary>
-    private static string TitleSlug(string? title) => Slug(title, '-');
+    internal static string TitleSlug(string? title) => Slug(title, '-');
 
     /// <summary>Filter-id slug: lowercase, non-alphanumerics collapsed to single underscores, trimmed.</summary>
-    private static string UnderscoreSlug(string? title) => Slug(title, '_');
+    internal static string UnderscoreSlug(string? title) => Slug(title, '_');
 
     private static string Slug(string? title, char separator)
     {

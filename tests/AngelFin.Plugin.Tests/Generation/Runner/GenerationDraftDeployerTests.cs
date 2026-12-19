@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -280,6 +281,155 @@ public sealed class GenerationDraftDeployerTests : IDisposable
 
         Assert.False(outcome.Ok);
         Assert.Contains("TMDB", outcome.Error);
+        Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
+    }
+
+    // ---- series deploy (schemaVersion 3, series filters wave 2) --------------
+
+    private const string SeriesDraftJson = """
+        {"schemaVersion":3,"filterId":"flt_breaking_bad_2008",
+         "work":{"tmdbId":1396,"title":"Breaking Bad","year":2008,"mediaType":"series"},
+         "episodes":[{"seasonNumber":1,"episodeNumber":1,"episodeTitle":"Pilot",
+           "edition":{"name":"theatrical","runtimeMs":3480000,"frameRate":23.976,"audioLanguage":"en"},
+           "coverage":{"language":"complete","sexNudity":"notAnalyzed","violence":"notAnalyzed","substances":"notAnalyzed","misc":"notAnalyzed"},
+           "entries":[{"startMs":1000,"endMs":2000,"recommendedAction":"mute","category":"language","severity":2,"label":"x","provenance":{"source":"wordlist","confidence":0.8,"reviewed":false}}]}],
+         "meta":{"language":"en","license":"CC-BY-4.0","counts":{"mute":1,"skip":0},
+           "method":{"vision":false,"subtitles":true,"llm":false},
+           "generatedBy":{"pipeline":"angelfin-llm-vision","model":"model-a","generatedAt":"2026-12-18T12:00:00.0000000+00:00"}}}
+        """;
+
+    private static GenerationItemInfo SeriesItem(long? tmdb = 1396, string? imdb = "tt0903747")
+    {
+        var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (tmdb is long t)
+        {
+            ids["Tmdb"] = t.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (imdb is not null)
+        {
+            ids["Imdb"] = imdb;
+        }
+
+        return new GenerationItemInfo("series-1", "Breaking Bad", 2008, "Series", null, ids);
+    }
+
+    [Fact]
+    public void DeploySeries_WritesSlugFile_CleanV3Json_AndLoadsThroughDirectoryScan()
+    {
+        var outcome = _deployer.DeploySeries(SeriesDraftJson, _filterDir, SeriesItem());
+
+        Assert.True(outcome.Ok, outcome.Error);
+        Assert.Null(outcome.Error);
+        Assert.Equal("flt_breaking_bad_2008", outcome.FilterId);
+        Assert.Equal("breaking-bad.json", outcome.FileName);
+
+        var path = Path.Combine(_filterDir, "breaking-bad.json");
+        Assert.True(File.Exists(path));
+        using var raw = JsonDocument.Parse(File.ReadAllText(path));
+        var root = raw.RootElement;
+        var keys = root.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        // Clean v3 JSON: no top-level edition/entries/coverage.
+        Assert.Equal(new[] { "episodes", "filterId", "meta", "revision", "schemaVersion", "work" }, keys);
+        Assert.False(root.TryGetProperty("edition", out _));
+        Assert.False(root.TryGetProperty("entries", out _));
+        Assert.False(root.TryGetProperty("coverage", out _));
+        Assert.Equal(1, root.GetProperty("revision").GetInt32());
+        Assert.Equal("series", root.GetProperty("work").GetProperty("mediaType").GetString());
+        Assert.Equal("tt0903747", root.GetProperty("work").GetProperty("imdbId").GetString());
+        Assert.Equal(1, root.GetProperty("episodes").GetArrayLength());
+        // generatedBy preserved across the parse/re-serialize round trip.
+        var generatedBy = root.GetProperty("meta").GetProperty("generatedBy");
+        Assert.Equal("angelfin-llm-vision", generatedBy.GetProperty("pipeline").GetString());
+        Assert.Equal("model-a", generatedBy.GetProperty("model").GetString());
+        Assert.Equal("2026-12-18T12:00:00.0000000+00:00", generatedBy.GetProperty("generatedAt").GetString());
+
+        var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions { FilterDataDirectory = _filterDir });
+        var result = loader.LoadFromDirectory();
+        var loaded = Assert.Single(result.Loaded);
+        Assert.Equal(3, loaded.Document.SchemaVersion);
+        Assert.Equal("flt_breaking_bad_2008", loaded.Document.FilterId);
+        Assert.Single(loaded.Document.Episodes!);
+        Assert.Empty(loader.Validate(loaded.Document));
+    }
+
+    [Fact]
+    public void DeploySeries_IdenticalContent_SkipsWrite_ChangedContentBumpsRevision()
+    {
+        Assert.True(_deployer.DeploySeries(SeriesDraftJson, _filterDir, SeriesItem()).Ok);
+        var path = Path.Combine(_filterDir, "breaking-bad.json");
+        var beforeWriteUtc = DateTime.UtcNow.AddDays(-2);
+        File.SetLastWriteTimeUtc(path, beforeWriteUtc);
+        var contentBefore = File.ReadAllText(path);
+
+        Assert.True(_deployer.DeploySeries(SeriesDraftJson, _filterDir, SeriesItem()).Ok);
+        Assert.Equal(contentBefore, File.ReadAllText(path));
+        Assert.Equal(beforeWriteUtc, File.GetLastWriteTimeUtc(path));
+
+        var changed = SeriesDraftJson.Replace("\"endMs\":2000", "\"endMs\":3000");
+        var outcome = _deployer.DeploySeries(changed, _filterDir, SeriesItem());
+
+        Assert.True(outcome.Ok, outcome.Error);
+        using var raw = JsonDocument.Parse(File.ReadAllText(path));
+        Assert.Equal(2, raw.RootElement.GetProperty("revision").GetInt32());
+        Assert.Equal(3000, raw.RootElement.GetProperty("episodes")[0].GetProperty("entries")[0].GetProperty("endMs").GetInt32());
+        // Still clean v3 JSON after revision bump.
+        Assert.False(raw.RootElement.TryGetProperty("edition", out _));
+    }
+
+    [Fact]
+    public void DeploySeries_InvalidDocument_FailsClosed_WritesNothing()
+    {
+        // Entry beyond the episode runtime fails schema-v3 validation.
+        var invalid = SeriesDraftJson.Replace("\"endMs\":2000", "\"endMs\":99999999");
+        var outcome = _deployer.DeploySeries(invalid, _filterDir, SeriesItem());
+
+        Assert.False(outcome.Ok);
+        Assert.NotNull(outcome.Error);
+        Assert.Contains("series draft failed validation", outcome.Error);
+        Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
+    }
+
+    [Fact]
+    public void DeploySeries_BlankDirectory_FailsWithMovieWording()
+    {
+        var outcome = _deployer.DeploySeries(SeriesDraftJson, null);
+
+        Assert.False(outcome.Ok);
+        Assert.Equal("filter data directory is not configured", outcome.Error);
+    }
+
+    [Fact]
+    public void DeploySeries_MissingTmdb_FailsClosed()
+    {
+        var noTmdb = SeriesDraftJson
+            .Replace("\"tmdbId\":1396,", string.Empty);
+        var outcome = _deployer.DeploySeries(noTmdb, _filterDir, SeriesItem(tmdb: null));
+
+        Assert.False(outcome.Ok);
+        Assert.NotNull(outcome.Error);
+        Assert.Contains("TMDB", outcome.Error);
+        Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
+    }
+
+    [Fact]
+    public void DeploySeries_DraftWithoutTmdb_StampsFromSeriesItem()
+    {
+        var noTmdb = SeriesDraftJson.Replace("\"tmdbId\":1396,", string.Empty);
+        var outcome = _deployer.DeploySeries(noTmdb, _filterDir, SeriesItem());
+
+        Assert.True(outcome.Ok, outcome.Error);
+        using var raw = JsonDocument.Parse(File.ReadAllText(Path.Combine(_filterDir, "breaking-bad.json")));
+        Assert.Equal(1396, raw.RootElement.GetProperty("work").GetProperty("tmdbId").GetInt64());
+    }
+
+    [Fact]
+    public void DeploySeries_MalformedJson_FailsClosed()
+    {
+        var outcome = _deployer.DeploySeries("{ definitely not json", _filterDir, SeriesItem());
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("parsing", outcome.Error);
         Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
     }
 }

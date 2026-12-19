@@ -163,14 +163,15 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 cancellationToken.ThrowIfCancellationRequested();
                 jobsRun++;
                 await RunJobAsync(job, progress, cancellationToken).ConfigureAwait(false);
-                ReconcileBatches();
+                await ReconcileBatchesAsync(cancellationToken).ConfigureAwait(false);
             }
         }
         finally
         {
-            // Roll up series batches after the drain loop (and after every
-            // completed child above), including ticks that dequeued nothing.
-            ReconcileBatches();
+            // Roll up series batches and finalize completed/partial batches
+            // after the drain loop (and after every completed child above),
+            // including ticks that dequeued nothing.
+            await ReconcileBatchesAsync(cancellationToken).ConfigureAwait(false);
         }
 
         if (jobsRun == 0)
@@ -357,11 +358,14 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
 
     /// <summary>
     /// Rolls up every non-terminal series generation batch from the persisted
-    /// queue job states and persists status changes (never touches terminal
-    /// batches). No-op when no batch store is wired. Best-effort: a
-    /// reconciliation failure must never fail the runner tick.
+    /// queue job states, then runs the finalize gate: Completed/Partial batches
+    /// that are not finalized yet are assembled/deployed/published into a
+    /// series filter document; Failed batches that are not finalized get a
+    /// terminal <see cref="SeriesGenerationBatch.AssemblyError"/> so a later
+    /// tick never retries assembly. No-op when no batch store is wired.
+    /// Best-effort: a reconciliation failure must never fail the runner tick.
     /// </summary>
-    private void ReconcileBatches()
+    private async Task ReconcileBatchesAsync(CancellationToken cancellationToken)
     {
         if (_seriesBatches is null)
         {
@@ -371,29 +375,302 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
         try
         {
             var jobs = _queue.Jobs;
-            foreach (var batch in _seriesBatches.Batches)
+            foreach (var snapshot in _seriesBatches.Batches.ToList())
             {
-                if (batch.Status is SeriesBatchStatus.Completed or SeriesBatchStatus.Partial or SeriesBatchStatus.Failed)
+                var batch = snapshot;
+                if (batch.Status is not (SeriesBatchStatus.Completed or SeriesBatchStatus.Partial or SeriesBatchStatus.Failed))
                 {
-                    continue;
+                    var rolled = SeriesGenerationBatchStore.RollUp(jobs, batch.Episodes, batch.BatchId);
+                    if (rolled == batch.Status)
+                    {
+                        continue;
+                    }
+
+                    batch = batch with { Status = rolled, UpdatedUtc = _time.UtcNow };
+                    _seriesBatches.Upsert(batch);
+                    _logger.LogInformation(
+                        "AngelFin series batch {BatchId} status -> {Status}",
+                        batch.BatchId,
+                        rolled);
                 }
 
-                var rolled = SeriesGenerationBatchStore.RollUp(jobs, batch.Episodes, batch.BatchId);
-                if (rolled == batch.Status)
+                if (batch.Status is SeriesBatchStatus.Completed or SeriesBatchStatus.Partial)
                 {
-                    continue;
+                    if (!IsFinalized(batch))
+                    {
+                        await FinalizeBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+                    }
                 }
-
-                _seriesBatches.Upsert(batch with { Status = rolled, UpdatedUtc = _time.UtcNow });
-                _logger.LogInformation(
-                    "AngelFin series batch {BatchId} status -> {Status}",
-                    batch.BatchId,
-                    rolled);
+                else if (batch.Status == SeriesBatchStatus.Failed && !IsFinalized(batch))
+                {
+                    _seriesBatches.Upsert(batch with
+                    {
+                        AssemblyError = "no episode drafts completed",
+                        UpdatedUtc = _time.UtcNow
+                    });
+                    _logger.LogInformation(
+                        "AngelFin series batch {BatchId} failed with no usable episode drafts.",
+                        batch.BatchId);
+                }
             }
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "AngelFin series batch reconciliation failed.");
+        }
+    }
+
+    /// <summary>
+    /// A batch is finalized (terminal, never retried) once any assembly /
+    /// deploy / publish outcome is recorded on it.
+    /// </summary>
+    private static bool IsFinalized(SeriesGenerationBatch batch) =>
+        batch.SeriesDraftPath is not null
+        || batch.LocalFilterId is not null
+        || batch.LocalDeployError is not null
+        || batch.CommunityFilterId is not null
+        || batch.CommunityIngestError is not null
+        || batch.AssemblyError is not null;
+
+    /// <summary>
+    /// Assembles a terminal (Completed/Partial) series batch into ONE
+    /// schemaVersion 3 series document, writes it under
+    /// <c>&lt;dataDirectory&gt;/series-drafts/{batchId}/series-draft.json</c>,
+    /// optionally deploys it locally, publishes it to the Community registry
+    /// (a new chain initially; a REVISION of the series' prior chain when an
+    /// earlier batch of the same series was already published), and records
+    /// every outcome on the batch. Never throws into the runner loop.
+    /// </summary>
+    private async Task FinalizeBatchAsync(SeriesGenerationBatch batch, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var all = _seriesBatches!.Batches
+                .Where(b => b is not null && SeriesDraftAssembler.SameSeriesItemId(b.SeriesItemId, batch.SeriesItemId))
+                .ToList();
+
+            var res = SeriesDraftAssembler.Assemble(batch, all, _queue.Jobs, _itemProvisioner, _time.UtcNow);
+            if (!res.Ok)
+            {
+                var detail = res.Error ?? "series draft assembly failed";
+                _seriesBatches!.Upsert(batch with { AssemblyError = detail, UpdatedUtc = _time.UtcNow });
+                _logger.LogWarning(
+                    "AngelFin series batch {BatchId} assembly failed: {Detail}",
+                    batch.BatchId,
+                    detail);
+                return;
+            }
+
+            var draftDir = Path.Combine(_dataDirectory, "series-drafts", batch.BatchId);
+            var draftPath = Path.Combine(draftDir, "series-draft.json");
+            try
+            {
+                Directory.CreateDirectory(draftDir);
+                File.WriteAllText(draftPath, res.DraftJson!);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                var detail = $"could not write series draft: {ex.Message}";
+                _seriesBatches!.Upsert(batch with { AssemblyError = detail, UpdatedUtc = _time.UtcNow });
+                _logger.LogWarning(
+                    "AngelFin series batch {BatchId} assembly failed: {Detail}",
+                    batch.BatchId,
+                    detail);
+                return;
+            }
+
+            var seriesItem = _itemProvisioner?.Resolve(batch.SeriesItemId);
+
+            // Local deploy: only when the filter data directory is configured
+            // (a null directory skips deploy silently, like the movie path).
+            string? localFilterId = null;
+            string? localDeployError = null;
+            if (_filterDataDirectory is not null)
+            {
+                var deploy = _deployer.DeploySeries(res.DraftJson!, _filterDataDirectory, seriesItem);
+                if (deploy.Ok && deploy.FilterId is not null)
+                {
+                    localFilterId = deploy.FilterId;
+                    localDeployError = null;
+                    _logger.LogInformation(
+                        "AngelFin series batch {BatchId}: series draft deployed locally as filter {FilterId} ({File}).",
+                        batch.BatchId,
+                        deploy.FilterId,
+                        deploy.FileName);
+                }
+                else
+                {
+                    localDeployError = deploy.Error ?? "local deployment failed";
+                    _logger.LogWarning(
+                        "AngelFin series batch {BatchId}: local filter deployment failed ({Detail}); batch stays {Status} and the draft remains on disk.",
+                        batch.BatchId,
+                        localDeployError,
+                        batch.Status);
+                }
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "AngelFin series batch {BatchId}: series draft NOT deployed locally — no filter data directory configured.",
+                    batch.BatchId);
+            }
+
+            string? communityFilterId = null;
+            string? communityRevisionId = null;
+            int? communityRevision = null;
+            string? communityStatus = null;
+            string? communityIngestError = null;
+
+            var client = _communityClientFactory?.Invoke();
+            if (client is null)
+            {
+                communityIngestError = "community registry not configured (URL/token missing) — series filter not published";
+                _logger.LogWarning(
+                    "AngelFin series batch {BatchId}: series filter NOT published to Community ({Detail}); batch stays {Status}.",
+                    batch.BatchId,
+                    communityIngestError,
+                    batch.Status);
+            }
+            else
+            {
+                var gateBlocked = false;
+                if (_publishTokenResolver is not null)
+                {
+                    try
+                    {
+                        ScopeGate.Require(_publishTokenResolver.Invoke(), TokenScope.Publish);
+                    }
+                    catch (DeviceTokenUnauthorizedException ex)
+                    {
+                        communityIngestError = $"publish blocked (fail closed): {ex.Message} — no request was sent";
+                        _logger.LogWarning(
+                            "AngelFin series batch {BatchId}: Community publish skipped ({Detail}); batch stays {Status}.",
+                            batch.BatchId,
+                            communityIngestError,
+                            batch.Status);
+                        gateBlocked = true;
+                    }
+                }
+
+                if (!gateBlocked)
+                {
+                    // One registry chain per series: when an earlier batch of
+                    // the same series was published, target its chain id as a
+                    // REVISION; otherwise publish a NEW chain.
+                    var prior = _seriesBatches!.Batches
+                        .Where(b => b is not null
+                                    && !string.Equals(b.BatchId, batch.BatchId, StringComparison.Ordinal)
+                                    && SeriesDraftAssembler.SameSeriesItemId(b.SeriesItemId, batch.SeriesItemId)
+                                    && !string.IsNullOrWhiteSpace(b.CommunityFilterId))
+                        .OrderByDescending(b => b.UpdatedUtc ?? b.CreatedUtc)
+                        .ThenByDescending(b => b.BatchId, StringComparer.Ordinal)
+                        .FirstOrDefault();
+
+                    if (!CommunityIngestMapper.TryBuildSeriesIngestDocument(
+                            res.DraftJson!,
+                            seriesItem,
+                            out var publishJson,
+                            out var mapError,
+                            filterIdOverride: prior?.CommunityFilterId))
+                    {
+                        communityIngestError = mapError;
+                        _logger.LogWarning(
+                            "AngelFin series batch {BatchId}: Community publish skipped ({Detail}); batch stays {Status}.",
+                            batch.BatchId,
+                            mapError,
+                            batch.Status);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            var result = prior is not null
+                                ? await client.PublishRevisionAsync(prior.CommunityFilterId!, publishJson, cancellationToken)
+                                    .ConfigureAwait(false)
+                                : await client.PublishFilterAsync(publishJson, cancellationToken)
+                                    .ConfigureAwait(false);
+
+                            // Same publication-store record as the movie path; a
+                            // persistence failure never fails the publish itself.
+                            if (!string.IsNullOrWhiteSpace(result.FilterId) || !string.IsNullOrWhiteSpace(result.RevisionId))
+                            {
+                                try
+                                {
+                                    _publicationStore?.Record(new CommunityPublication(
+                                        result.FilterId ?? string.Empty,
+                                        result.RevisionId,
+                                        result.Revision,
+                                        result.ETag,
+                                        _time.UtcNow,
+                                        result.Status));
+                                }
+                                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                                {
+                                    _logger.LogWarning(
+                                        ex,
+                                        "AngelFin series batch {BatchId}: publication identity could not be recorded locally.",
+                                        batch.BatchId);
+                                }
+                            }
+
+                            communityFilterId = result.FilterId;
+                            communityRevisionId = result.RevisionId;
+                            communityRevision = result.Revision;
+                            communityStatus = result.Status;
+                            communityIngestError = null;
+                            _logger.LogInformation(
+                                "AngelFin series batch {BatchId}: series draft published to Community (filterId={FilterId}, revisionId={RevisionId}, status={Status}).",
+                                batch.BatchId,
+                                result.FilterId,
+                                result.RevisionId,
+                                result.Status);
+
+                            // Reviewer evidence upload is intentionally SKIPPED for
+                            // series in Wave 2: evidence frames are tied to episode
+                            // coordinates and land in Wave 3 — do not call
+                            // CommunityEvidenceUploader here.
+                        }
+                        catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or InvalidOperationException or JsonException)
+                        {
+                            communityIngestError = $"{ex.GetType().Name}: {ex.Message}";
+                            _logger.LogWarning(
+                                ex,
+                                "AngelFin series batch {BatchId}: Community publish failed ({Detail}); batch stays {Status} and the draft remains on disk.",
+                                batch.BatchId,
+                                communityIngestError,
+                                batch.Status);
+                        }
+                    }
+                }
+            }
+
+            // One final upsert carrying ALL recorded outcomes from the latest
+            // persisted batch record (so nothing another step wrote is wiped).
+            var latest = _seriesBatches!.Get(batch.BatchId) ?? batch;
+            _seriesBatches.Upsert(latest with
+            {
+                SeriesDraftPath = draftPath,
+                LocalFilterId = localFilterId,
+                LocalDeployError = localDeployError,
+                CommunityFilterId = communityFilterId,
+                CommunityRevisionId = communityRevisionId,
+                CommunityRevision = communityRevision,
+                CommunityStatus = communityStatus,
+                CommunityIngestError = communityIngestError,
+                AssemblyError = latest.AssemblyError,
+                UpdatedUtc = _time.UtcNow
+            });
+            _logger.LogInformation(
+                "AngelFin series batch {BatchId} assembled {EpisodeCount} episode(s) (filterId={LocalFilterId}, communityFilterId={CommunityFilterId}, status={CommunityStatus})",
+                batch.BatchId,
+                res.EpisodeCount,
+                localFilterId,
+                communityFilterId,
+                communityStatus);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AngelFin series batch {BatchId} finalization failed.", batch.BatchId);
         }
     }
 

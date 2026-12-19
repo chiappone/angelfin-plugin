@@ -1,0 +1,529 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Pipeline;
+using AngelFin.Plugin.Generation.Runner;
+using AngelFin.Plugin.Tests.Generation.GateMatrix;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace AngelFin.Plugin.Tests.Generation.Runner;
+
+/// <summary>
+/// Series draft assembly (series filters wave 2): per-episode intermediate
+/// drafts -> ONE clean, validated schemaVersion 3 series document. Covers
+/// cross-batch episode selection (latest Completed draft wins; season-scope
+/// regeneration keeps earlier seasons), unusable drafts skipped, meta/counts/
+/// method aggregation, slug filterId derivation, raw-JSON top-level key
+/// assertions (NEVER top-level edition/entries/coverage) and determinism.
+/// </summary>
+public sealed class SeriesDraftAssemblerTests : IDisposable
+{
+    private static readonly DateTimeOffset FixedNow = new(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
+
+    private readonly string _dir;
+
+    public SeriesDraftAssemblerTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "angelfin-series-assembler-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+    }
+
+    private string WriteJobDraft(string jobId, string json)
+    {
+        var dir = Path.Combine(_dir, "jobs", jobId);
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "draft.json");
+        File.WriteAllText(path, json);
+        return path;
+    }
+
+    private static string EpisodeDraft(
+        string title,
+        long runtimeMs = 3_480_000,
+        string action = "mute",
+        string category = "language",
+        int startMs = 1000,
+        int endMs = 2000,
+        bool vision = true,
+        bool subtitles = true,
+        bool llm = false,
+        bool? visionConfirm = true,
+        bool? visionSweep = null,
+        string? model = "model-a")
+    {
+        var doc = new Dictionary<string, object?>
+        {
+            ["schemaVersion"] = 1,
+            ["work"] = new Dictionary<string, object?>
+            {
+                ["title"] = title,
+                ["year"] = 2008,
+                ["mediaType"] = "Episode"
+            },
+            ["edition"] = new Dictionary<string, object?>
+            {
+                ["runtimeMs"] = runtimeMs,
+                ["name"] = "theatrical",
+                ["frameRate"] = 23.976,
+                ["audioLanguage"] = "en"
+            },
+            ["coverage"] = new Dictionary<string, object?>
+            {
+                ["language"] = "complete",
+                ["sexNudity"] = "notAnalyzed",
+                ["violence"] = "notAnalyzed",
+                ["substances"] = "notAnalyzed",
+                ["misc"] = "notAnalyzed"
+            },
+            ["entries"] = new List<Dictionary<string, object?>>
+            {
+                new()
+                {
+                    ["startMs"] = startMs,
+                    ["endMs"] = endMs,
+                    ["recommendedAction"] = action,
+                    ["category"] = category,
+                    ["severity"] = 2,
+                    ["label"] = "x",
+                    ["provenance"] = new Dictionary<string, object?>
+                    {
+                        ["source"] = "wordlist",
+                        ["confidence"] = 0.8,
+                        ["reviewed"] = false
+                    }
+                }
+            },
+            ["meta"] = new Dictionary<string, object?>
+            {
+                ["method"] = new Dictionary<string, object?>
+                {
+                    ["vision"] = vision,
+                    ["subtitles"] = subtitles,
+                    ["llm"] = llm,
+                    ["visionConfirm"] = visionConfirm,
+                    ["visionSweep"] = visionSweep,
+                    ["model"] = model
+                }
+            }
+        };
+
+        return JsonSerializer.Serialize(doc);
+    }
+
+    private static GenerationJob Job(
+        string jobId,
+        string itemId,
+        GenerationJobStatus status,
+        string? draftPath,
+        DateTimeOffset updatedUtc)
+    {
+        return new GenerationJob(
+            JobId: jobId,
+            ItemId: itemId,
+            EditionInfo: null,
+            RequestedCategories: ["language"],
+            DedupeKey: "dedupe",
+            Status: status,
+            CreatedUtc: updatedUtc.AddMinutes(-1),
+            UpdatedUtc: updatedUtc,
+            Stages: [],
+            DraftPath: draftPath);
+    }
+
+    private static SeriesGenerationBatch SeriesBatch(
+        string batchId,
+        IReadOnlyList<SeriesBatchEpisode> episodes,
+        string seriesItemId = "series-1",
+        string title = "Breaking Bad",
+        long? tmdbId = 1396,
+        int? year = 2008,
+        SeriesBatchStatus status = SeriesBatchStatus.Completed)
+    {
+        return new SeriesGenerationBatch(
+            batchId,
+            seriesItemId,
+            title,
+            tmdbId,
+            year,
+            null,
+            status,
+            new DateTimeOffset(2026, 12, 18, 0, 0, 0, TimeSpan.Zero),
+            null,
+            episodes);
+    }
+
+    private static GenerationItemInfo SeriesItem(
+        string title = "Breaking Bad",
+        int? year = 2008,
+        long? tmdb = 1396,
+        string? imdb = "tt0903747")
+    {
+        var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (tmdb is long t)
+        {
+            ids["Tmdb"] = t.ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (imdb is not null)
+        {
+            ids["Imdb"] = imdb;
+        }
+
+        return new GenerationItemInfo("series-1", title, year, "Series", null, ids);
+    }
+
+    private static FakeItemProvisioner Provisioner(params GenerationItemInfo[] items) => new(items);
+
+    [Fact]
+    public void AssemblesTwoEpisodeDrafts_IntoCleanValidatedV3SeriesDocument()
+    {
+        var ep1Path = WriteJobDraft("job-ep1", EpisodeDraft(
+            "Pilot Draft Title", runtimeMs: 3_480_000, action: "mute", category: "language",
+            startMs: 1000, endMs: 2000, vision: true, subtitles: true, llm: true,
+            visionConfirm: true, visionSweep: null, model: "model-a"));
+        var ep2Path = WriteJobDraft("job-ep2", EpisodeDraft(
+            "Cat's in the Bag", runtimeMs: 3_600_000, action: "skip", category: "violence",
+            startMs: 5000, endMs: 20000, vision: false, subtitles: true, llm: false,
+            visionConfirm: false, visionSweep: false, model: "model-b"));
+
+        // Deliberately unsorted in the batch record: output must sort by (season, episode).
+        var triggeringBatch = SeriesBatch(
+            "sgb-trigger",
+            [
+                new SeriesBatchEpisode("item-ep2", 1, 2, null, "job-ep2", Reused: false),
+                new SeriesBatchEpisode("item-ep1", 1, 1, "Pilot", "job-ep1", Reused: false)
+            ]);
+
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-ep1", "item-ep1", GenerationJobStatus.Completed, ep1Path, FixedNow.AddMinutes(-40)),
+            Job("job-ep2", "item-ep2", GenerationJobStatus.Completed, ep2Path, FixedNow.AddMinutes(-30))
+        };
+
+        var result = SeriesDraftAssembler.Assemble(
+            triggeringBatch, [triggeringBatch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Null(result.Error);
+        Assert.Equal("flt_breaking_bad_2008", result.FilterId);
+        Assert.Equal(2, result.EpisodeCount);
+        Assert.Equal(result.FilterId, result.Document!.FilterId);
+        Assert.NotNull(result.DraftJson);
+
+        var doc = result.Document;
+        Assert.Equal(3, doc.SchemaVersion);
+        Assert.Equal(1396, doc.Work.TmdbId);
+        Assert.Equal("tt0903747", doc.Work.ImdbId);
+        Assert.Equal("Breaking Bad", doc.Work.Title);
+        Assert.Equal(2008, doc.Work.Year);
+        Assert.Equal("series", doc.Work.MediaType);
+
+        Assert.NotNull(doc.Episodes);
+        var ep1 = doc.Episodes![0];
+        Assert.Equal(1, ep1.SeasonNumber);
+        Assert.Equal(1, ep1.EpisodeNumber);
+        Assert.Equal("Pilot", ep1.EpisodeTitle);
+        Assert.Null(ep1.EpisodeTmdbId);
+        Assert.Equal("theatrical", ep1.Edition.Name);
+        Assert.Equal(3_480_000, ep1.Edition.RuntimeMs);
+        Assert.Equal(23.976, ep1.Edition.FrameRate);
+        Assert.Equal("en", ep1.Edition.AudioLanguage);
+        Assert.NotNull(ep1.Coverage);
+        Assert.Equal("complete", ep1.Coverage!.Language);
+        var entry1 = Assert.Single(ep1.Entries);
+        Assert.Equal(1000, entry1.StartMs);
+        Assert.Equal(2000, entry1.EndMs);
+        Assert.Equal("mute", entry1.RecommendedAction);
+        Assert.Equal("language", entry1.Category);
+
+        var ep2 = doc.Episodes[1];
+        Assert.Equal(1, ep2.SeasonNumber);
+        Assert.Equal(2, ep2.EpisodeNumber);
+        // EpisodeTitle falls back to the draft's work.title when the batch record has none.
+        Assert.Equal("Cat's in the Bag", ep2.EpisodeTitle);
+        Assert.Equal(3_600_000, ep2.Edition.RuntimeMs);
+        Assert.Equal("skip", Assert.Single(ep2.Entries).RecommendedAction);
+
+        // Meta: license/language, summed mute/skip counts, aggregated method.
+        var meta = doc.Meta!;
+        Assert.Equal("CC-BY-4.0", meta.License);
+        Assert.Equal("en", meta.Language);
+        Assert.Null(meta.Label);
+        Assert.Null(meta.Description);
+        Assert.Null(meta.FilteredContentSummary);
+        Assert.Equal(1, meta.Counts!.Mute);
+        Assert.Equal(1, meta.Counts.Skip);
+        Assert.NotNull(meta.Method);
+        Assert.True(meta.Method!.Vision);
+        Assert.True(meta.Method.Subtitles);
+        Assert.True(meta.Method.Llm);
+        Assert.True(meta.Method.VisionConfirm);
+        Assert.False(meta.Method.VisionSweep);
+        Assert.Equal("model-a", meta.Method.Model);
+
+        // Raw JSON top-level key assertions: ONLY schemaVersion, filterId,
+        // work, episodes, meta (revision only when > 0).
+        using var raw = JsonDocument.Parse(result.DraftJson!);
+        var root = raw.RootElement;
+        var topKeys = root.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+            new[] { "episodes", "filterId", "meta", "schemaVersion", "work" },
+            topKeys);
+        Assert.False(root.TryGetProperty("edition", out _));
+        Assert.False(root.TryGetProperty("entries", out _));
+        Assert.False(root.TryGetProperty("coverage", out _));
+        Assert.False(root.TryGetProperty("revision", out _));
+        Assert.Equal(3, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("flt_breaking_bad_2008", root.GetProperty("filterId").GetString());
+
+        var work = root.GetProperty("work");
+        var workKeys = work.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Assert.Equal(new[] { "imdbId", "mediaType", "title", "tmdbId", "year" }, workKeys);
+        Assert.Equal("series", work.GetProperty("mediaType").GetString());
+
+        var episodesJson = root.GetProperty("episodes");
+        Assert.Equal(2, episodesJson.GetArrayLength());
+        var epJson = episodesJson[0];
+        var epKeys = epJson.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+            new[] { "coverage", "edition", "entries", "episodeNumber", "episodeTitle", "seasonNumber" },
+            epKeys);
+        var editionJson = epJson.GetProperty("edition");
+        Assert.Equal("theatrical", editionJson.GetProperty("name").GetString());
+        Assert.Equal(3_480_000, editionJson.GetProperty("runtimeMs").GetInt64());
+        Assert.Equal(23.976, editionJson.GetProperty("frameRate").GetDouble());
+        Assert.Equal("en", editionJson.GetProperty("audioLanguage").GetString());
+
+        var metaJson = root.GetProperty("meta");
+        Assert.Equal("CC-BY-4.0", metaJson.GetProperty("license").GetString());
+        Assert.Equal("en", metaJson.GetProperty("language").GetString());
+        Assert.Equal(1, metaJson.GetProperty("counts").GetProperty("mute").GetInt32());
+        Assert.Equal(1, metaJson.GetProperty("counts").GetProperty("skip").GetInt32());
+        var methodJson = metaJson.GetProperty("method");
+        Assert.True(methodJson.GetProperty("vision").GetBoolean());
+        Assert.True(methodJson.GetProperty("subtitles").GetBoolean());
+        Assert.True(methodJson.GetProperty("llm").GetBoolean());
+        Assert.True(methodJson.GetProperty("visionConfirm").GetBoolean());
+        Assert.False(methodJson.GetProperty("visionSweep").GetBoolean());
+        Assert.Equal("model-a", methodJson.GetProperty("model").GetString());
+        var generatedBy = metaJson.GetProperty("generatedBy");
+        Assert.Equal("angelfin-llm-vision", generatedBy.GetProperty("pipeline").GetString());
+        Assert.Equal("model-a", generatedBy.GetProperty("model").GetString());
+        Assert.Equal(FixedNow.ToString("o", CultureInfo.InvariantCulture), generatedBy.GetProperty("generatedAt").GetString());
+
+        // Real loader round trip + validation clean.
+        var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
+        var roundTrip = loader.TryParseJson(result.DraftJson!, "assembled");
+        Assert.NotNull(roundTrip);
+        Assert.Empty(loader.Validate(roundTrip!));
+        Assert.Empty(loader.Validate(doc));
+
+        // Deterministic serialization of the returned document matches DraftJson.
+        Assert.Equal(result.DraftJson, SeriesDraftAssembler.Serialize(doc));
+    }
+
+    [Fact]
+    public void LatestCompletedJobWinsAcrossBatches_AndUnusableDraftsAreSkipped()
+    {
+        var oldPath = WriteJobDraft("job-ep1-old", EpisodeDraft(
+            "Ep1", startMs: 1000, endMs: 2000));
+        var newPath = WriteJobDraft("job-ep1-new", EpisodeDraft(
+            "Ep1", startMs: 9000, endMs: 12000));
+
+        // Episode ep2: only a Failed job.
+        var failedPath = WriteJobDraft("job-ep2-failed", EpisodeDraft("Ep2"));
+        // Episode ep3: Completed job whose draft file is missing.
+        var missingPath = Path.Combine(_dir, "jobs", "job-ep3-missing", "draft.json");
+        // Episode ep4: Completed job whose draft file is corrupt.
+        var corruptPath = WriteJobDraft("job-ep4-corrupt", "{ definitely not json");
+        // Episode ep5: Completed job whose draft has runtimeMs 0 (unusable).
+        var zeroRuntimePath = WriteJobDraft("job-ep5-zero", EpisodeDraft("Ep5", runtimeMs: 0));
+        // Episode ep6: Completed but no DraftPath recorded.
+        var batchOld = SeriesBatch(
+            "sgb-old",
+            [new SeriesBatchEpisode("item-ep1", 1, 1, "Pilot", "job-ep1-old", Reused: false)]);
+        var triggeringBatch = SeriesBatch(
+            "sgb-new",
+            [
+                new SeriesBatchEpisode("item-ep1", 1, 1, "Pilot", "job-ep1-new", Reused: false),
+                new SeriesBatchEpisode("item-ep2", 1, 2, "Ep2", "job-ep2-failed", Reused: false),
+                new SeriesBatchEpisode("item-ep3", 1, 3, "Ep3", "job-ep3-missing", Reused: false),
+                new SeriesBatchEpisode("item-ep4", 1, 4, "Ep4", "job-ep4-corrupt", Reused: false),
+                new SeriesBatchEpisode("item-ep5", 1, 5, "Ep5", "job-ep5-zero", Reused: false),
+                new SeriesBatchEpisode("item-ep6", 1, 6, "Ep6", "job-ep6-nodraft", Reused: false)
+            ]);
+
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-ep1-old", "item-ep1", GenerationJobStatus.Completed, oldPath, FixedNow.AddHours(-5)),
+            Job("job-ep1-new", "item-ep1", GenerationJobStatus.Completed, newPath, FixedNow.AddHours(-1)),
+            Job("job-ep2-failed", "item-ep2", GenerationJobStatus.Failed, failedPath, FixedNow.AddMinutes(-30)),
+            Job("job-ep3-missing", "item-ep3", GenerationJobStatus.Completed, missingPath, FixedNow.AddMinutes(-30)),
+            Job("job-ep4-corrupt", "item-ep4", GenerationJobStatus.Completed, corruptPath, FixedNow.AddMinutes(-30)),
+            Job("job-ep5-zero", "item-ep5", GenerationJobStatus.Completed, zeroRuntimePath, FixedNow.AddMinutes(-30)),
+            Job("job-ep6-nodraft", "item-ep6", GenerationJobStatus.Completed, null, FixedNow.AddMinutes(-30))
+        };
+
+        var result = SeriesDraftAssembler.Assemble(
+            triggeringBatch, [batchOld, triggeringBatch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, result.EpisodeCount);
+        var episode = Assert.Single(result.Document!.Episodes!);
+        Assert.Equal(1, episode.SeasonNumber);
+        Assert.Equal(1, episode.EpisodeNumber);
+        // The newer batch's job draft (startMs 9000) won over the older one.
+        Assert.Equal(9000, Assert.Single(episode.Entries).StartMs);
+    }
+
+    [Fact]
+    public void ZeroUsableEpisodeDrafts_ReturnsFailure()
+    {
+        var failedPath = WriteJobDraft("job-failed", EpisodeDraft("Pilot"));
+        var batch = SeriesBatch(
+            "sgb-empty",
+            [
+                new SeriesBatchEpisode("item-ep1", 1, 1, "Pilot", "job-failed", Reused: false),
+                new SeriesBatchEpisode("item-ep2", 1, 2, "Ep2", "job-missing", Reused: false)
+            ]);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-failed", "item-ep1", GenerationJobStatus.Failed, failedPath, FixedNow)
+        };
+
+        var result = SeriesDraftAssembler.Assemble(batch, [batch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.False(result.Ok);
+        Assert.Equal("no completed episode drafts to assemble", result.Error);
+        Assert.Null(result.DraftJson);
+    }
+
+    [Fact]
+    public void MissingTmdbId_ReturnsFailure()
+    {
+        var path = WriteJobDraft("job-ep1", EpisodeDraft("Pilot"));
+        var batch = SeriesBatch(
+            "sgb-no-tmdb",
+            [new SeriesBatchEpisode("item-ep1", 1, 1, "Pilot", "job-ep1", Reused: false)],
+            tmdbId: null);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-ep1", "item-ep1", GenerationJobStatus.Completed, path, FixedNow)
+        };
+
+        var result = SeriesDraftAssembler.Assemble(
+            batch, [batch], jobs, Provisioner(SeriesItem(tmdb: null)), FixedNow);
+
+        Assert.False(result.Ok);
+        Assert.Equal("series has no TMDB id — cannot assemble a series filter", result.Error);
+    }
+
+    [Fact]
+    public void SeasonScopeRegeneration_KeepsEarlierSeasonEpisodesFromOlderBatch()
+    {
+        var s1Path = WriteJobDraft("job-s1", EpisodeDraft("Pilot", startMs: 1000, endMs: 2000));
+        var s2Path = WriteJobDraft("job-s2", EpisodeDraft("Seven Thirty-Seven", startMs: 3000, endMs: 4000));
+        var otherSeriesPath = WriteJobDraft("job-other", EpisodeDraft("Other Episode"));
+
+        var batchSeason1 = SeriesBatch(
+            "sgb-season1",
+            [new SeriesBatchEpisode("item-s1", 1, 1, "Pilot", "job-s1", Reused: false)]);
+        var batchSeason2 = SeriesBatch(
+            "sgb-season2",
+            [new SeriesBatchEpisode("item-s2", 2, 1, "Seven Thirty-Seven", "job-s2", Reused: false)]);
+        var otherSeriesBatch = SeriesBatch(
+            "sgb-other-series",
+            [new SeriesBatchEpisode("item-other", 3, 1, "Other Episode", "job-other", Reused: false)],
+            seriesItemId: "series-2",
+            title: "Better Call Saul",
+            tmdbId: 60059,
+            year: 2015);
+
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-s1", "item-s1", GenerationJobStatus.Completed, s1Path, FixedNow.AddHours(-3)),
+            Job("job-s2", "item-s2", GenerationJobStatus.Completed, s2Path, FixedNow.AddHours(-1)),
+            Job("job-other", "item-other", GenerationJobStatus.Completed, otherSeriesPath, FixedNow.AddHours(-1))
+        };
+
+        var result = SeriesDraftAssembler.Assemble(
+            batchSeason2,
+            [batchSeason1, batchSeason2, otherSeriesBatch],
+            jobs,
+            Provisioner(SeriesItem()),
+            FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(2, result.EpisodeCount);
+        var episodes = result.Document!.Episodes!;
+        Assert.Equal((1, 1), (episodes[0].SeasonNumber, episodes[0].EpisodeNumber));
+        Assert.Equal((2, 1), (episodes[1].SeasonNumber, episodes[1].EpisodeNumber));
+        Assert.Equal("flt_breaking_bad_2008", result.FilterId);
+        Assert.Equal("Breaking Bad", result.Document.Work.Title);
+    }
+
+    [Fact]
+    public void DuplicateCoordinates_KeepFirstByEpisodeItemId_AndOutputIsDeterministic()
+    {
+        var aPath = WriteJobDraft("job-a", EpisodeDraft("A", startMs: 1000, endMs: 2000));
+        var bPath = WriteJobDraft("job-b", EpisodeDraft("B", startMs: 9000, endMs: 12000));
+        var batch = SeriesBatch(
+            "sgb-dupes",
+            [
+                new SeriesBatchEpisode("item-b", 1, 1, "B", "job-b", Reused: false),
+                new SeriesBatchEpisode("item-a", 1, 1, "A", "job-a", Reused: false)
+            ]);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-a", "item-a", GenerationJobStatus.Completed, aPath, FixedNow.AddMinutes(-50)),
+            Job("job-b", "item-b", GenerationJobStatus.Completed, bPath, FixedNow.AddMinutes(-10))
+        };
+        var provisioner = Provisioner(SeriesItem());
+
+        var first = SeriesDraftAssembler.Assemble(batch, [batch], jobs, provisioner, FixedNow);
+        var second = SeriesDraftAssembler.Assemble(batch, [batch], jobs, provisioner, FixedNow);
+
+        Assert.True(first.Ok, first.Error);
+        Assert.True(second.Ok, second.Error);
+        Assert.Equal(first.DraftJson, second.DraftJson);
+
+        var episode = Assert.Single(first.Document!.Episodes!);
+        // item-a sorts before item-b, so its draft is kept for the duplicate coordinate.
+        Assert.Equal(1, episode.SeasonNumber);
+        Assert.Equal(1, episode.EpisodeNumber);
+        Assert.Equal("A", episode.EpisodeTitle);
+        Assert.Equal(1000, Assert.Single(episode.Entries).StartMs);
+    }
+
+    [Fact]
+    public void InvalidEpisodeEntry_FailsSelfValidation()
+    {
+        // Entry beyond the episode runtime: assembly must fail closed via
+        // FilterLoader.Validate on the produced document.
+        var badPath = WriteJobDraft("job-bad", EpisodeDraft(
+            "Pilot", runtimeMs: 3_480_000, startMs: 1_000, endMs: 5_000_000));
+        var batch = SeriesBatch(
+            "sgb-invalid",
+            [new SeriesBatchEpisode("item-bad", 1, 1, "Pilot", "job-bad", Reused: false)]);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-bad", "item-bad", GenerationJobStatus.Completed, badPath, FixedNow)
+        };
+
+        var result = SeriesDraftAssembler.Assemble(batch, [batch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.False(result.Ok);
+        Assert.NotNull(result.Error);
+        Assert.StartsWith("assembled series draft failed validation: ", result.Error);
+    }
+}

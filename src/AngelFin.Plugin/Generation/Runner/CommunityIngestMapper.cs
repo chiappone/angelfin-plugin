@@ -85,6 +85,125 @@ public static class CommunityIngestMapper
         return true;
     }
 
+    /// <summary>
+    /// Builds the Community ingest document for an assembled schema-v3 series
+    /// draft (series filters wave 2). Stamps <c>work.mediaType = "series"</c>
+    /// always, requires a positive <c>work.tmdbId</c> (stamping from the SERIES
+    /// item's provider ids when absent), stamps <c>work.imdbId</c> when
+    /// resolvable, and sets the placeholder/override <c>filterId</c>. Leaves
+    /// schemaVersion, episodes and meta untouched and NEVER adds top-level
+    /// edition/entries/coverage (the v3 schema forbids them).
+    /// </summary>
+    public static bool TryBuildSeriesIngestDocument(
+        string draftJson, GenerationItemInfo? seriesItem, out string ingestJson, out string? error,
+        string? filterIdOverride = null)
+    {
+        ingestJson = string.Empty;
+        error = null;
+
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(draftJson ?? string.Empty);
+        }
+        catch (System.Text.Json.JsonException ex)
+        {
+            error = $"series draft is not valid JSON: {ex.Message}";
+            return false;
+        }
+
+        if (root is not JsonObject doc || doc["work"] is not JsonObject work)
+        {
+            error = "series draft JSON is missing the work object";
+            return false;
+        }
+
+        var draftTmdb = TryReadPositiveInteger(work["tmdbId"]);
+        if (draftTmdb is long tmdbValue)
+        {
+            work["tmdbId"] = tmdbValue;
+        }
+        else
+        {
+            var stamped = seriesItem is null ? null : TryParsePositiveInteger(LookupProvider(seriesItem, "tmdb"));
+            if (stamped is long stampedTmdb)
+            {
+                work["tmdbId"] = stampedTmdb;
+            }
+            else
+            {
+                error = "series ingest requires work.tmdbId (the TMDB series id)";
+                return false;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(work["imdbId"]?.ToString()) && seriesItem is not null)
+        {
+            var imdb = LookupProvider(seriesItem, "imdb");
+            if (!string.IsNullOrWhiteSpace(imdb))
+            {
+                work["imdbId"] = imdb.Trim();
+            }
+        }
+
+        work["mediaType"] = "series";
+        doc["filterId"] = string.IsNullOrWhiteSpace(filterIdOverride) ? "pending-ingest" : filterIdOverride;
+
+        ingestJson = root.ToJsonString();
+        return true;
+    }
+
+    private static long? TryReadPositiveInteger(JsonNode? node)
+    {
+        if (node is not JsonValue value)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (value.TryGetValue<long>(out var asLong))
+            {
+                return asLong > 0 ? asLong : null;
+            }
+
+            if (value.TryGetValue<int>(out var asInt))
+            {
+                return asInt > 0 ? asInt : null;
+            }
+
+            if (value.TryGetValue<double>(out var asDouble))
+            {
+                return asDouble > 0 && Math.Floor(asDouble) == asDouble && asDouble <= long.MaxValue
+                    ? (long)asDouble
+                    : null;
+            }
+
+            if (value.TryGetValue<string>(out var asString))
+            {
+                return TryParsePositiveInteger(asString);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException)
+        {
+            // Non-numeric node shape: treated as absent.
+        }
+
+        return null;
+    }
+
+    private static long? TryParsePositiveInteger(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        return long.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : null;
+    }
+
     private static string? LookupProvider(GenerationItemInfo item, string key) =>
         item.ProviderIds is null
             ? null

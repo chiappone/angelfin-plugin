@@ -423,7 +423,8 @@ public sealed class GenerationRunnerTaskTests : IDisposable
         var batchStore = new SeriesGenerationBatchStore(_dir, _time, _ => { });
         batchStore.Upsert(Batch(
             "sgb-11111111-20261218120000000",
-            [new SeriesBatchEpisode("item1", 1, 1, "Pilot", job.JobId, Reused: false)]));
+            [new SeriesBatchEpisode("item1", 1, 1, "Pilot", job.JobId, Reused: false)])
+            with { SeriesDraftPath = "series-drafts/sgb-11111111-20261218120000000/series-draft.json" });
 
         var filterDir = Path.Combine(_dir, "filters");
         Directory.CreateDirectory(filterDir);
@@ -530,7 +531,8 @@ public sealed class GenerationRunnerTaskTests : IDisposable
             "sgb-44444444-20261218120000000",
             [new SeriesBatchEpisode("other-item", 1, 1, "Other", "gen-other", Reused: false)],
             status: SeriesBatchStatus.Completed,
-            updatedUtc: terminalUpdated));
+            updatedUtc: terminalUpdated)
+            with { SeriesDraftPath = "series-drafts/sgb-44444444-20261218120000000/series-draft.json" });
 
         var filterDir = Path.Combine(_dir, "filters");
         Directory.CreateDirectory(filterDir);

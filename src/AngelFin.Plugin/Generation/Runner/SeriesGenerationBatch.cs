@@ -64,4 +64,5 @@ public sealed record SeriesGenerationBatch(
     int? CommunityRevision = null,
     string? CommunityStatus = null,
     string? CommunityIngestError = null,
-    string? CommunityEvidenceError = null);
+    string? CommunityEvidenceError = null,
+    string? AssemblyError = null);

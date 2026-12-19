@@ -124,4 +124,111 @@ public sealed class CommunityIngestMapperTests
         Assert.False(meta.GetProperty("method").GetProperty("vision").GetBoolean());
         Assert.Equal(1, doc.RootElement.GetProperty("schemaVersion").GetInt32());
     }
+
+    // ---- series ingest mapping (schemaVersion 3, series filters wave 2) ------
+
+    private const string SeriesDraftJson = """
+        {"schemaVersion":3,"filterId":"pending-ingest",
+         "work":{"tmdbId":1396,"title":"Breaking Bad","year":2008,"mediaType":"series"},
+         "episodes":[{"seasonNumber":1,"episodeNumber":1,"episodeTitle":"Pilot",
+           "edition":{"name":"theatrical","runtimeMs":3480000},
+           "coverage":{"language":"complete"},
+           "entries":[{"startMs":1000,"endMs":2000,"recommendedAction":"mute","category":"language","severity":2}]}],
+         "meta":{"license":"CC-BY-4.0","language":"en","counts":{"mute":1,"skip":0},
+           "method":{"vision":false,"subtitles":true,"llm":false}}}
+        """;
+
+    private static readonly GenerationItemInfo SeriesItem = new(
+        "series-1", "Breaking Bad", 2008, "Series", null,
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Tmdb"] = "1396",
+            ["Imdb"] = "tt0903747"
+        });
+
+    [Fact]
+    public void SeriesMapper_StampsSeriesMediaType_PlaceholderFilterId_PreservesEpisodesAndMeta()
+    {
+        var ok = CommunityIngestMapper.TryBuildSeriesIngestDocument(
+            SeriesDraftJson, SeriesItem, out var json, out var error);
+
+        Assert.True(ok, error);
+        Assert.Null(error);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.Equal(3, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("pending-ingest", root.GetProperty("filterId").GetString());
+        var work = root.GetProperty("work");
+        Assert.Equal("series", work.GetProperty("mediaType").GetString());
+        Assert.Equal(1396, work.GetProperty("tmdbId").GetInt64());
+        Assert.Equal("tt0903747", work.GetProperty("imdbId").GetString());
+        Assert.Equal("Breaking Bad", work.GetProperty("title").GetString());
+        Assert.Equal(1, root.GetProperty("episodes").GetArrayLength());
+        Assert.Equal("Pilot", root.GetProperty("episodes")[0].GetProperty("episodeTitle").GetString());
+        Assert.Equal("CC-BY-4.0", root.GetProperty("meta").GetProperty("license").GetString());
+        // Episodes / meta untouched; no top-level edition/entries added.
+        Assert.False(root.TryGetProperty("edition", out _));
+        Assert.False(root.TryGetProperty("entries", out _));
+    }
+
+    [Fact]
+    public void SeriesMapper_FilterIdOverride_ReplacesPlaceholder_AndForcesSeriesMediaType()
+    {
+        var draft = SeriesDraftJson.Replace("\"mediaType\":\"series\"", "\"mediaType\":\"movie\"");
+        var ok = CommunityIngestMapper.TryBuildSeriesIngestDocument(
+            draft, SeriesItem, out var json, out var error, filterIdOverride: "flt_existing_chain");
+
+        Assert.True(ok, error);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("flt_existing_chain", doc.RootElement.GetProperty("filterId").GetString());
+        Assert.Equal("series", doc.RootElement.GetProperty("work").GetProperty("mediaType").GetString());
+    }
+
+    [Fact]
+    public void SeriesMapper_MissingDraftTmdb_StampsFromSeriesItem()
+    {
+        var draft = SeriesDraftJson.Replace("\"tmdbId\":1396,", string.Empty);
+        var ok = CommunityIngestMapper.TryBuildSeriesIngestDocument(draft, SeriesItem, out var json, out var error);
+
+        Assert.True(ok, error);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(1396, doc.RootElement.GetProperty("work").GetProperty("tmdbId").GetInt64());
+    }
+
+    [Fact]
+    public void SeriesMapper_MissingTmdbEverywhere_ReturnsFalse()
+    {
+        var draft = SeriesDraftJson.Replace("\"tmdbId\":1396,", string.Empty);
+        var itemWithoutTmdb = new GenerationItemInfo(
+            "series-1", "Breaking Bad", 2008, "Series", null,
+            new Dictionary<string, string> { ["Imdb"] = "tt0903747" });
+
+        var ok = CommunityIngestMapper.TryBuildSeriesIngestDocument(draft, itemWithoutTmdb, out _, out var error);
+
+        Assert.False(ok);
+        Assert.Contains("work.tmdbId", error);
+    }
+
+    [Fact]
+    public void SeriesMapper_ImdbStampedWhenAbsent_AndExistingPreserved()
+    {
+        var draft = SeriesDraftJson.Replace(
+            "\"tmdbId\":1396,",
+            "\"tmdbId\":1396,\"imdbId\":\"tt9999999\",");
+        var ok = CommunityIngestMapper.TryBuildSeriesIngestDocument(draft, SeriesItem, out var json, out var error);
+
+        Assert.True(ok, error);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("tt9999999", doc.RootElement.GetProperty("work").GetProperty("imdbId").GetString());
+    }
+
+    [Fact]
+    public void SeriesMapper_MalformedJson_AndMissingWork_ReturnFalse()
+    {
+        Assert.False(CommunityIngestMapper.TryBuildSeriesIngestDocument("{not json", SeriesItem, out _, out var badJsonError));
+        Assert.Contains("not valid JSON", badJsonError);
+
+        Assert.False(CommunityIngestMapper.TryBuildSeriesIngestDocument("{\"schemaVersion\":3}", SeriesItem, out _, out var noWorkError));
+        Assert.Contains("missing the work object", noWorkError);
+    }
 }
