@@ -16,6 +16,14 @@
         "timestamp": "2026-12-19T05:04:31Z"
       },
       {
+        "version": "0.4.80.0",
+        "changelog": "fix(generation): chunk long subtitle classification; stop 100s HttpClient cap (v0.4.80.0)\n\nHoppers (2026) has 8,968 subtitle cues; classifying the whole track in\none LLM request exceeded the 100s .NET HttpClient default timeout even\nthough LlmChatClient intends a 300s per-request timeout. The resulting\nTaskCanceledException was caught as caller cancellation, re-queueing the\njob forever every 15-min tick and stalling the nightly run to timeout.\n\n- LlmChatClient: own HttpClient uses Timeout.InfiniteTimeSpan so the\n  per-request CTS governs; timeout throws TimeoutException (not OCE)\n  when the caller token is not cancelled.\n- LlmClassifier: classify cues in chunks (<=1,200 cues / ~48k chars per\n  request) and merge entries.\n- GenerationRunnerTask: only re-queue (checkpoint) when the caller token\n  is cancelled; internal OperationCanceledException fails the job.\n- Pipeline LLM timeout raised 180s -> 300s.\n- Tests added for chunking, timeout-vs-cancellation, and runner failure.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.4.80.0/AngelFin_0.4.80.0.zip",
+        "checksum": "ACFCC164836EC47C0B3E7C5790398A35",
+        "timestamp": "2026-12-19T15:59:07Z"
+      },
+      {
         "version": "0.4.79.0",
         "changelog": "v0.4.79.0: schema v3 series filter document + loader + series enforcement (series filters wave 1a)",
         "targetAbi": "12.4.0.0",
