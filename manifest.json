@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.0.3",
+        "changelog": "fix(api): series batch enqueue \u2014 map Series item MediaType for the Series guard (v0.5.0.3)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.5.0.3/AngelFin_0.5.0.3.zip",
+        "checksum": "5146A6419E7C8EF07438DDBEFEE19F3D",
+        "timestamp": "2026-12-19T19:51:08Z"
+      },
+      {
         "version": "0.5.0.2",
         "changelog": "fix(api): include series in generation picker search \u2014 Series items are folders (v0.5.0.2)",
         "targetAbi": "12.4.0.0",
