@@ -23,7 +23,10 @@ public sealed record EmbeddedSubtitleExtraction(string Text, int? TrackIndex);
 public sealed record SubtitleAcquisitionRequest(
     string Title,
     string PreferredLanguage = "english",
-    int? Year = null);
+    int? Year = null,
+    string? ItemId = null,
+    int? SeasonNumber = null,
+    int? EpisodeNumber = null);
 
 /// <summary>Outcome of subtitle acquisition: text plus provenance, or <see cref="SubtitleAcquisitionSource.None"/>.</summary>
 public sealed record SubtitleAcquisitionResult(

@@ -7,7 +7,8 @@ namespace AngelFin.Plugin.Generation.Subtitles;
 /// <summary>Extracts subtitle text embedded in a Jellyfin item (or sidecar delivery URLs).</summary>
 public interface IEmbeddedSubtitleProvider
 {
-    Task<EmbeddedSubtitleExtraction?> ExtractAsync(string title, CancellationToken cancellationToken = default);
+    Task<EmbeddedSubtitleExtraction?> ExtractAsync(
+        string title, CancellationToken cancellationToken = default, string? itemId = null);
 }
 
 /// <summary>
@@ -68,12 +69,19 @@ public sealed partial class JellyfinEmbeddedSubtitleProvider : IEmbeddedSubtitle
         string? Type, int? Index, string? Language, string? Title,
         bool? IsTextSubtitleStream, string? DeliveryUrl);
 
-    public async Task<EmbeddedSubtitleExtraction?> ExtractAsync(string title, CancellationToken cancellationToken = default)
+    public async Task<EmbeddedSubtitleExtraction?> ExtractAsync(
+        string title, CancellationToken cancellationToken = default, string? itemId = null)
     {
         try
         {
-            var itemsUrl = $"{_baseUrl}/Items?searchTerm={Uri.EscapeDataString(title)}" +
-                "&Recursive=true&IncludeItemTypes=Movie&Limit=5&Fields=Path,MediaStreams";
+            // When the item id is known (episode jobs always carry it; movie
+            // jobs now do too) look the item up directly by id. Empty result
+            // => null, with NO fallback to title search (a title query cannot
+            // disambiguate episodes of the same series).
+            var itemsUrl = !string.IsNullOrWhiteSpace(itemId)
+                ? $"{_baseUrl}/Items?Ids={Uri.EscapeDataString(itemId)}&Fields=Path,MediaStreams"
+                : $"{_baseUrl}/Items?searchTerm={Uri.EscapeDataString(title)}" +
+                  "&Recursive=true&IncludeItemTypes=Movie&Limit=5&Fields=Path,MediaStreams";
             var items = await _http.GetFromJsonAsync<JellyfinItemsResponse>(itemsUrl, SerializerOptions, cancellationToken)
                 .ConfigureAwait(false);
             var item = items?.Items?.FirstOrDefault();

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace AngelFin.Plugin.Generation.Subtitles;
 
@@ -71,6 +73,92 @@ public static class TitleMatchGate
         return !nameYear.Success
             || nameYear.Groups[1].Value.Equals(itemYear.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// Episode-aware second-stage check: true only when the candidate name
+    /// carries the SAME episode marker as (seasonNumber, episodeNumber) in an
+    /// accepted form — <c>S01E02</c> (separators <c>. - _</c> or none,
+    /// case-insensitive, zero-padded or not), <c>1x02</c>, or
+    /// <c>Season 1 Episode 2</c>. False when no marker is present, when the
+    /// marker points at another season/episode, or when the name carries
+    /// multiple markers (multi-episode releases like <c>S01E01E02</c> or
+    /// <c>S01E01-S01E02</c> are treated as non-matching).
+    /// </summary>
+    public static bool MatchesEpisode(string? candidateName, int seasonNumber, int episodeNumber)
+    {
+        if (string.IsNullOrWhiteSpace(candidateName) || seasonNumber < 0 || episodeNumber < 0)
+        {
+            return false;
+        }
+
+        var markers = FindEpisodeMarkers(candidateName);
+        return markers.Count == 1 &&
+               markers[0].Season == seasonNumber &&
+               markers[0].Episode == episodeNumber;
+    }
+
+    /// <summary>
+    /// Ranking score for an episode candidate: <c>int.MinValue</c> unless the
+    /// title token gate passes AND the candidate carries the exact requested
+    /// episode marker. Otherwise base 1; +1 when the normalized request title
+    /// (e.g. "breaking bad s01e01") is a substring of the normalized candidate
+    /// name. No year bonus — episode air years differ from release-name years.
+    /// </summary>
+    public static int ScoreEpisode(string requestTitle, string candidateName, int seasonNumber, int episodeNumber)
+    {
+        if (!Matches(requestTitle, candidateName) ||
+            !MatchesEpisode(candidateName, seasonNumber, episodeNumber))
+        {
+            return int.MinValue;
+        }
+
+        var score = 1;
+        var normalizedTitle = Normalize(requestTitle);
+        if (normalizedTitle.Length > 0 && Normalize(candidateName).Contains(normalizedTitle, StringComparison.Ordinal))
+        {
+            score += 1;
+        }
+
+        return score;
+    }
+
+    private readonly record struct EpisodeMarkerPosition(int Season, int Episode);
+
+    private static List<EpisodeMarkerPosition> FindEpisodeMarkers(string candidateName)
+    {
+        var markers = new List<EpisodeMarkerPosition>();
+        AddMatches(SxxEyyPattern(), candidateName, markers);
+        AddMatches(NxMPattern(), candidateName, markers);
+        AddMatches(SeasonEpisodePattern(), candidateName, markers);
+        return markers;
+    }
+
+    private static void AddMatches(Regex pattern, string value, List<EpisodeMarkerPosition> markers)
+    {
+        foreach (Match match in pattern.Matches(value))
+        {
+            if (int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var season) &&
+                int.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var episode))
+            {
+                markers.Add(new EpisodeMarkerPosition(season, episode));
+            }
+        }
+    }
+
+    /// <summary>S01E02 with optional ".", "-", "_" or space separator, zero-padding optional.</summary>
+    private static Regex SxxEyyPattern() =>
+        new(@"(?<![A-Za-z0-9])s(\d{1,2})[\s._-]?e(\d{1,3})(?![A-Za-z0-9])",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>1x02 (word-bounded, zero-padding optional).</summary>
+    private static Regex NxMPattern() =>
+        new(@"(?<![A-Za-z0-9])(\d{1,2})[xX](\d{1,3})(?![A-Za-z0-9])",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>"Season 1 Episode 2" (case-insensitive; "." "_" "-" "," accepted as separators).</summary>
+    private static Regex SeasonEpisodePattern() =>
+        new(@"(?<![A-Za-z0-9])season[\s._,-]+(\d{1,3})[\s._,-]+episode[\s._,-]+(\d{1,4})(?![A-Za-z0-9])",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>First 4-digit year 1900–2099 in the name.</summary>
     private static System.Text.RegularExpressions.Regex YearMarker() =>

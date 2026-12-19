@@ -80,4 +80,71 @@ public sealed class TitleMatchGateTests
         Assert.True(correct > weak, $"correct={correct} should outrank weak={weak}");
         Assert.True(correct >= 3); // token(1) + year(2) + substring(1) — top of the list
     }
+
+    // ---- episode-aware gates (series filters wave 2a) ----
+
+    [Theory]
+    [InlineData("Breaking Bad S01E02 720p", 1, 2)]
+    [InlineData("Breaking.Bad.S01E02.1080p.BluRay", 1, 2)]
+    [InlineData("Breaking Bad S01-E02", 1, 2)]
+    [InlineData("Breaking Bad S01_E02", 1, 2)]
+    [InlineData("breaking bad s1e2", 1, 2)]
+    [InlineData("Breaking Bad 1x02 720p", 1, 2)]
+    [InlineData("Breaking Bad 01x2", 1, 2)]
+    [InlineData("Breaking Bad Season 1 Episode 2", 1, 2)]
+    [InlineData("Breaking Bad Season 01 Episode 02 720p", 1, 2)]
+    [InlineData("Show S10E11", 10, 11)]
+    public void MatchesEpisode_SameEpisodeMarker_Passes(string name, int season, int episode)
+    {
+        Assert.True(TitleMatchGate.MatchesEpisode(name, season, episode));
+    }
+
+    [Theory]
+    [InlineData("Breaking Bad S01E01", 1, 2)]
+    [InlineData("Breaking Bad S02E02", 1, 2)]
+    [InlineData("Breaking Bad S01E03 720p", 1, 2)]
+    [InlineData("Breaking Bad 1x03", 1, 2)]
+    [InlineData("Breaking Bad Season 2 Episode 2", 1, 2)]
+    [InlineData("Breaking Bad S01E01E02", 1, 2)]   // multi-episode release -> non-matching
+    [InlineData("Breaking Bad S01E01-S01E02", 1, 1)] // multiple markers -> non-matching
+    [InlineData("Fight Club 1999 720p", 1, 2)]     // no marker
+    [InlineData("Fight Club", 1, 2)]
+    public void MatchesEpisode_DifferentOrMissingMarker_Fails(string name, int season, int episode)
+    {
+        Assert.False(TitleMatchGate.MatchesEpisode(name, season, episode));
+    }
+
+    [Fact]
+    public void MatchesEpisode_NullOrBlank_Fails()
+    {
+        Assert.False(TitleMatchGate.MatchesEpisode(null, 1, 2));
+        Assert.False(TitleMatchGate.MatchesEpisode("", 1, 2));
+        Assert.False(TitleMatchGate.MatchesEpisode("   ", 1, 2));
+    }
+
+    [Fact]
+    public void MovieGate_StillRejectsEpisodeMarkedCandidates()
+    {
+        Assert.False(TitleMatchGate.MatchesYear("Breaking Bad S01E02 720p", 2008));
+        Assert.Equal(int.MinValue, TitleMatchGate.Score("Breaking Bad", "Breaking Bad S01E02 720p", 2008));
+    }
+
+    [Fact]
+    public void ScoreEpisode_PrefersExactEpisodeWithFullTitleSubstring()
+    {
+        var exact = TitleMatchGate.ScoreEpisode(
+            "Breaking Bad S01E02", "Breaking.Bad.S01E02.720p.BluRay", 1, 2);
+        var reordered = TitleMatchGate.ScoreEpisode(
+            "Breaking Bad S01E02", "Bad Breaking S01E02 720p", 1, 2);
+
+        Assert.Equal(2, exact); // token gate (1) + normalized title substring (1)
+        Assert.Equal(1, reordered); // token gate only — full normalized title not a substring
+
+        Assert.Equal(int.MinValue, TitleMatchGate.ScoreEpisode(
+            "Breaking Bad S01E02", "Breaking Bad S01E03 720p", 1, 2));
+        Assert.Equal(int.MinValue, TitleMatchGate.ScoreEpisode(
+            "Breaking Bad S01E02", "Fight Club S01E02 720p", 1, 2));
+        Assert.Equal(int.MinValue, TitleMatchGate.ScoreEpisode(
+            "Breaking Bad S01E02", "Breaking Bad 1999", 1, 2));
+    }
 }

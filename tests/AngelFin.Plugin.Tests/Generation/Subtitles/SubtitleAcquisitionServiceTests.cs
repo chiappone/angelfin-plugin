@@ -24,8 +24,14 @@ public sealed class SubtitleAcquisitionServiceTests
 
     private sealed class StubEmbeddedProvider(string? text) : IEmbeddedSubtitleProvider
     {
-        public Task<EmbeddedSubtitleExtraction?> ExtractAsync(string title, CancellationToken cancellationToken = default) =>
-            Task.FromResult(text is null ? null : new EmbeddedSubtitleExtraction(text, 3));
+        public string? LastItemId { get; private set; }
+
+        public Task<EmbeddedSubtitleExtraction?> ExtractAsync(
+            string title, CancellationToken cancellationToken = default, string? itemId = null)
+        {
+            LastItemId = itemId;
+            return Task.FromResult(text is null ? null : new EmbeddedSubtitleExtraction(text, 3));
+        }
     }
 
     /// <summary>Never completes on its own — the cancellation token (timeout) must cut it off.</summary>
@@ -33,7 +39,8 @@ public sealed class SubtitleAcquisitionServiceTests
     {
         public bool CancelledObserved;
 
-        public async Task<EmbeddedSubtitleExtraction?> ExtractAsync(string title, CancellationToken cancellationToken = default)
+        public async Task<EmbeddedSubtitleExtraction?> ExtractAsync(
+            string title, CancellationToken cancellationToken = default, string? itemId = null)
         {
             try
             {
@@ -546,4 +553,92 @@ public sealed class SubtitleAcquisitionServiceTests
 
     private static SubtitleMediaStream? Select(IEnumerable<SubtitleMediaStream> streams) =>
         JellyfinEmbeddedSubtitleProvider.SelectSubtitleStream(streams);
+
+    // ---- series filters wave 2a: item id + episode-aware acquisition ----
+
+    [Fact]
+    public async Task AcquireAsync_PassesItemIdToEmbeddedProvider()
+    {
+        var embedded = new StubEmbeddedProvider(GoodEnglishSrt);
+        var service = new SubtitleAcquisitionService(embedded, null);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie", ItemId: "item-abc-123"));
+
+        Assert.Equal(SubtitleAcquisitionSource.Embedded, result.Source);
+        Assert.Equal("item-abc-123", embedded.LastItemId);
+    }
+
+    [Fact]
+    public async Task EpisodeRequest_AcceptsSameEpisodeCandidate_RejectsOtherEpisode()
+    {
+        const string detailUrl = "https://subtitlecat.com/subs/222/ep2.html";
+        var client = Builder()
+            .Result("111", "Breaking Bad S01E03 720p", "https://subtitlecat.com/subs/111/ep3.html", sourceLang: "English")
+            .Result("222", "Breaking Bad S01E02 720p", detailUrl, sourceLang: "English")
+            .DetailPage("https://subtitlecat.com/subs/111/ep3.html", DetailPageFor("111"))
+            .Download(DownloadUrlFor("111"), AltEnglishSrt)
+            .DetailPage(detailUrl, DetailPageFor("222"))
+            .Download(DownloadUrlFor("222"), GoodEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest(
+            "Breaking Bad S01E02", Year: 2008, ItemId: "ep-2", SeasonNumber: 1, EpisodeNumber: 2));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(detailUrl, result.SubtitlecatDetailUrl);
+        Assert.Equal(GoodEnglishSrt, result.SubtitleText);
+        // The different-episode candidate never reached the download stage.
+        Assert.Equal([detailUrl], client.RequestedDetailUrls);
+        Assert.Equal([DownloadUrlFor("222")], client.RequestedDownloadUrls);
+    }
+
+    [Fact]
+    public async Task EpisodeRequest_OnlyOtherEpisodeCandidates_ReturnsEmpty()
+    {
+        var client = Builder()
+            .Result("111", "Breaking Bad S01E03 720p", "https://subtitlecat.com/subs/111/ep3.html", sourceLang: "English")
+            .DetailPage("https://subtitlecat.com/subs/111/ep3.html", DetailPageFor("111"))
+            .Download(DownloadUrlFor("111"), AltEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest(
+            "Breaking Bad S01E02", SeasonNumber: 1, EpisodeNumber: 2));
+
+        Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
+        Assert.Null(result.SubtitleText);
+        Assert.Empty(client.RequestedDetailUrls);
+    }
+
+    [Fact]
+    public async Task EpisodeRequest_UsesSingleQueryPass_NoYearSuffixAndNoBareTitleSecondPass()
+    {
+        // Even with Year set, an episode request searches ONLY the
+        // episode-qualified title (no "title year" first pass, no fallback
+        // second pass).
+        var fallback = new Dictionary<string, IReadOnlyList<SubtitlecatResult>>
+        {
+            ["Breaking Bad S01E02"] =
+            [
+                new SubtitlecatResult("222", "Breaking Bad S01E02 720p", "https://subtitlecat.com/subs/222/ep2.html", "English", 2),
+            ],
+        };
+        var detailPages = new Dictionary<string, string>
+        {
+            ["https://subtitlecat.com/subs/222/ep2.html"] = DetailPageFor("222"),
+        };
+        var downloads = new Dictionary<string, string>
+        {
+            [DownloadUrlFor("222")] = ArabicSrt, // fails the language gate -> no fallback pass
+        };
+        var client = new StubSubtitlecatClient([], detailPages, downloads, fallback);
+
+        var result = await new SubtitleAcquisitionService(null, client)
+            .AcquireAsync(new SubtitleAcquisitionRequest(
+                "Breaking Bad S01E02", Year: 2008, SeasonNumber: 1, EpisodeNumber: 2));
+
+        Assert.Equal(["Breaking Bad S01E02"], client.SearchedTitles);
+        Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
+    }
 }

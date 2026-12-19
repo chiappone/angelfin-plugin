@@ -36,7 +36,7 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             cts.CancelAfter(_options.EmbeddedExtractionTimeout);
             try
             {
-                var extraction = await _embedded.ExtractAsync(request.Title, cts.Token).ConfigureAwait(false);
+                var extraction = await _embedded.ExtractAsync(request.Title, cts.Token, request.ItemId).ConfigureAwait(false);
                 if (extraction is not null && !string.IsNullOrWhiteSpace(extraction.Text))
                 {
                     return new SubtitleAcquisitionResult(
@@ -61,10 +61,16 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
         // 2016 releases only appear when the year is in the query). The
         // unqualified title stays as a second pass for releases named without
         // the year. Candidates that already failed are not retried in pass 2.
+        // Episodes use a SINGLE pass with the episode-qualified title built
+        // by the pipeline ("Series SxxEyy") — a year suffix is meaningless for
+        // TV episode releases.
         var triedDetailUrls = new HashSet<string>(StringComparer.Ordinal);
-        var queries = request.Year is { } year
-            ? (IReadOnlyList<string>)[$"{request.Title} {year}", request.Title]
-            : (IReadOnlyList<string>)[request.Title];
+        var isEpisodeRequest = request.SeasonNumber is int && request.EpisodeNumber is int;
+        var queries = isEpisodeRequest
+            ? (IReadOnlyList<string>)[request.Title]
+            : request.Year is { } year
+                ? (IReadOnlyList<string>)[$"{request.Title} {year}", request.Title]
+                : (IReadOnlyList<string>)[request.Title];
 
         foreach (var query in queries.Distinct(StringComparer.Ordinal))
         {
@@ -99,8 +105,15 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
 
         // Rank by title relevance first (see TitleMatchGate.Score), then the
         // legacy heuristics: claimed source-language match, language count.
+        // Episode requests rank with the episode gate (marker must match the
+        // requested SxxEyy); movie requests keep the year-aware gate.
+        var isEpisode = request.SeasonNumber is not null && request.EpisodeNumber is not null;
+        var episodeSeason = request.SeasonNumber ?? 0;
+        var episodeNo = request.EpisodeNumber ?? 0;
         var sorted = results
-            .Select(r => (Result: r, Score: TitleMatchGate.Score(request.Title, r.Name, request.Year)))
+            .Select(r => (Result: r, Score: isEpisode
+                ? TitleMatchGate.ScoreEpisode(request.Title, r.Name, episodeSeason, episodeNo)
+                : TitleMatchGate.Score(request.Title, r.Name, request.Year)))
             .Where(x => x.Score > int.MinValue)
             .OrderByDescending(x => x.Score)
             .ThenBy(x => x.Result.SourceLang is not null && SubtitlecatClient.LangMatches(x.Result.SourceLang, request.PreferredLanguage) ? 0 : 1)
@@ -127,7 +140,18 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
                 continue;
             }
 
-            if (!TitleMatchGate.MatchesYear(result.Name, request.Year))
+            if (isEpisode)
+            {
+                // Episode requests verify the episode marker instead of the
+                // movie year gate (episode air years differ from release-name
+                // years, and MatchesYear rejects every TV-marked name).
+                if (!TitleMatchGate.MatchesEpisode(result.Name, episodeSeason, episodeNo))
+                {
+                    _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": episode marker does not match S{episodeSeason:00}E{episodeNo:00} — trying next result");
+                    continue;
+                }
+            }
+            else if (!TitleMatchGate.MatchesYear(result.Name, request.Year))
             {
                 _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": conflicting year or TV-episode name for \"{request.Title}\" ({request.Year}) — trying next result");
                 continue;

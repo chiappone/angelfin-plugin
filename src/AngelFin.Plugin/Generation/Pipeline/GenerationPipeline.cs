@@ -143,8 +143,17 @@ public sealed class GenerationPipeline : IGenerationPipeline
         GenerationStageContext context, CancellationToken ct)
     {
         var item = RequireItem(context);
-        var result = await _subtitles.AcquireAsync(
-            new SubtitleAcquisitionRequest(item.Title, Year: item.Year), ct).ConfigureAwait(false);
+        // Episode jobs carry the series title + coordinates on the item info:
+        // query subtitlecat by "Series SxxEyy" and pass the item id so the
+        // embedded provider looks the episode up directly (/Items?Ids=...).
+        var season = item.SeasonNumber ?? 0;
+        var epNo = item.EpisodeNumber ?? 0;
+        var isEpisode = item.SeasonNumber is not null && item.EpisodeNumber is not null
+                        && !string.IsNullOrWhiteSpace(item.SeriesTitle);
+        var queryTitle = isEpisode ? $"{item.SeriesTitle} S{season:00}E{epNo:00}" : item.Title;
+        var request = new SubtitleAcquisitionRequest(queryTitle, Year: item.Year, ItemId: item.ItemId,
+            SeasonNumber: item.SeasonNumber, EpisodeNumber: item.EpisodeNumber);
+        var result = await _subtitles.AcquireAsync(request, ct).ConfigureAwait(false);
 
         if (!result.HasText)
         {
