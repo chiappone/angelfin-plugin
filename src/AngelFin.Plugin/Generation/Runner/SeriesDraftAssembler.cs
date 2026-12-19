@@ -479,11 +479,28 @@ public static class SeriesDraftAssembler
 
     /// <summary>
     /// Clamps one episode's cumulative mute/skip coverage to the loader hard
-    /// caps using the same arithmetic as FilterLoader.ValidateCumulativeCaps
-    /// (simple sum of Math.Max(0, endMs - startMs) per action divided by the
-    /// episode runtime). Well-formed capped entries are kept in chronological
-    /// order while the running sum stays within the budget; once an entry
-    /// would exceed the budget, all later entries of that action are dropped.
+    /// caps so the assembled document always passes
+    /// FilterLoader.ValidateCumulativeCaps. The per-action budget is
+    /// <c>(long)Math.Floor(runtimeMs * cap)</c> — the same simple-sum
+    /// arithmetic the loader validates with (sum of Math.Max(0, endMs - startMs)
+    /// per action, minus the action filter).
+    ///
+    /// Entries are walked in their (startMs-sorted) order with a running
+    /// remaining budget per action:
+    ///  - a non-capped entry is always kept unchanged;
+    ///  - an action entry that fits the remaining budget is kept as-is and
+    ///    consumes its duration;
+    ///  - an action entry that does NOT fit but has budget left is kept as a
+    ///    NEW cloned <see cref="FilterEntry"/> truncated to
+    ///    <c>StartMs + remainingBudget</c> (clamped to the runtime), so the
+    ///    full cap budget is still used instead of dropping everything after
+    ///    an oversized boundary entry — the truncated clone is never a
+    ///    mutation of the draft's original object;
+    ///  - an action entry with no budget left is dropped.
+    ///
+    /// Guarantees: the simple sum of the kept action durations is &lt;= the
+    /// budget, and entries stay sorted by startMs (a subsequence of the
+    /// original order with truncated ends &lt;= original ends &lt;= runtime).
     /// Non-capped and structurally malformed entries are kept untouched so
     /// validation can still reject unfixable episode-local faults (which the
     /// per-episode isolation loop then drops).
@@ -510,13 +527,16 @@ public static class SeriesDraftAssembler
             return ordered;
         }
 
+        var muteBudget = Math.Max(0L, (long)Math.Floor(runtimeMs * caps.MuteCapHard));
+        var skipBudget = Math.Max(0L, (long)Math.Floor(runtimeMs * caps.SkipCapHard));
+
         long origMuteMs = 0;
         long origSkipMs = 0;
         var kept = new List<FilterEntry>(ordered.Count);
-        var runningMute = 0L;
-        var runningSkip = 0L;
-        var muteOpen = true;
-        var skipOpen = true;
+        var remainingMute = muteBudget;
+        var remainingSkip = skipBudget;
+        var muteTruncated = 0;
+        var skipTruncated = 0;
         var muteDropped = 0;
         var skipDropped = 0;
 
@@ -538,67 +558,135 @@ public static class SeriesDraftAssembler
             if (isMute)
             {
                 origMuteMs += duration;
-                if (!wellFormed)
-                {
-                    kept.Add(entry);
-                    continue;
-                }
-
-                if (muteOpen && (double)(runningMute + duration) / runtimeMs <= caps.MuteCapHard)
-                {
-                    runningMute += duration;
-                    kept.Add(entry);
-                }
-                else
-                {
-                    muteOpen = false;
-                    muteDropped++;
-                }
             }
             else
             {
                 origSkipMs += duration;
-                if (!wellFormed)
-                {
-                    kept.Add(entry);
-                    continue;
-                }
+            }
 
-                if (skipOpen && (double)(runningSkip + duration) / runtimeMs <= caps.SkipCapHard)
+            if (!wellFormed)
+            {
+                // Structurally malformed entries stay untouched so validation
+                // still rejects the episode-local fault.
+                kept.Add(entry);
+                continue;
+            }
+
+            var remaining = isMute ? remainingMute : remainingSkip;
+            if (remaining >= duration)
+            {
+                kept.Add(entry);
+                remaining -= duration;
+            }
+            else if (remaining > 0)
+            {
+                var clampedEnd = Math.Min(entry.StartMs + remaining, runtimeMs);
+                if (clampedEnd > entry.StartMs)
                 {
-                    runningSkip += duration;
-                    kept.Add(entry);
+                    kept.Add(CloneTruncated(entry, clampedEnd));
+                    if (isMute)
+                    {
+                        muteTruncated++;
+                    }
+                    else
+                    {
+                        skipTruncated++;
+                    }
+                }
+                else if (isMute)
+                {
+                    muteDropped++;
                 }
                 else
                 {
-                    skipOpen = false;
                     skipDropped++;
                 }
+
+                remaining = 0;
+            }
+            else if (isMute)
+            {
+                muteDropped++;
+            }
+            else
+            {
+                skipDropped++;
+            }
+
+            if (isMute)
+            {
+                remainingMute = remaining;
+            }
+            else
+            {
+                remainingSkip = remaining;
             }
         }
 
         var label = SeasonEpisodeLabel(seasonNumber, episodeNumber);
-        if (muteDropped > 0)
-        {
-            var origPercent = ((double)origMuteMs / runtimeMs * 100.0)
-                .ToString("0.0", CultureInfo.InvariantCulture);
-            var capPercent = (caps.MuteCapHard * 100.0)
-                .ToString("0", CultureInfo.InvariantCulture);
-            notes.Add(
-                $"{label}: mute coverage {origPercent}% clamped to {capPercent}% cap ({muteDropped} mute entries dropped)");
-        }
-
-        if (skipDropped > 0)
-        {
-            var origPercent = ((double)origSkipMs / runtimeMs * 100.0)
-                .ToString("0.0", CultureInfo.InvariantCulture);
-            var capPercent = (caps.SkipCapHard * 100.0)
-                .ToString("0", CultureInfo.InvariantCulture);
-            notes.Add(
-                $"{label}: skip coverage {origPercent}% clamped to {capPercent}% cap ({skipDropped} skip entries dropped)");
-        }
+        AddClampNote(notes, label, "mute", origMuteMs, runtimeMs, caps.MuteCapHard, muteTruncated, muteDropped);
+        AddClampNote(notes, label, "skip", origSkipMs, runtimeMs, caps.SkipCapHard, skipTruncated, skipDropped);
 
         return kept;
+    }
+
+    /// <summary>
+    /// Builds a NEW <see cref="FilterEntry"/> carrying every field of
+    /// <paramref name="source"/> except a truncated end offset — the draft's
+    /// original entry object is never mutated.
+    /// </summary>
+    private static FilterEntry CloneTruncated(FilterEntry source, long clampedEndMs) => new()
+    {
+        StartMs = source.StartMs,
+        EndMs = clampedEndMs,
+        RecommendedAction = source.RecommendedAction,
+        Category = source.Category,
+        Subcategory = source.Subcategory,
+        Severity = source.Severity,
+        Label = source.Label,
+        Provenance = source.Provenance
+    };
+
+    /// <summary>
+    /// Records a clamp note for one action (manual formatting: the invariant
+    /// globalization <c>P1</c> format renders with a space, which this keeps
+    /// stable). Silent when nothing was clamped for the action.
+    /// </summary>
+    private static void AddClampNote(
+        List<string> notes,
+        string episodeLabel,
+        string action,
+        long originalMs,
+        long runtimeMs,
+        double capFraction,
+        int truncated,
+        int dropped)
+    {
+        if (truncated <= 0 && dropped <= 0)
+        {
+            return;
+        }
+
+        var origPercent = ((double)originalMs / runtimeMs * 100.0)
+            .ToString("0.0", CultureInfo.InvariantCulture);
+        var capPercent = (capFraction * 100.0)
+            .ToString("0", CultureInfo.InvariantCulture);
+        var noun = truncated == 1 ? $"{action} entry" : $"{action} entries";
+        string breakdown;
+        if (truncated > 0 && dropped > 0)
+        {
+            breakdown = $"{truncated} {noun} truncated, {dropped} dropped";
+        }
+        else if (truncated > 0)
+        {
+            breakdown = $"{truncated} {noun} truncated";
+        }
+        else
+        {
+            breakdown = $"{dropped} {noun} dropped";
+        }
+
+        notes.Add($"{episodeLabel}: {action} coverage {origPercent}% clamped to {capPercent}% cap ({breakdown})");
     }
 
     private static string SeasonEpisodeLabel(int seasonNumber, int episodeNumber) =>

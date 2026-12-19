@@ -425,14 +425,20 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     }
 
     /// <summary>
-    /// A batch is finalized (terminal, never retried) once any assembly /
-    /// deploy / publish outcome is recorded on it.
+    /// A batch is finalized (terminal, never retried automatically) once any
+    /// assembly / deploy / publish outcome is recorded on it: a successful
+    /// finalize always sets <see cref="SeriesGenerationBatch.SeriesDraftPath"/>
+    /// (so it stays terminal) and a failed publish sets
+    /// <see cref="SeriesGenerationBatch.CommunityIngestError"/>.
+    /// <see cref="SeriesGenerationBatch.CommunityFilterId"/> is deliberately NOT
+    /// part of this check: it lets an operator re-finalize a completed batch by
+    /// clearing the draft/deploy/error fields while keeping the chain id, which
+    /// republishes a REVISION to the SAME chain (see FinalizeBatchAsync).
     /// </summary>
     private static bool IsFinalized(SeriesGenerationBatch batch) =>
         batch.SeriesDraftPath is not null
         || batch.LocalFilterId is not null
         || batch.LocalDeployError is not null
-        || batch.CommunityFilterId is not null
         || batch.CommunityIngestError is not null
         || batch.AssemblyError is not null;
 
@@ -441,9 +447,11 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
     /// schemaVersion 3 series document, writes it under
     /// <c>&lt;dataDirectory&gt;/series-drafts/{batchId}/series-draft.json</c>,
     /// optionally deploys it locally, publishes it to the Community registry
-    /// (a new chain initially; a REVISION of the series' prior chain when an
-    /// earlier batch of the same series was already published), and records
-    /// every outcome on the batch. Never throws into the runner loop.
+    /// (a REVISION of THIS batch's own chain when it already carries a
+    /// CommunityFilterId — an operational re-finalize; otherwise a REVISION of
+    /// the most recent other batch's chain of the same series; a NEW chain
+    /// only when neither exists), and records every outcome on the batch.
+    /// Never throws into the runner loop.
     /// </summary>
     private async Task FinalizeBatchAsync(SeriesGenerationBatch batch, CancellationToken cancellationToken)
     {
@@ -570,17 +578,23 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
 
                 if (!gateBlocked)
                 {
-                    // One registry chain per series: when an earlier batch of
-                    // the same series was published, target its chain id as a
-                    // REVISION; otherwise publish a NEW chain.
-                    var prior = _seriesBatches!.Batches
-                        .Where(b => b is not null
-                                    && !string.Equals(b.BatchId, batch.BatchId, StringComparison.Ordinal)
-                                    && SeriesDraftAssembler.SameSeriesItemId(b.SeriesItemId, batch.SeriesItemId)
-                                    && !string.IsNullOrWhiteSpace(b.CommunityFilterId))
-                        .OrderByDescending(b => b.UpdatedUtc ?? b.CreatedUtc)
-                        .ThenByDescending(b => b.BatchId, StringComparer.Ordinal)
-                        .FirstOrDefault();
+                    // One registry chain per series. A batch that ALREADY has
+                    // a CommunityFilterId is being re-finalized (an operator
+                    // cleared its draft/deploy/error fields while keeping the
+                    // chain id): publish a REVISION to ITS OWN chain.
+                    // Otherwise target the most recent OTHER batch of the
+                    // same series with a chain id; only with no prior at all
+                    // publish a NEW chain.
+                    var prior = !string.IsNullOrWhiteSpace(batch.CommunityFilterId)
+                        ? batch
+                        : _seriesBatches!.Batches
+                            .Where(b => b is not null
+                                        && !string.Equals(b.BatchId, batch.BatchId, StringComparison.Ordinal)
+                                        && SeriesDraftAssembler.SameSeriesItemId(b.SeriesItemId, batch.SeriesItemId)
+                                        && !string.IsNullOrWhiteSpace(b.CommunityFilterId))
+                            .OrderByDescending(b => b.UpdatedUtc ?? b.CreatedUtc)
+                            .ThenByDescending(b => b.BatchId, StringComparer.Ordinal)
+                            .FirstOrDefault();
 
                     if (!CommunityIngestMapper.TryBuildSeriesIngestDocument(
                             res.DraftJson!,

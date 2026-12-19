@@ -600,7 +600,7 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
     }
 
     [Fact]
-    public void OverCapMuteCoverage_IsClampedToHardCap_AndKeepsEarliestMutes()
+    public void OverCapMuteCoverage_TruncatesBoundaryEntryToHardCap_AndDropsLaterMutes()
     {
         var path = WriteJobDraft("job-ep51", EpisodeDraftWithEntries(
             "The Bear S05E01",
@@ -634,22 +634,24 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         var episode = Assert.Single(result.Document!.Episodes!);
         Assert.Equal(1_000_000, episode.Edition.RuntimeMs);
 
-        // 507_000 ms of mutes (50.7%) clamped to the 30% budget: the earliest
-        // mute (200_000 ms) is kept, later mutes are dropped, non-mute
-        // entries stay untouched.
+        // 507_000 ms of mutes (50.7%) clamped to the 300_000 ms (30%) budget:
+        // the first mute (200_000 ms) fits, the second (200_000 ms) crosses the
+        // remaining 100_000 ms budget so it is TRUNCATED to 100_000 ms, and
+        // the third is dropped. Non-mute entries stay untouched.
         var mutes = episode.Entries.Where(e => e.RecommendedAction == "mute").ToList();
-        var keptMute = Assert.Single(mutes);
-        Assert.Equal(0, keptMute.StartMs);
-        Assert.Equal(200_000, keptMute.EndMs);
+        Assert.Equal(2, mutes.Count);
+        Assert.Equal((0L, 200_000L), (mutes[0].StartMs, mutes[0].EndMs));
+        Assert.Equal((300_000L, 400_000L), (mutes[1].StartMs, mutes[1].EndMs));
         var skips = episode.Entries.Where(e => e.RecommendedAction == "skip").ToList();
         Assert.Equal(2, skips.Count);
         Assert.Equal((550_000L, 570_000L), (skips[0].StartMs, skips[0].EndMs));
         Assert.Equal((800_000L, 820_000L), (skips[1].StartMs, skips[1].EndMs));
-        Assert.Equal(3, episode.Entries.Count);
+        Assert.Equal(4, episode.Entries.Count);
 
         var muteMs = mutes.Sum(e => Math.Max(0, e.EndMs - e.StartMs));
+        Assert.Equal(300_000, muteMs);
         Assert.True((double)muteMs / episode.Edition.RuntimeMs <= 0.30);
-        Assert.Equal(1, result.Document.Meta!.Counts!.Mute);
+        Assert.Equal(2, result.Document.Meta!.Counts!.Mute);
         Assert.Equal(2, result.Document.Meta.Counts.Skip);
 
         var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
@@ -661,8 +663,172 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.NotNull(result.Notes);
         var note = Assert.Single(result.Notes!);
         Assert.Equal(
-            "S05E01: mute coverage 50.7% clamped to 30% cap (2 mute entries dropped)",
+            "S05E01: mute coverage 50.7% clamped to 30% cap (1 mute entry truncated, 1 dropped)",
             note);
+    }
+
+    [Fact]
+    public void FirstMuteEntryLargerThanBudget_IsTruncatedToFullBudget_LaterMutesDropped()
+    {
+        // The Bear S05E01 shape: ONE first mute entry longer than the whole
+        // 30% budget — it must be truncated to exactly the budget (not dropped
+        // entirely, which would silently publish a zero-entry block).
+        const long runtimeMs = 1_305_088;
+        var budget = (long)Math.Floor(runtimeMs * new FilterLoadOptions().MuteCapHard);
+        Assert.Equal(391_526, budget);
+        var path = WriteJobDraft("job-bear-51", EpisodeDraftWithEntries(
+            "The Bear S05E01",
+            runtimeMs: runtimeMs,
+            Entry(60_108, 623_557, "mute", "language", "profanity"),
+            Entry(500_000, 520_000, "skip", "violence"),
+            Entry(700_000, 705_000, "mute", "language"),
+            Entry(1_000_000, 1_010_000, "mute", "language")));
+        var batch = SeriesBatch(
+            "sgb-bear-51",
+            [new SeriesBatchEpisode("item-bear-51", 5, 1, "The Bear S05E01", "job-bear-51", Reused: false)],
+            title: "The Bear",
+            tmdbId: 136315,
+            year: 2022);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-bear-51", "item-bear-51", GenerationJobStatus.Completed, path, FixedNow)
+        };
+
+        var result = SeriesDraftAssembler.Assemble(
+            batch,
+            [batch],
+            jobs,
+            Provisioner(SeriesItem(title: "The Bear", year: 2022, tmdb: 136315)),
+            FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        var episode = Assert.Single(result.Document!.Episodes!);
+        Assert.Equal(runtimeMs, episode.Edition.RuntimeMs);
+
+        var keptMute = Assert.Single(episode.Entries, e => e.RecommendedAction == "mute");
+        Assert.Equal(60_108, keptMute.StartMs);
+        Assert.Equal(60_108 + budget, keptMute.EndMs);
+        Assert.Equal(451_634, keptMute.EndMs);
+        // The truncated clone keeps the source entry's metadata.
+        Assert.Equal("language", keptMute.Category);
+        Assert.Equal("profanity", keptMute.Subcategory);
+        Assert.Equal("language", keptMute.Label);
+        Assert.Equal(2, keptMute.Severity);
+        Assert.NotNull(keptMute.Provenance);
+        Assert.Equal("wordlist", keptMute.Provenance!.Source);
+        Assert.Equal(0.8, keptMute.Provenance.Confidence);
+
+        // Later mutes are dropped; the non-mute skip stays untouched.
+        var skip = Assert.Single(episode.Entries, e => e.RecommendedAction == "skip");
+        Assert.Equal((500_000L, 520_000L), (skip.StartMs, skip.EndMs));
+        Assert.Equal(2, episode.Entries.Count);
+
+        var keptMuteMs = episode.Entries
+            .Where(e => e.RecommendedAction == "mute")
+            .Sum(e => Math.Max(0, e.EndMs - e.StartMs));
+        Assert.Equal(budget, keptMuteMs);
+        Assert.True((double)keptMuteMs / runtimeMs <= 0.30);
+        Assert.Equal(1, result.Document.Meta!.Counts!.Mute);
+        Assert.Equal(1, result.Document.Meta.Counts.Skip);
+
+        var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
+        var roundTrip = loader.TryParseJson(result.DraftJson!, "assembled");
+        Assert.NotNull(roundTrip);
+        Assert.Empty(loader.Validate(roundTrip!));
+        Assert.Empty(loader.Validate(result.Document));
+
+        Assert.NotNull(result.Notes);
+        var note = Assert.Single(result.Notes!);
+        // 563_449 + 5_000 + 10_000 = 578_449 ms of mutes = 44.3% of runtime.
+        Assert.Contains("truncated", note);
+        Assert.Equal(
+            "S05E01: mute coverage 44.3% clamped to 30% cap (1 mute entry truncated, 2 dropped)",
+            note);
+    }
+
+    [Fact]
+    public void BoundaryEntry_TruncatesToRemainingBudget_AndLaterMutesDrop_SkipBudgetIsIndependent()
+    {
+        var path = WriteJobDraft("job-ep-boundary", EpisodeDraftWithEntries(
+            "Boundary",
+            runtimeMs: 1_000_000,
+            Entry(10_000, 60_000, "mute", "language"),
+            Entry(100_000, 250_000, "mute", "language"),
+            Entry(300_000, 500_000, "mute", "language"),
+            Entry(600_000, 610_000, "mute", "language"),
+            Entry(700_000, 730_000, "skip", "violence")));
+        var batch = SeriesBatch(
+            "sgb-boundary",
+            [new SeriesBatchEpisode("item-boundary", 1, 2, "Boundary", "job-ep-boundary", Reused: false)]);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-ep-boundary", "item-boundary", GenerationJobStatus.Completed, path, FixedNow)
+        };
+
+        var result = SeriesDraftAssembler.Assemble(batch, [batch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        var episode = Assert.Single(result.Document!.Episodes!);
+
+        // 50_000 + 150_000 fit; the crossing entry (200_000 ms) is truncated
+        // to the remaining 100_000 ms; the last mute is dropped. The skip
+        // action keeps its own independent 300_000 ms budget.
+        var mutes = episode.Entries.Where(e => e.RecommendedAction == "mute").ToList();
+        Assert.Equal(3, mutes.Count);
+        Assert.Equal((10_000L, 60_000L), (mutes[0].StartMs, mutes[0].EndMs));
+        Assert.Equal((100_000L, 250_000L), (mutes[1].StartMs, mutes[1].EndMs));
+        Assert.Equal((300_000L, 400_000L), (mutes[2].StartMs, mutes[2].EndMs));
+        var skip = Assert.Single(episode.Entries, e => e.RecommendedAction == "skip");
+        Assert.Equal((700_000L, 730_000L), (skip.StartMs, skip.EndMs));
+
+        // Entries stay sorted by startMs.
+        var starts = episode.Entries.Select(e => e.StartMs).ToList();
+        Assert.Equal(starts.OrderBy(s => s).ToList(), starts);
+
+        var muteMs = mutes.Sum(e => Math.Max(0, e.EndMs - e.StartMs));
+        Assert.Equal(300_000, muteMs);
+
+        var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
+        var roundTrip = loader.TryParseJson(result.DraftJson!, "assembled");
+        Assert.NotNull(roundTrip);
+        Assert.Empty(loader.Validate(roundTrip!));
+        Assert.Empty(loader.Validate(result.Document));
+
+        Assert.NotNull(result.Notes);
+        var note = Assert.Single(result.Notes!);
+        // 50_000 + 150_000 + 200_000 + 10_000 = 410_000 ms = 41.0%.
+        Assert.Equal(
+            "S01E02: mute coverage 41.0% clamped to 30% cap (1 mute entry truncated, 1 dropped)",
+            note);
+    }
+
+    [Fact]
+    public void WithinCapCoverage_IsUnchanged_AndEmitsNoClampNote()
+    {
+        var path = WriteJobDraft("job-ep-fit", EpisodeDraftWithEntries(
+            "All Fit",
+            runtimeMs: 1_000_000,
+            Entry(0, 100_000, "mute", "language"),
+            Entry(200_000, 300_000, "mute", "language"),
+            Entry(400_000, 450_000, "skip", "violence")));
+        var batch = SeriesBatch(
+            "sgb-fit",
+            [new SeriesBatchEpisode("item-fit", 1, 3, "All Fit", "job-ep-fit", Reused: false)]);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-ep-fit", "item-fit", GenerationJobStatus.Completed, path, FixedNow)
+        };
+
+        var result = SeriesDraftAssembler.Assemble(batch, [batch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        var episode = Assert.Single(result.Document!.Episodes!);
+        Assert.Equal(3, episode.Entries.Count);
+        Assert.Equal((0L, 100_000L), (episode.Entries[0].StartMs, episode.Entries[0].EndMs));
+        Assert.Equal((200_000L, 300_000L), (episode.Entries[1].StartMs, episode.Entries[1].EndMs));
+        Assert.Equal((400_000L, 450_000L), (episode.Entries[2].StartMs, episode.Entries[2].EndMs));
+        Assert.True(result.Notes is null || result.Notes.Count == 0);
+        Assert.Empty(result.Notes ?? Array.Empty<string>());
     }
 
     [Fact]
@@ -779,9 +945,10 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         int startMs,
         int endMs,
         string action,
-        string category)
+        string category,
+        string? subcategory = null)
     {
-        return new Dictionary<string, object?>
+        var entry = new Dictionary<string, object?>
         {
             ["startMs"] = startMs,
             ["endMs"] = endMs,
@@ -796,6 +963,12 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
                 ["reviewed"] = false
             }
         };
+        if (subcategory is not null)
+        {
+            entry["subcategory"] = subcategory;
+        }
+
+        return entry;
     }
 
     private static string EpisodeDraftWithEntries(

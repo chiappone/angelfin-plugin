@@ -89,7 +89,8 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
         DateTimeOffset? createdUtc = null,
         DateTimeOffset? updatedUtc = null,
         string? seriesDraftPath = null,
-        string? communityFilterId = null)
+        string? communityFilterId = null,
+        string? communityIngestError = null)
     {
         return new SeriesGenerationBatch(
             batchId,
@@ -103,7 +104,8 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
             updatedUtc,
             episodes.ToList(),
             SeriesDraftPath: seriesDraftPath,
-            CommunityFilterId: communityFilterId);
+            CommunityFilterId: communityFilterId,
+            CommunityIngestError: communityIngestError);
     }
 
     private static string EpisodeDraft(
@@ -483,6 +485,115 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
         var prior = batchStore.Get("sgb-prior")!;
         Assert.Equal("flt_prior_chain", prior.CommunityFilterId);
         Assert.Equal(priorUpdated, prior.UpdatedUtc);
+    }
+
+    [Fact]
+    public async Task ReFinalizedBatch_WithOnlyCommunityFilterId_PublishesRevisionToOwnChain()
+    {
+        // Recovery shape: a Completed batch whose draft/deploy/error fields
+        // were cleared while CommunityFilterId was kept. IsFinalized must be
+        // false, so the runner re-assembles from the completed child draft and
+        // publishes a REVISION to the batch's OWN chain — NOT a new chain and
+        // not another batch's chain.
+        var queue = NewQueue();
+        var job = EnqueueOne(queue, "ep1");
+        var draftDir = Path.Combine(_dir, "jobs", job.JobId);
+        Directory.CreateDirectory(draftDir);
+        var draftPath = Path.Combine(draftDir, "draft.json");
+        File.WriteAllText(draftPath, EpisodeDraft("Pilot", 3_480_000, "mute", "language", 1000, 2000));
+        queue.Update(job with
+        {
+            Status = GenerationJobStatus.Completed,
+            DraftPath = draftPath,
+            UpdatedUtc = _time.UtcNow
+        });
+
+        var batches = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batches.Upsert(Batch(
+            "sgb-recover",
+            [new SeriesBatchEpisode("ep1", 1, 1, "Pilot", job.JobId, Reused: false)],
+            status: SeriesBatchStatus.Completed,
+            communityFilterId: "flt_own_chain"));
+
+        var client = new RecordingDraftClient();
+        var runner = NewRunner(
+            queue,
+            DraftPipeline(new Dictionary<string, string>()),
+            batches,
+            _filterDir,
+            communityClientFactory: () => client);
+
+        await runner.ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        // Revision targeting: the batch's OWN chain id, never PublishFilterAsync.
+        var call = Assert.Single(client.Calls);
+        Assert.Equal("revision", call.Kind);
+        Assert.Equal("flt_own_chain", call.FilterId);
+        using (var published = JsonDocument.Parse(call.Json))
+        {
+            Assert.Equal("flt_own_chain", published.RootElement.GetProperty("filterId").GetString());
+            Assert.Equal(3, published.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal("series", published.RootElement.GetProperty("work").GetProperty("mediaType").GetString());
+        }
+
+        var persisted = batches.Get("sgb-recover")!;
+        Assert.Equal(SeriesBatchStatus.Completed, persisted.Status);
+        var expectedDraftPath = Path.Combine(_dir, "series-drafts", "sgb-recover", "series-draft.json");
+        Assert.Equal(expectedDraftPath, persisted.SeriesDraftPath);
+        Assert.True(File.Exists(expectedDraftPath));
+        Assert.Equal("flt_breaking_bad_2008", persisted.LocalFilterId);
+        Assert.Null(persisted.LocalDeployError);
+        Assert.Equal("flt_own_chain", persisted.CommunityFilterId);
+        Assert.Equal("rev-2", persisted.CommunityRevisionId);
+        Assert.Equal(2, persisted.CommunityRevision);
+        Assert.Equal("PENDING_REVIEW", persisted.CommunityStatus);
+        Assert.Null(persisted.CommunityIngestError);
+        Assert.Null(persisted.AssemblyError);
+
+        // Now finalized again (SeriesDraftPath set): a second tick does not re-publish.
+        _time.Advance(TimeSpan.FromHours(1));
+        await runner.ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+        Assert.Single(client.Calls);
+    }
+
+    [Fact]
+    public async Task BatchWithOnlyCommunityIngestError_StaysFinalized_NoRetry()
+    {
+        // A failed publish records CommunityIngestError, which keeps the batch
+        // terminal — the recovery shape only applies when that error is cleared.
+        var queue = NewQueue();
+        var job = EnqueueOne(queue, "ep1");
+        var batches = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batches.Upsert(Batch(
+            "sgb-ingest-err",
+            [new SeriesBatchEpisode("ep1", 1, 1, "Pilot", job.JobId, Reused: false)],
+            status: SeriesBatchStatus.Completed,
+            communityIngestError: "RegistryClientException: registry returned 400 Bad Request"));
+        var firstUpdated = batches.Get("sgb-ingest-err")!.UpdatedUtc;
+
+        var client = new RecordingDraftClient();
+        var runner = NewRunner(
+            queue,
+            DraftPipeline(new Dictionary<string, string>()),
+            batches,
+            _filterDir,
+            communityClientFactory: () => client);
+
+        await runner.ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+        _time.Advance(TimeSpan.FromHours(1));
+        await runner.ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var persisted = batches.Get("sgb-ingest-err")!;
+        Assert.Null(persisted.SeriesDraftPath);
+        Assert.Null(persisted.CommunityFilterId);
+        Assert.Null(persisted.LocalFilterId);
+        Assert.Equal(
+            "RegistryClientException: registry returned 400 Bad Request",
+            persisted.CommunityIngestError);
+        Assert.Equal(firstUpdated, persisted.UpdatedUtc);
+        Assert.Empty(client.Calls);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "series-drafts", "sgb-ingest-err")));
+        Assert.False(Directory.Exists(_filterDir) && Directory.EnumerateFiles(_filterDir).Any());
     }
 
     [Fact]
