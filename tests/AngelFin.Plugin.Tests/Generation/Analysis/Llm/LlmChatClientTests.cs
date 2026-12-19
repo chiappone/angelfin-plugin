@@ -1,7 +1,9 @@
+using System;
 using System.Net;
 using System.Net.Http;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Analysis.Llm;
 using Xunit;
@@ -324,5 +326,51 @@ public sealed class LlmChatClientTests
 
         Assert.Equal("http://llm.local/v1/chat/completions", handler.LastRequest?.RequestUri?.ToString());
         Assert.Equal("Bearer k", handler.LastRequest?.Headers.Authorization?.ToString());
+    }
+
+    // ---- timeout vs caller cancellation ----
+
+    private sealed class HangingHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    [Fact]
+    public async Task CompleteAsync_PerRequestTimeout_ThrowsTimeoutExceptionNotCancellation()
+    {
+        using var handler = new HangingHandler();
+        using var client = new LlmChatClient(new HttpClient(handler), TimeSpan.FromMilliseconds(50));
+
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.CompleteAsync("http://llm.local/v1", "m1", "k", "s", "u", default));
+
+        Assert.Contains("timed out", ex.Message);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_CallerCancellation_PropagatesOperationCanceledException()
+    {
+        using var handler = new HangingHandler();
+        using var client = new LlmChatClient(new HttpClient(handler), TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.CompleteAsync("http://llm.local/v1", "m1", "k", "s", "u", cts.Token));
+    }
+
+    [Fact]
+    public void OwnedHttpClient_DoesNotCarryThe100SecondDefaultTimeout()
+    {
+        using var client = new LlmChatClient();
+        var httpField = typeof(LlmChatClient).GetField(
+            "_httpClient",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var http = Assert.IsType<HttpClient>(httpField!.GetValue(client));
+        Assert.Equal(Timeout.InfiniteTimeSpan, http.Timeout);
     }
 }
