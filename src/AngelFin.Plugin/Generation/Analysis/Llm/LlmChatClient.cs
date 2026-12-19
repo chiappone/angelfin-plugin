@@ -70,7 +70,12 @@ public sealed class LlmChatClient : IDisposable
     public LlmChatClient(HttpClient? httpClient = null, TimeSpan? timeout = null)
     {
         _ownsClient = httpClient is null;
-        _httpClient = httpClient ?? new HttpClient();
+        // HttpClient.Timeout defaults to 100 s and silently undercuts the
+        // per-request CTS below (a 180 s classify timeout still aborted at
+        // 100 s with TaskCanceledException). Disable it on our own client so
+        // _timeout is the single governing timeout; externally supplied
+        // clients keep their own Timeout (their owner decides).
+        _httpClient = httpClient ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         _timeout = timeout ?? DefaultTimeout;
     }
 
@@ -245,12 +250,28 @@ public sealed class LlmChatClient : IDisposable
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(_timeout);
 
-            using var response = await _httpClient
-                .SendAsync(request, cts.Token)
-                .ConfigureAwait(false);
-            var body = await response.Content
-                .ReadAsStringAsync(cts.Token)
-                .ConfigureAwait(false);
+            HttpResponseMessage response;
+            string body;
+            try
+            {
+                response = await _httpClient
+                    .SendAsync(request, cts.Token)
+                    .ConfigureAwait(false);
+                body = await response.Content
+                    .ReadAsStringAsync(cts.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Our own per-request timeout fired. Surface it as a
+                // TimeoutException (NOT OperationCanceledException) so the
+                // runner records a failed stage instead of mistaking it for a
+                // caller cancellation and re-queueing the job forever.
+                throw new TimeoutException(
+                    $"LLM request timed out after {_timeout.TotalSeconds:0}s (endpoint {endpointUrl}, model {model}).");
+            }
+
+            using var responseScope = response;
 
             if (response.IsSuccessStatusCode)
             {

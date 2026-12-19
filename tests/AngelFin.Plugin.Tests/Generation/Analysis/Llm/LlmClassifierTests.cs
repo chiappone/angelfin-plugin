@@ -1,6 +1,10 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Analysis.Llm;
 using AngelFin.Plugin.Generation.Pipeline;
@@ -136,6 +140,82 @@ public sealed class LlmClassifierTests
     {
         using var client = ClientReturning("I found nothing objectionable.");
         var cues = new[] { Cue(0, 0, 500, "a") };
+
+        var entries = await LlmClassifier.ClassifyAsync(
+            client, Endpoint, Model, cues, RequestedCategories, default);
+
+        Assert.Empty(entries);
+    }
+
+    private sealed class CountingLlmHandler : HttpMessageHandler
+    {
+        public int Calls;
+        public List<int> BodyLengths { get; } = [];
+
+        public Func<int, HttpResponseMessage> Responder { get; set; } =
+            _ => new HttpResponseMessage(HttpStatusCode.OK);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var n = Interlocked.Increment(ref Calls);
+            if (request.Content is not null)
+            {
+                var body = await request.Content.ReadAsStringAsync(cancellationToken);
+                BodyLengths.Add(body.Length);
+            }
+
+            return Responder(n);
+        }
+    }
+
+    [Fact]
+    public async Task ClassifyAsync_LongTrack_SplitsIntoChunksAndMergesEntries()
+    {
+        // 2,450 cues exceeds the per-request caps → multiple requests; each
+        // reply carries its request number as startMs so merged order is provable.
+        var handler = new CountingLlmHandler
+        {
+            Responder = n =>
+            {
+                var reply = JsonSerializer.Serialize(new[]
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["startMs"] = n * 10_000,
+                        ["endMs"] = (n * 10_000) + 1_500,
+                        ["category"] = "violence",
+                        ["severity"] = 3,
+                        ["label"] = $"hit {n}",
+                    },
+                });
+                var envelope = "{\"choices\":[{\"message\":{\"content\":"
+                               + JsonSerializer.Serialize(reply) + "}}]}";
+                return FakeLlmHandler.Json(envelope);
+            },
+        };
+        using var client = new LlmChatClient(new HttpClient(handler));
+        var cues = Enumerable.Range(0, LlmClassifier.MaxCuesPerRequest * 2 + 50)
+            .Select(i => Cue(i, i * 1000L, (i * 1000L) + 900, "short line"))
+            .ToArray();
+
+        var entries = await LlmClassifier.ClassifyAsync(
+            client, Endpoint, Model, cues, RequestedCategories, default);
+
+        Assert.True(handler.Calls >= 3, $"expected chunking, got {handler.Calls} call(s)");
+        Assert.Equal(handler.Calls, entries.Count);
+        Assert.Equal(
+            Enumerable.Range(1, handler.Calls).Select(n => (long)n * 10_000).ToArray(),
+            entries.Select(e => e.StartMs).ToArray());
+        // Every request stayed near the chunk budget instead of one giant prompt.
+        Assert.All(handler.BodyLengths, len => Assert.True(len < 70_000, $"body was {len} chars"));
+    }
+
+    [Fact]
+    public async Task ClassifyAsync_UndersizedCues_StayInOneRequest()
+    {
+        using var client = ClientReturning("[]");
+        var cues = new[] { Cue(0, 0, 500, "a"), Cue(1, 1000, 1500, "b") };
 
         var entries = await LlmClassifier.ClassifyAsync(
             client, Endpoint, Model, cues, RequestedCategories, default);

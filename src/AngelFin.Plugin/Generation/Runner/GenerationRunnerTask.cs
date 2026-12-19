@@ -245,11 +245,15 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                     new GenerationStageContext(current, config, stage, CompletedDictionary(completed), workDir),
                     cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // Cancellation checkpoints the completed stages and re-queues
-                // the job: the next run resumes from persisted stage state and
-                // no draft is ever recorded for the interrupted attempt.
+                // Caller cancelled (task shutdown / user cancel): checkpoint
+                // the completed stages and re-queue the job so the next run
+                // resumes from persisted stage state. An
+                // OperationCanceledException that arrives while the caller
+                // token is NOT cancelled is an internal stage abort (e.g. an
+                // HTTP timeout) and falls through to the failure handler
+                // below instead of re-queueing forever.
                 var resumed = current with
                 {
                     Status = GenerationJobStatus.Queued,

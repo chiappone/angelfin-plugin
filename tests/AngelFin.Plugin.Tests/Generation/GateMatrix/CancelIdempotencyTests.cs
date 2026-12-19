@@ -20,6 +20,31 @@ public sealed class CancelIdempotencyTests : GateMatrixHarness
         (30_000, 31_000, "Clean line here"));
 
     [Fact]
+    public async Task StageThrowsOperationCanceled_WhileCallerNotCancelled_MarksJobFailed()
+    {
+        // Mirrors the 2026-12-19 incident: a stage aborts internally (HTTP
+        // timeout → OperationCanceledException) while the runner's own token
+        // is NOT cancelled. That must fail the job, not re-queue it forever.
+        var store = NewConfigStore();
+        var queue = NewQueue(store);
+        var pipeline = new RecordingPipeline(NewRealPipeline(
+            new FakeSubtitleAcquisition(TestSrt),
+            new FakeItemProvisioner(MovieItem()),
+            store,
+            Dir))
+        {
+            OnBeforeStage = _ => throw new OperationCanceledException("internal timeout"),
+        };
+        var job = Enqueue(queue, pipeline);
+
+        await NewRunner(queue, pipeline, store).ExecuteAsync(NoProgress, CancellationToken.None);
+
+        var failed = queue.Jobs.Single(j => j.JobId == job.JobId);
+        Assert.Equal(GenerationJobStatus.Failed, failed.Status);
+        Assert.Null(failed.DraftPath);
+    }
+
+    [Fact]
     public async Task CancelFromStageMidRun_NoDraftRecorded_AndNextRunCompletes()
     {
         // Cancel from INSIDE the acquisition stage — the stage itself throws

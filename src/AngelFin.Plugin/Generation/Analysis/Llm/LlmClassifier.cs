@@ -16,6 +16,12 @@ namespace AngelFin.Plugin.Generation.Analysis.Llm;
 /// </summary>
 public static class LlmClassifier
 {
+    /// <summary>Maximum serialized cue JSON characters per LLM request.</summary>
+    internal const int MaxPromptCharsPerRequest = 48_000;
+
+    /// <summary>Maximum cues per LLM request (whichever cap trips first).</summary>
+    internal const int MaxCuesPerRequest = 1_200;
+
     /// <summary>
     /// Requests an LLM classification of <paramref name="cues"/> and returns
     /// filter entries. Behavior matches the legacy TS: candidates whose
@@ -24,6 +30,9 @@ public static class LlmClassifier
     /// language); an explicit classifier action overrides the category
     /// default via <see cref="CategoryActions.ResolveAction"/>; every entry
     /// carries <c>provenance: { source: "llm", reviewed: false }</c>.
+    /// Long subtitle tracks are classified in chunks (one request per chunk,
+    /// entries concatenated) — a single 8,900-cue transcript blew past the
+    /// model context / HTTP timeout when sent as one prompt.
     /// </summary>
     public static async Task<IReadOnlyList<FilterEntry>> ClassifyAsync(
         LlmChatClient client,
@@ -36,12 +45,62 @@ public static class LlmClassifier
         string? provider = null)
     {
         var systemPrompt = CategoryPromptBuilder.BuildSystemPrompt();
-        var userPrompt = CategoryPromptBuilder.BuildUserPrompt(cues);
+        var entries = new List<FilterEntry>();
 
-        var reply = await client
-            .CompleteAsync(endpointUrl, model, apiKey ?? string.Empty, systemPrompt, userPrompt, ct, provider)
-            .ConfigureAwait(false);
+        foreach (var chunk in ChunkCues(cues))
+        {
+            var userPrompt = CategoryPromptBuilder.BuildUserPrompt(chunk);
+            var reply = await client
+                .CompleteAsync(endpointUrl, model, apiKey ?? string.Empty, systemPrompt, userPrompt, ct, provider)
+                .ConfigureAwait(false);
 
+            entries.AddRange(MapReply(reply, categories));
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// Splits cues into request-sized chunks (cue count and serialized-size
+    /// caps). Cues are disjoint across chunks so entries never overlap; an
+    /// empty input still yields one empty chunk so the caller issues the
+    /// legacy single request (fine either way, result is no entries).
+    /// </summary>
+    private static IEnumerable<IReadOnlyList<SubtitleCue>> ChunkCues(IReadOnlyList<SubtitleCue> cues)
+    {
+        if (cues.Count == 0)
+        {
+            yield return Array.Empty<SubtitleCue>();
+            yield break;
+        }
+
+        var current = new List<SubtitleCue>();
+        var chars = 0;
+        foreach (var cue in cues)
+        {
+            // Approximate the serialized record size (text plus JSON field
+            // names/timestamps/punctuation) for the character budget.
+            var estimate = (cue.Text?.Length ?? 0) + 64;
+            if (current.Count > 0 &&
+                (current.Count >= MaxCuesPerRequest || chars + estimate > MaxPromptCharsPerRequest))
+            {
+                yield return current;
+                current = new List<SubtitleCue>();
+                chars = 0;
+            }
+
+            current.Add(cue);
+            chars += estimate;
+        }
+
+        if (current.Count > 0)
+        {
+            yield return current;
+        }
+    }
+
+    private static IEnumerable<FilterEntry> MapReply(string reply, IReadOnlyList<string> categories)
+    {
         var cleaned = LlmResponseParser.StripThinkBlocks(reply);
         var candidates = LlmResponseParser.ExtractEntryCandidates(cleaned);
 
