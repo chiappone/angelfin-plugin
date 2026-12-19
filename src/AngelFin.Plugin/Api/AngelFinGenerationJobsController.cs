@@ -71,13 +71,7 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
 
         try
         {
-            var items = libraryManager.GetItemList(new InternalItemsQuery
-            {
-                Recursive = true,
-                IsFolder = false,
-                IsVirtualItem = false,
-                IncludeItemTypes = new[] { BaseItemKind.Movie, BaseItemKind.Series }
-            });
+            var items = libraryManager.GetItemList(BuildGenerationSearchQuery());
             var batches = HttpContext?.RequestServices?.GetService(typeof(SeriesGenerationBatchStore))
                 as SeriesGenerationBatchStore;
             return SearchCore(items, q, limit, batches);
@@ -87,6 +81,19 @@ public sealed class AngelFinGenerationJobsController : ControllerBase
             return ServiceUnavailable(new { error = $"library query failed ({ex.GetType().Name})" });
         }
     }
+
+    /// <summary>
+    /// Library query for the picker search: recursive movie + series lookup.
+    /// Deliberately leaves <c>IsFolder</c> unset (null): Jellyfin Series
+    /// items are folders (<c>IsFolder == true</c>), so an <c>IsFolder = false</c>
+    /// filter silently excluded every series from the results.
+    /// </summary>
+    public static InternalItemsQuery BuildGenerationSearchQuery() => new()
+    {
+        Recursive = true,
+        IsVirtualItem = false,
+        IncludeItemTypes = new[] { BaseItemKind.Movie, BaseItemKind.Series }
+    };
 
     /// <summary>
     /// Search mapping core over already-resolved library items (public for
