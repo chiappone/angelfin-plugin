@@ -222,6 +222,28 @@ public sealed class JellyfinGenerationItemProvisionerSeriesTests
     }
 
     [Fact]
+    public void Series_ResolvesAsMediaTypeSeries_PreservingMetadata()
+    {
+        var seriesId = Guid.NewGuid();
+        var series = new Series { Id = seriesId, Name = "The Bear", ProductionYear = 2022 };
+        series.ProviderIds["Tmdb"] = "136315";
+        series.ProviderIds["Imdb"] = "tt14452776";
+
+        var (provisioner, library) = NewProvisioner();
+        library.Items[seriesId] = series;
+
+        var info = provisioner.Resolve(seriesId.ToString("N"));
+
+        Assert.NotNull(info);
+        Assert.Equal(seriesId.ToString("N"), info!.ItemId);
+        Assert.Equal("The Bear", info.Title);
+        Assert.Equal(2022, info.Year);
+        Assert.Equal("Series", info.MediaType);
+        Assert.Equal("136315", info.ProviderIds!["Tmdb"]);
+        Assert.Equal("tt14452776", info.ProviderIds!["Imdb"]);
+    }
+
+    [Fact]
     public void Movie_NewFieldsRemainNull()
     {
         var movieId = Guid.NewGuid();

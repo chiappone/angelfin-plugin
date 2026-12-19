@@ -1044,6 +1044,7 @@ public sealed class SeriesGenerationJobsControllerTests : IDisposable
     [Theory]
     [InlineData("Movie")]
     [InlineData("Episode")]
+    [InlineData("Video")]
     public void CreateSeries_NonSeriesItem_Returns400(string mediaType)
     {
         EnableGeneration();

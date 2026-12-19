@@ -87,7 +87,9 @@ public sealed class JellyfinGenerationItemProvisioner : IGenerationItemProvision
             ItemId: item.Id.ToString("N"),
             Title: item.Name ?? string.Empty,
             Year: item.ProductionYear,
-            MediaType: item.MediaType.ToString(),
+            // Jellyfin Series entities report MediaType.Unknown (not "Series"),
+            // so map them to the logical type name the Series guard expects.
+            MediaType: item is Series ? "Series" : item.MediaType.ToString(),
             RuntimeMs: item.RunTimeTicks is { } ticks ? ticks / TimeSpan.TicksPerMillisecond : null,
             ProviderIds: item.ProviderIds is { } ids
                 ? new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
