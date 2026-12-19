@@ -465,6 +465,17 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 return;
             }
 
+            if (res.Notes is { Count: > 0 })
+            {
+                foreach (var note in res.Notes)
+                {
+                    _logger.LogInformation(
+                        "AngelFin series batch {BatchId}: {Note}",
+                        batch.BatchId,
+                        note);
+                }
+            }
+
             var draftDir = Path.Combine(_dataDirectory, "series-drafts", batch.BatchId);
             var draftPath = Path.Combine(draftDir, "series-draft.json");
             try

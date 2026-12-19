@@ -24,7 +24,8 @@ public sealed record SeriesAssemblyResult(
     FilterDocument? Document = null,
     string? FilterId = null,
     int EpisodeCount = 0,
-    IReadOnlyList<SeriesAssembledEpisodeSource>? EpisodeSources = null);
+    IReadOnlyList<SeriesAssembledEpisodeSource>? EpisodeSources = null,
+    IReadOnlyList<string>? Notes = null);
 
 /// <summary>
 /// Provenance of one assembled episode block: which library episode the block
@@ -72,6 +73,18 @@ public static class SeriesDraftAssembler
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
+
+    /// <summary>Upper bound on per-episode fault isolation passes (each pass drops at least one episode).</summary>
+    private const int MaxIsolationPasses = 8;
+
+    private sealed record PreparedEpisode(
+        string EpisodeItemId,
+        int SeasonNumber,
+        int EpisodeNumber,
+        string? EpisodeTitle,
+        string JobId,
+        FilterDocument Draft,
+        List<FilterEntry> Entries);
 
     /// <summary>
     /// Assembles the series document for <paramref name="triggeringBatch"/>
@@ -236,17 +249,146 @@ public static class SeriesDraftAssembler
 
         var filterId = year is int yearValue ? $"flt_{slug}_{yearValue}" : $"flt_{slug}";
 
-        // 5. Build episode blocks, counts and method aggregation.
-        var blocks = new List<FilterEpisode>(deduped.Count);
-        var draftsInOrder = new List<FilterDocument>(deduped.Count);
-        var episodeSources = new List<SeriesAssembledEpisodeSource>(deduped.Count);
-        var muteCount = 0;
-        var skipCount = 0;
+        // 5. Clamp per-episode cumulative mute/skip coverage to the loader's
+        // own hard caps so the assembled document always agrees with
+        // FilterLoader.Validate's cumulative-cap arithmetic. Entries already
+        // arrive sorted by startMs (pipeline normalization); clamping keeps a
+        // chronological prefix of each capped action, so the result stays
+        // sorted and non-capped entries are untouched.
+        var caps = new FilterLoadOptions();
+        var notes = new List<string>();
+        var prepared = new List<PreparedEpisode>(deduped.Count);
         foreach (var item in deduped)
         {
             var draft = item.Draft;
-            var entries = draft.Entries ?? new List<FilterEntry>();
-            foreach (var entry in entries)
+            var runtimeMs = draft.Edition?.RuntimeMs ?? 0;
+            var entries = ClampEntries(
+                draft.Entries ?? new List<FilterEntry>(),
+                runtimeMs,
+                item.SeasonNumber,
+                item.EpisodeNumber,
+                caps,
+                notes);
+            prepared.Add(new PreparedEpisode(
+                item.EpisodeItemId,
+                item.SeasonNumber,
+                item.EpisodeNumber,
+                item.EpisodeTitle,
+                item.JobId,
+                draft,
+                entries));
+        }
+
+        // 6. Build + serialize (clean v3 JSON) + 7. self-validate through
+        // FilterLoader. A per-episode failure is isolated: episode-scoped
+        // validation errors drop only the offending episode blocks (with a
+        // note) and the document is rebuilt from the kept drafts until clean.
+        // Non-episode errors (work/filterId/meta) still fail the assembly.
+        var selfLoader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
+        string json = string.Empty;
+        FilterDocument? reparsed = null;
+        var episodeSources = new List<SeriesAssembledEpisodeSource>();
+        var errors = new List<string>();
+        for (var pass = 0; ; pass++)
+        {
+            if (prepared.Count == 0)
+            {
+                return new SeriesAssemblyResult(
+                    false,
+                    Error: "assembled series draft failed validation: " + string.Join("; ", errors),
+                    Notes: notes);
+            }
+
+            var (doc, sources) = BuildDocument(
+                prepared,
+                filterId,
+                seriesTmdbId,
+                imdbId,
+                title,
+                year,
+                nowUtc);
+            episodeSources = sources;
+
+            json = Serialize(doc);
+            reparsed = selfLoader.TryParseJson(json, "series-draft");
+            errors = reparsed is null
+                ? new List<string> { "series draft JSON failed to parse" }
+                : selfLoader.Validate(reparsed).ToList();
+            if (reparsed is not null && errors.Count == 0)
+            {
+                break;
+            }
+
+            var badIndices = new HashSet<int>();
+            var nonEpisodeErrors = new List<string>();
+            foreach (var error in errors)
+            {
+                var blockIndex = TryParseEpisodeBlockIndex(error);
+                if (blockIndex is int idx && idx >= 0 && idx < prepared.Count)
+                {
+                    badIndices.Add(idx);
+                }
+                else
+                {
+                    nonEpisodeErrors.Add(error);
+                }
+            }
+
+            if (nonEpisodeErrors.Count > 0 || badIndices.Count == 0 || pass >= MaxIsolationPasses)
+            {
+                return new SeriesAssemblyResult(
+                    false,
+                    Error: "assembled series draft failed validation: " + string.Join("; ", errors),
+                    Notes: notes);
+            }
+
+            foreach (var index in badIndices.OrderBy(i => i))
+            {
+                var ep = prepared[index];
+                var epErrors = errors
+                    .Where(e => TryParseEpisodeBlockIndex(e) == index)
+                    .ToList();
+                var reason = epErrors.Count > 0
+                    ? string.Join("; ", epErrors)
+                    : "episode failed validation";
+                notes.Add(
+                    $"{SeasonEpisodeLabel(ep.SeasonNumber, ep.EpisodeNumber)}: episode dropped from series draft ({reason})");
+            }
+
+            prepared = prepared
+                .Where((_, index) => !badIndices.Contains(index))
+                .ToList();
+        }
+
+        return new SeriesAssemblyResult(
+            true,
+            DraftJson: json,
+            Document: reparsed,
+            FilterId: filterId,
+            EpisodeCount: prepared.Count,
+            EpisodeSources: episodeSources,
+            Notes: notes);
+    }
+
+    /// <summary>Builds the v3 document (blocks, counts, method aggregation) from the kept episodes.</summary>
+    private static (FilterDocument Document, List<SeriesAssembledEpisodeSource> Sources) BuildDocument(
+        IReadOnlyList<PreparedEpisode> episodes,
+        string filterId,
+        long seriesTmdbId,
+        string? imdbId,
+        string title,
+        int? year,
+        DateTimeOffset nowUtc)
+    {
+        var blocks = new List<FilterEpisode>(episodes.Count);
+        var draftsInOrder = new List<FilterDocument>(episodes.Count);
+        var episodeSources = new List<SeriesAssembledEpisodeSource>(episodes.Count);
+        var muteCount = 0;
+        var skipCount = 0;
+        foreach (var item in episodes)
+        {
+            var draft = item.Draft;
+            foreach (var entry in item.Entries)
             {
                 if (entry is null)
                 {
@@ -281,7 +423,7 @@ public static class SeriesDraftAssembler
                     AudioLanguage = draft.Edition?.AudioLanguage
                 },
                 Coverage = draft.Coverage,
-                Entries = entries
+                Entries = item.Entries
             });
             draftsInOrder.Add(draft);
             episodeSources.Add(new SeriesAssembledEpisodeSource(
@@ -332,27 +474,167 @@ public static class SeriesDraftAssembler
             }
         };
 
-        // 6. Serialize (clean v3 JSON) + 7. self-validate through FilterLoader.
-        var json = Serialize(doc);
-        var selfLoader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
-        var reparsed = selfLoader.TryParseJson(json, "series-draft");
-        var errors = reparsed is null
-            ? new List<string> { "series draft JSON failed to parse" }
-            : selfLoader.Validate(reparsed).ToList();
-        if (reparsed is null || errors.Count > 0)
+        return (doc, episodeSources);
+    }
+
+    /// <summary>
+    /// Clamps one episode's cumulative mute/skip coverage to the loader hard
+    /// caps using the same arithmetic as FilterLoader.ValidateCumulativeCaps
+    /// (simple sum of Math.Max(0, endMs - startMs) per action divided by the
+    /// episode runtime). Well-formed capped entries are kept in chronological
+    /// order while the running sum stays within the budget; once an entry
+    /// would exceed the budget, all later entries of that action are dropped.
+    /// Non-capped and structurally malformed entries are kept untouched so
+    /// validation can still reject unfixable episode-local faults (which the
+    /// per-episode isolation loop then drops).
+    /// </summary>
+    private static List<FilterEntry> ClampEntries(
+        IReadOnlyList<FilterEntry> entries,
+        long runtimeMs,
+        int seasonNumber,
+        int episodeNumber,
+        FilterLoadOptions caps,
+        List<string> notes)
+    {
+        var ordered = entries
+            .Where(e => e is not null)
+            .OrderBy(e => e.StartMs)
+            .ToList();
+        if (ordered.Count == 0)
         {
-            return new SeriesAssemblyResult(
-                false,
-                Error: "assembled series draft failed validation: " + string.Join("; ", errors));
+            return new List<FilterEntry>();
         }
 
-        return new SeriesAssemblyResult(
-            true,
-            DraftJson: json,
-            Document: reparsed,
-            FilterId: filterId,
-            EpisodeCount: blocks.Count,
-            EpisodeSources: episodeSources);
+        if (runtimeMs <= 0)
+        {
+            return ordered;
+        }
+
+        long origMuteMs = 0;
+        long origSkipMs = 0;
+        var kept = new List<FilterEntry>(ordered.Count);
+        var runningMute = 0L;
+        var runningSkip = 0L;
+        var muteOpen = true;
+        var skipOpen = true;
+        var muteDropped = 0;
+        var skipDropped = 0;
+
+        foreach (var entry in ordered)
+        {
+            var isMute = string.Equals(entry.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase);
+            var isSkip = string.Equals(entry.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase);
+            if (!isMute && !isSkip)
+            {
+                kept.Add(entry);
+                continue;
+            }
+
+            var duration = Math.Max(0, entry.EndMs - entry.StartMs);
+            var wellFormed = entry.StartMs >= 0
+                             && entry.EndMs > entry.StartMs
+                             && entry.EndMs <= runtimeMs
+                             && duration <= caps.MaxSingleIntervalMs;
+            if (isMute)
+            {
+                origMuteMs += duration;
+                if (!wellFormed)
+                {
+                    kept.Add(entry);
+                    continue;
+                }
+
+                if (muteOpen && (double)(runningMute + duration) / runtimeMs <= caps.MuteCapHard)
+                {
+                    runningMute += duration;
+                    kept.Add(entry);
+                }
+                else
+                {
+                    muteOpen = false;
+                    muteDropped++;
+                }
+            }
+            else
+            {
+                origSkipMs += duration;
+                if (!wellFormed)
+                {
+                    kept.Add(entry);
+                    continue;
+                }
+
+                if (skipOpen && (double)(runningSkip + duration) / runtimeMs <= caps.SkipCapHard)
+                {
+                    runningSkip += duration;
+                    kept.Add(entry);
+                }
+                else
+                {
+                    skipOpen = false;
+                    skipDropped++;
+                }
+            }
+        }
+
+        var label = SeasonEpisodeLabel(seasonNumber, episodeNumber);
+        if (muteDropped > 0)
+        {
+            var origPercent = ((double)origMuteMs / runtimeMs * 100.0)
+                .ToString("0.0", CultureInfo.InvariantCulture);
+            var capPercent = (caps.MuteCapHard * 100.0)
+                .ToString("0", CultureInfo.InvariantCulture);
+            notes.Add(
+                $"{label}: mute coverage {origPercent}% clamped to {capPercent}% cap ({muteDropped} mute entries dropped)");
+        }
+
+        if (skipDropped > 0)
+        {
+            var origPercent = ((double)origSkipMs / runtimeMs * 100.0)
+                .ToString("0.0", CultureInfo.InvariantCulture);
+            var capPercent = (caps.SkipCapHard * 100.0)
+                .ToString("0", CultureInfo.InvariantCulture);
+            notes.Add(
+                $"{label}: skip coverage {origPercent}% clamped to {capPercent}% cap ({skipDropped} skip entries dropped)");
+        }
+
+        return kept;
+    }
+
+    private static string SeasonEpisodeLabel(int seasonNumber, int episodeNumber) =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"S{seasonNumber:00}E{episodeNumber:00}");
+
+    /// <summary>
+    /// Extracts the episode block index from an episode-scoped validation
+    /// error (prefix <c>episodes[k]</c> or <c>episodes[k].entries[i]</c>).
+    /// Returns null for non-episode errors (work/filterId/meta/global).
+    /// </summary>
+    private static int? TryParseEpisodeBlockIndex(string? error)
+    {
+        const string prefix = "episodes[";
+        if (error is null || !error.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var close = error.IndexOf(']', prefix.Length);
+        if (close < 0)
+        {
+            return null;
+        }
+
+        if (int.TryParse(
+                error.AsSpan(prefix.Length, close - prefix.Length),
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out var index) && index >= 0)
+        {
+            return index;
+        }
+
+        return null;
     }
 
     /// <summary>

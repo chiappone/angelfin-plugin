@@ -600,6 +600,146 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
     }
 
     [Fact]
+    public void OverCapMuteCoverage_IsClampedToHardCap_AndKeepsEarliestMutes()
+    {
+        var path = WriteJobDraft("job-ep51", EpisodeDraftWithEntries(
+            "The Bear S05E01",
+            runtimeMs: 1_000_000,
+            Entry(0, 200_000, "mute", "language"),
+            Entry(300_000, 500_000, "mute", "language"),
+            Entry(550_000, 570_000, "skip", "violence"),
+            Entry(600_000, 707_000, "mute", "language"),
+            Entry(800_000, 820_000, "skip", "violence")));
+        var batch = SeriesBatch(
+            "sgb-clamp",
+            [new SeriesBatchEpisode("item-ep51", 5, 1, "The Bear S05E01", "job-ep51", Reused: false)],
+            title: "The Bear",
+            tmdbId: 136315,
+            year: 2022);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-ep51", "item-ep51", GenerationJobStatus.Completed, path, FixedNow)
+        };
+
+        var result = SeriesDraftAssembler.Assemble(
+            batch,
+            [batch],
+            jobs,
+            Provisioner(SeriesItem(title: "The Bear", year: 2022, tmdb: 136315)),
+            FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("flt_the_bear_2022", result.FilterId);
+        Assert.Equal(1, result.EpisodeCount);
+        var episode = Assert.Single(result.Document!.Episodes!);
+        Assert.Equal(1_000_000, episode.Edition.RuntimeMs);
+
+        // 507_000 ms of mutes (50.7%) clamped to the 30% budget: the earliest
+        // mute (200_000 ms) is kept, later mutes are dropped, non-mute
+        // entries stay untouched.
+        var mutes = episode.Entries.Where(e => e.RecommendedAction == "mute").ToList();
+        var keptMute = Assert.Single(mutes);
+        Assert.Equal(0, keptMute.StartMs);
+        Assert.Equal(200_000, keptMute.EndMs);
+        var skips = episode.Entries.Where(e => e.RecommendedAction == "skip").ToList();
+        Assert.Equal(2, skips.Count);
+        Assert.Equal((550_000L, 570_000L), (skips[0].StartMs, skips[0].EndMs));
+        Assert.Equal((800_000L, 820_000L), (skips[1].StartMs, skips[1].EndMs));
+        Assert.Equal(3, episode.Entries.Count);
+
+        var muteMs = mutes.Sum(e => Math.Max(0, e.EndMs - e.StartMs));
+        Assert.True((double)muteMs / episode.Edition.RuntimeMs <= 0.30);
+        Assert.Equal(1, result.Document.Meta!.Counts!.Mute);
+        Assert.Equal(2, result.Document.Meta.Counts.Skip);
+
+        var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
+        var roundTrip = loader.TryParseJson(result.DraftJson!, "assembled");
+        Assert.NotNull(roundTrip);
+        Assert.Empty(loader.Validate(roundTrip!));
+        Assert.Empty(loader.Validate(result.Document));
+
+        Assert.NotNull(result.Notes);
+        var note = Assert.Single(result.Notes!);
+        Assert.Equal(
+            "S05E01: mute coverage 50.7% clamped to 30% cap (2 mute entries dropped)",
+            note);
+    }
+
+    [Fact]
+    public void UnfixableEpisode_IsDropped_OtherEpisodesRemain()
+    {
+        var goodPath = WriteJobDraft("job-good", EpisodeDraft(
+            "Pilot", runtimeMs: 3_480_000, action: "mute", category: "language",
+            startMs: 1000, endMs: 2000));
+        var badPath = WriteJobDraft("job-bad", EpisodeDraftWithEntries(
+            "Bad Episode",
+            runtimeMs: 3_480_000,
+            Entry(1000, 2000, "mute", "bogusCategory")));
+        var batch = SeriesBatch(
+            "sgb-isolate",
+            [
+                new SeriesBatchEpisode("item-good", 1, 1, "Pilot", "job-good", Reused: false),
+                new SeriesBatchEpisode("item-bad", 1, 2, "Bad Episode", "job-bad", Reused: false)
+            ]);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-good", "item-good", GenerationJobStatus.Completed, goodPath, FixedNow.AddMinutes(-20)),
+            Job("job-bad", "item-bad", GenerationJobStatus.Completed, badPath, FixedNow.AddMinutes(-10))
+        };
+
+        var result = SeriesDraftAssembler.Assemble(batch, [batch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(1, result.EpisodeCount);
+        var episode = Assert.Single(result.Document!.Episodes!);
+        Assert.Equal((1, 1), (episode.SeasonNumber, episode.EpisodeNumber));
+        Assert.Equal(1, result.Document.Meta!.Counts!.Mute);
+        var source = Assert.Single(result.EpisodeSources!);
+        Assert.Equal((1, 1, "item-good", "job-good"),
+            (source.SeasonNumber, source.EpisodeNumber, source.EpisodeItemId, source.JobId));
+
+        Assert.NotNull(result.Notes);
+        var note = Assert.Single(result.Notes!);
+        Assert.StartsWith("S01E02: episode dropped from series draft", note);
+        Assert.Contains("unknown category 'bogusCategory'", note);
+
+        var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
+        var roundTrip = loader.TryParseJson(result.DraftJson!, "assembled");
+        Assert.NotNull(roundTrip);
+        Assert.Empty(loader.Validate(roundTrip!));
+    }
+
+    [Fact]
+    public void AllEpisodesUnfixable_ReturnsFailure()
+    {
+        var bad1 = WriteJobDraft("job-bad1", EpisodeDraftWithEntries(
+            "Bad 1", runtimeMs: 3_480_000, Entry(1000, 2000, "mute", "bogusCategory")));
+        var bad2 = WriteJobDraft("job-bad2", EpisodeDraftWithEntries(
+            "Bad 2", runtimeMs: 3_480_000, Entry(1000, 2000, "skip", "bogusCategory")));
+        var batch = SeriesBatch(
+            "sgb-all-bad",
+            [
+                new SeriesBatchEpisode("item-bad1", 1, 1, "Bad 1", "job-bad1", Reused: false),
+                new SeriesBatchEpisode("item-bad2", 1, 2, "Bad 2", "job-bad2", Reused: false)
+            ]);
+        var jobs = new List<GenerationJob>
+        {
+            Job("job-bad1", "item-bad1", GenerationJobStatus.Completed, bad1, FixedNow.AddMinutes(-20)),
+            Job("job-bad2", "item-bad2", GenerationJobStatus.Completed, bad2, FixedNow.AddMinutes(-10))
+        };
+
+        var result = SeriesDraftAssembler.Assemble(batch, [batch], jobs, Provisioner(SeriesItem()), FixedNow);
+
+        Assert.False(result.Ok);
+        Assert.Null(result.DraftJson);
+        Assert.NotNull(result.Error);
+        Assert.StartsWith("assembled series draft failed validation: ", result.Error);
+        Assert.Contains("unknown category 'bogusCategory'", result.Error);
+        Assert.NotNull(result.Notes);
+        Assert.Equal(2, result.Notes!.Count);
+    }
+
+    [Fact]
     public void FilterMeta_WithGeneratedBy_RoundTripsThroughSerializeAndParse()
     {
         var doc = new FilterDocument
@@ -633,5 +773,75 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.Equal("angelfin-llm-vision", parsed.Meta!.GeneratedBy!.Pipeline);
         Assert.Equal("model-a", parsed.Meta.GeneratedBy.Model);
         Assert.Equal("2026-12-18T12:00:00.0000000+00:00", parsed.Meta.GeneratedBy.GeneratedAt);
+    }
+
+    private static Dictionary<string, object?> Entry(
+        int startMs,
+        int endMs,
+        string action,
+        string category)
+    {
+        return new Dictionary<string, object?>
+        {
+            ["startMs"] = startMs,
+            ["endMs"] = endMs,
+            ["recommendedAction"] = action,
+            ["category"] = category,
+            ["severity"] = 2,
+            ["label"] = category,
+            ["provenance"] = new Dictionary<string, object?>
+            {
+                ["source"] = "wordlist",
+                ["confidence"] = 0.8,
+                ["reviewed"] = false
+            }
+        };
+    }
+
+    private static string EpisodeDraftWithEntries(
+        string title,
+        long runtimeMs,
+        params Dictionary<string, object?>[] entries)
+    {
+        var doc = new Dictionary<string, object?>
+        {
+            ["schemaVersion"] = 1,
+            ["work"] = new Dictionary<string, object?>
+            {
+                ["title"] = title,
+                ["year"] = 2022,
+                ["mediaType"] = "Episode"
+            },
+            ["edition"] = new Dictionary<string, object?>
+            {
+                ["runtimeMs"] = runtimeMs,
+                ["name"] = "theatrical",
+                ["frameRate"] = 23.976,
+                ["audioLanguage"] = "en"
+            },
+            ["coverage"] = new Dictionary<string, object?>
+            {
+                ["language"] = "complete",
+                ["sexNudity"] = "notAnalyzed",
+                ["violence"] = "notAnalyzed",
+                ["substances"] = "notAnalyzed",
+                ["misc"] = "notAnalyzed"
+            },
+            ["entries"] = entries.ToList(),
+            ["meta"] = new Dictionary<string, object?>
+            {
+                ["method"] = new Dictionary<string, object?>
+                {
+                    ["vision"] = true,
+                    ["subtitles"] = true,
+                    ["llm"] = false,
+                    ["visionConfirm"] = true,
+                    ["visionSweep"] = null,
+                    ["model"] = "model-a"
+                }
+            }
+        };
+
+        return JsonSerializer.Serialize(doc);
     }
 }
