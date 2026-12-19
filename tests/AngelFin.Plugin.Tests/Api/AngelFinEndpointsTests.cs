@@ -548,7 +548,7 @@ public class AngelFinEndpointsTests : IDisposable
             var result = controller.Generate();
             var ok = Assert.IsType<ContentResult>(result);
             Assert.Contains("gen-search-input", ok.Content);
-            Assert.Contains("Generate a filter for a movie", ok.Content);
+            Assert.Contains("Generate a filter for a movie or series", ok.Content);
             Assert.Contains("<h2>Generation</h2>", ok.Content);
         }
         finally

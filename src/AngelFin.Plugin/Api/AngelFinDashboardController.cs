@@ -302,6 +302,10 @@ public sealed class AngelFinDashboardController : ControllerBase
         // registry's response to a successful publish/revision POST).
         var publications = TryGetPublications();
 
+        // Series filters wave 4: persisted series generation batches bridge
+        // v3 series documents to their registry publication identity.
+        var seriesBatches = ListSeriesBatches();
+
         // Deterministic order across requests: FilterLoader enumerates the filter
         // directory in filesystem order (stable only while the fingerprint cache
         // holds), so sort Ordinal by FilterId before slicing pages.
@@ -363,6 +367,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             foreach (var doc in ordered.Skip(skip).Take(take))
             {
                 var filterId = doc.FilterId ?? string.Empty;
+                var isSeriesDoc = doc.SchemaVersion == 3;
                 bindingsById.TryGetValue(filterId, out var binding);
                 var status = binding is null
                     ? pendingFilterIds.Contains(filterId)
@@ -372,10 +377,6 @@ public sealed class AngelFinDashboardController : ControllerBase
                         ? "<span class='status-pill ok'>confirmed</span>"
                         : "<span class='status-pill warn'>accepted, unconfirmed</span>";
 
-                var coverage = _coverage.Evaluate(doc, mode: "enforce");
-                var coverageHtml = string.Join(" ", coverage.Categories.Select(c =>
-                    $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
-
                 // Publication identity: the registry keys records by its OWN
                 // chain id, which rarely equals the local filter id. Bridge
                 // via the generation job (draft → local id + community id);
@@ -383,33 +384,68 @@ public sealed class AngelFinDashboardController : ControllerBase
                 // LocalFilterId was wiped by the pre-0.4.48 stale-update bug.
                 // Title comparison is normalized (the subtitlecat pipeline has
                 // produced draft titles with embedded quote characters).
-                var workKey = (NormalizeTitle(doc.Work.Title), doc.Work.Year);
+                // Series (schema v3) documents bridge through their series
+                // generation batch instead; no batch → movie behaviour.
+                SeriesGenerationBatch? seriesBatch = isSeriesDoc
+                    ? FindSeriesBatch(seriesBatches, doc)
+                    : null;
                 GenerationJob? job = null;
-                foreach (var (candidate, candidateKey) in jobsWithWorkKeys)
+                if (!isSeriesDoc || seriesBatch is null)
                 {
-                    if (string.Equals(candidate.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
-                        candidateKey == workKey)
+                    var workKey = (NormalizeTitle(doc.Work.Title), doc.Work.Year);
+                    foreach (var (candidate, candidateKey) in jobsWithWorkKeys)
                     {
-                        job = candidate;
-                        break;
+                        if (string.Equals(candidate.LocalFilterId, doc.FilterId, StringComparison.Ordinal) ||
+                            candidateKey == workKey)
+                        {
+                            job = candidate;
+                            break;
+                        }
                     }
                 }
 
-                var communityId = job?.CommunityFilterId;
+                var communityId = seriesBatch is not null ? seriesBatch.CommunityFilterId : job?.CommunityFilterId;
+                var ingestError = seriesBatch is not null ? seriesBatch.CommunityIngestError : job?.CommunityIngestError;
                 var publication =
                     publications.FirstOrDefault(p => string.Equals(p.FilterId, communityId, StringComparison.Ordinal)) ??
                     publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
 
+                string workCell;
+                string editionCell;
+                string matchCell;
+                string boundEditionCell;
+                string coverageHtml;
+                if (isSeriesDoc)
+                {
+                    var episodeCount = doc.Episodes?.Count ?? 0;
+                    workCell = WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})")
+                        + $" <span class='mono muted'>{episodeCount} episodes</span>";
+                    editionCell = WebUtility.HtmlEncode("series");
+                    matchCell = "<span class='muted'>per episode</span>";
+                    boundEditionCell = "<span class='muted'>per episode</span>";
+                    coverageHtml = SeriesCoverageHtml(doc.Episodes);
+                }
+                else
+                {
+                    var coverage = _coverage.Evaluate(doc, mode: "enforce");
+                    coverageHtml = string.Join(" ", coverage.Categories.Select(c =>
+                        $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
+                    workCell = WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})");
+                    editionCell = WebUtility.HtmlEncode(doc.Edition?.Name ?? "-");
+                    matchCell = status;
+                    boundEditionCell = WebUtility.HtmlEncode(
+                        binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"));
+                }
+
                 html.Append("<tr>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.RevisionId ?? "-")).Append("</td>")
-                    .Append("<td>").Append(WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})")).Append("</td>")
-                    .Append("<td>").Append(WebUtility.HtmlEncode(doc.Edition?.Name ?? "-")).Append("</td>")
-                    .Append("<td>").Append(status).Append("</td>")
-                    .Append("<td>").Append(WebUtility.HtmlEncode(
-                        binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"))).Append("</td>")
+                    .Append("<td>").Append(workCell).Append("</td>")
+                    .Append("<td>").Append(editionCell).Append("</td>")
+                    .Append("<td>").Append(matchCell).Append("</td>")
+                    .Append("<td>").Append(boundEditionCell).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
-                    .Append("<td>").Append(PublicationCell(publication, communityId, job?.CommunityIngestError)).Append("</td>")
+                    .Append("<td>").Append(PublicationCell(publication, communityId, ingestError)).Append("</td>")
                     .Append("</tr>");
             }
 
@@ -608,6 +644,233 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
+    /// Series filters wave 4: persisted series generation batches (empty when
+    /// generation is unavailable/corrupt — never throws). Mirrors how
+    /// <see cref="ListGenerationJobs"/> resolves the generation directory.
+    /// </summary>
+    private static List<SeriesGenerationBatch> ListSeriesBatches()
+    {
+        var generationDirectory = AngelFinRuntime.GenerationDirectory;
+        if (string.IsNullOrWhiteSpace(generationDirectory) || !Directory.Exists(generationDirectory))
+        {
+            return [];
+        }
+
+        try
+        {
+            return new SeriesGenerationBatchStore(generationDirectory).Batches.ToList();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Series filters wave 4: bridges a schema-v3 series document to its
+    /// series generation batch — primary match on LocalFilterId == doc
+    /// FilterId, fallback on normalized (SeriesTitle, SeriesYear). Latest
+    /// batch wins when several match.
+    /// </summary>
+    private static SeriesGenerationBatch? FindSeriesBatch(
+        IReadOnlyList<SeriesGenerationBatch> batches,
+        FilterDocument doc)
+    {
+        if (batches.Count == 0)
+        {
+            return null;
+        }
+
+        var byFilter = batches
+            .Where(b => !string.IsNullOrEmpty(b.LocalFilterId) &&
+                string.Equals(b.LocalFilterId, doc.FilterId, StringComparison.Ordinal))
+            .OrderByDescending(b => b.UpdatedUtc ?? b.CreatedUtc)
+            .FirstOrDefault();
+        if (byFilter is not null)
+        {
+            return byFilter;
+        }
+
+        var titleKey = NormalizeTitle(doc.Work.Title);
+        if (titleKey.Length == 0)
+        {
+            return null;
+        }
+
+        return batches
+            .Where(b => string.Equals(NormalizeTitle(b.SeriesTitle), titleKey, StringComparison.Ordinal) &&
+                b.SeriesYear == doc.Work.Year)
+            .OrderByDescending(b => b.UpdatedUtc ?? b.CreatedUtc)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Series filters wave 4: aggregate episode coverage per category —
+    /// Complete only when there is at least one episode and every episode's
+    /// state is Complete; Partial when any episode is Complete or Partial
+    /// (but not all Complete); else NotAnalyzed.
+    /// </summary>
+    private static CoverageStatusService.CoverageState AggregateCoverageState(
+        IReadOnlyList<FilterEpisode>? episodes,
+        string category)
+    {
+        if (episodes is null || episodes.Count == 0)
+        {
+            return CoverageStatusService.CoverageState.NotAnalyzed;
+        }
+
+        var complete = 0;
+        var partial = 0;
+        foreach (var episode in episodes)
+        {
+            var state = EpisodeCategoryState(episode.Coverage, category);
+            if (state == CoverageStatusService.CoverageState.Complete)
+            {
+                complete++;
+            }
+            else if (state == CoverageStatusService.CoverageState.Partial)
+            {
+                partial++;
+            }
+        }
+
+        if (complete == episodes.Count)
+        {
+            return CoverageStatusService.CoverageState.Complete;
+        }
+
+        return complete > 0 || partial > 0
+            ? CoverageStatusService.CoverageState.Partial
+            : CoverageStatusService.CoverageState.NotAnalyzed;
+    }
+
+    /// <summary>Parses one episode block's coverage state for a category.</summary>
+    private static CoverageStatusService.CoverageState EpisodeCategoryState(
+        CoverageInfo? coverage,
+        string category)
+    {
+        var raw = category switch
+        {
+            "language" => coverage?.Language,
+            "sexNudity" => coverage?.SexNudity,
+            "violence" => coverage?.Violence,
+            "substances" => coverage?.Substances,
+            "misc" => coverage?.Misc,
+            _ => null
+        };
+
+        return (raw?.Trim().ToLowerInvariant()) switch
+        {
+            "complete" or "full" => CoverageStatusService.CoverageState.Complete,
+            "partial" => CoverageStatusService.CoverageState.Partial,
+            _ => CoverageStatusService.CoverageState.NotAnalyzed
+        };
+    }
+
+    /// <summary>Coverage cell markup for a v3 series document (same pills as movie rows).</summary>
+    private static string SeriesCoverageHtml(IReadOnlyList<FilterEpisode>? episodes)
+    {
+        return string.Join(" ", Categories.Select(category =>
+        {
+            var state = AggregateCoverageState(episodes, category);
+            var pillClass = state == CoverageStatusService.CoverageState.Complete ? "ok"
+                : state == CoverageStatusService.CoverageState.Partial ? "warn"
+                : string.Empty;
+            return $"<span class='cov'><span class='status-pill {pillClass}'>{WebUtility.HtmlEncode(category)}={state}</span></span>";
+        }));
+    }
+
+    /// <summary>
+    /// Series filters wave 4: "Series batches" table rendered above the jobs
+    /// table in the Generation card only when at least one batch exists.
+    /// Latest 25 by UpdatedUtc ?? CreatedUtc descending.
+    /// </summary>
+    private static void AppendSeriesBatchesTable(StringBuilder html, List<SeriesGenerationBatch> batches)
+    {
+        if (batches.Count == 0)
+        {
+            return;
+        }
+
+        var ordered = batches
+            .OrderByDescending(b => b.UpdatedUtc ?? b.CreatedUtc)
+            .ToList();
+        var total = ordered.Count;
+        var shown = ordered.Take(PageSize).ToList();
+
+        html.Append("<h3>Series batches</h3>");
+        if (total > PageSize)
+        {
+            html.Append($"<p class='muted'>showing the latest {PageSize} of {total}</p>");
+        }
+
+        html.Append("<table><tr><th>Batch</th><th>Series</th><th>Episodes</th><th>Status</th><th>Deployed</th><th>Community</th><th>Updated (UTC)</th></tr>");
+        foreach (var batch in shown)
+        {
+            var batchId = batch.BatchId ?? string.Empty;
+            var batchCell = batchId.Length > 12 ? batchId[..12] + "…" : batchId;
+            var episodeCount = batch.Episodes?.Count ?? 0;
+
+            var (statusClass, statusLabel) = batch.Status switch
+            {
+                SeriesBatchStatus.Queued => ("warn", "queued"),
+                SeriesBatchStatus.Running => ("ok", "running"),
+                SeriesBatchStatus.Completed => ("ok", "completed"),
+                SeriesBatchStatus.Partial => ("warn", "partial"),
+                SeriesBatchStatus.Failed => ("err", "failed"),
+                _ => ("warn", batch.Status.ToString())
+            };
+            var statusCell = $"<span class='status-pill {statusClass}'><span class='dot'></span>{statusLabel}</span>";
+            if (batch.AssemblyError is not null)
+            {
+                statusCell += $" <span class='status-pill err' title='{WebUtility.HtmlEncode(batch.AssemblyError)}'>assembly failed</span>";
+            }
+
+            string deployedCell;
+            if (!string.IsNullOrEmpty(batch.LocalFilterId))
+            {
+                deployedCell = $"<span class='status-pill ok'>deployed</span> <span class='mono'>{WebUtility.HtmlEncode(batch.LocalFilterId)}</span>";
+            }
+            else if (batch.LocalDeployError is not null)
+            {
+                deployedCell = $"<span class='status-pill warn' title='{WebUtility.HtmlEncode(batch.LocalDeployError)}'>deploy failed</span>";
+            }
+            else
+            {
+                deployedCell = "<span class='muted'>not deployed</span>";
+            }
+
+            string communityCell;
+            if (batch.CommunityIngestError is not null)
+            {
+                communityCell = $"<span class='status-pill err' title='{WebUtility.HtmlEncode(batch.CommunityIngestError)}'><span class='dot'></span>publish failed</span>";
+            }
+            else if (!string.IsNullOrEmpty(batch.CommunityFilterId))
+            {
+                var communityId = batch.CommunityRevisionId ?? batch.CommunityFilterId;
+                var communityIdCell = communityId.Length > 14 ? communityId[..14] + "…" : communityId;
+                communityCell = $"<span class='status-pill ok'><span class='dot'></span>published</span> <span class='mono'>{WebUtility.HtmlEncode(communityIdCell)}</span>";
+            }
+            else
+            {
+                communityCell = "<span class='muted'>not published</span>";
+            }
+
+            html.Append("<tr><td class='mono'>").Append(WebUtility.HtmlEncode(batchCell))
+                .Append("</td><td>").Append(WebUtility.HtmlEncode(batch.SeriesTitle ?? string.Empty))
+                .Append("</td><td>").Append(episodeCount)
+                .Append(episodeCount == 1 ? " episode" : " episodes")
+                .Append("</td><td>").Append(statusCell)
+                .Append("</td><td>").Append(deployedCell)
+                .Append("</td><td>").Append(communityCell)
+                .Append("</td><td class='mono'>").Append((batch.UpdatedUtc ?? batch.CreatedUtc).ToString("yyyy-MM-dd HH:mm:ss"))
+                .Append("</td></tr>");
+        }
+
+        html.Append("</table>");
+    }
+
+    /// <summary>
     /// PLG-100: Generation section — persisted generation job queue with
     /// per-stage progress. Read-only view over jobs.json (the queue file the
     /// PLG-106 runner checkpoints); stage detail comes from the job's stage
@@ -653,9 +916,13 @@ public sealed class AngelFinDashboardController : ControllerBase
         // (playback never enqueues; the auto-queue was removed by design).
         AppendGenerationPicker(html);
 
+        // Series filters wave 4: series batches table above the jobs table,
+        // rendered only when at least one batch exists.
+        AppendSeriesBatchesTable(html, ListSeriesBatches());
+
         if (jobs.Count == 0)
         {
-            html.Append("<p class='muted'>No generation jobs yet. Search for a movie above and press Generate to queue a filter.</p></div></div>");
+            html.Append("<p class='muted'>No generation jobs yet. Search for a movie or series above and press Generate to queue a filter.</p></div></div>");
             return;
         }
 
@@ -768,9 +1035,9 @@ public sealed class AngelFinDashboardController : ControllerBase
     /// </summary>
     private static void AppendGenerationPicker(StringBuilder html)
     {
-        html.Append("<h3>Generate a filter for a movie</h3>")
+        html.Append("<h3>Generate a filter for a movie or series</h3>")
             .Append("<div class='gen-search'>")
-            .Append("<input type='text' id='gen-search-input' placeholder='search movies by title…' aria-label='movie title search'/>")
+            .Append("<input type='text' id='gen-search-input' placeholder='search movies & series by title…' aria-label='title search'/>")
             .Append("<button class='btn btn-s' id='gen-search-btn' type='button'>Search</button>")
             .Append("</div>")
             .Append("<div id='gen-search-status' class='muted' role='status'></div>")
@@ -799,23 +1066,135 @@ public sealed class AngelFinDashboardController : ControllerBase
     return pill(job.status, cls);
   }
 
-  function render(items) {
-    if (!items.length) {
-      results.innerHTML = ""<p class='muted'>No movies matched.</p>"";
+  function pad2(n) {
+    n = Number(n);
+    return (n < 10 ? '0' : '') + n;
+  }
+
+  function seriesBatchCell(batch) {
+    if (!batch) { return ""<span class='muted'>no job</span>""; }
+    var st = String(batch.status || '').toLowerCase();
+    var cls = { completed: 'ok', running: 'ok', queued: 'warn', partial: 'warn', failed: 'err', cancelled: 'err' }[st] || 'warn';
+    return pill(st, cls);
+  }
+
+  function submitSeries(seriesId, regenerate, panel) {
+    var seasons = [];
+    Array.prototype.forEach.call(panel.querySelectorAll('.gen-season-cb'), function (cb) {
+      if (cb.checked) { seasons.push(parseInt(cb.value, 10)); }
+    });
+    if (!seasons.length) {
+      statusEl.textContent = 'select at least one season';
       return;
     }
-    var html = ""<table><tr><th>Title</th><th>Year</th><th>Filter</th><th>Latest job</th><th></th></tr>"";
+    statusEl.textContent = 'Queueing generation…';
+    var payload = { seriesItemId: seriesId, seasons: seasons };
+    if (regenerate) { payload.regenerate = true; }
+    fetch('/AngelFin/generation-jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+      .then(function (res) {
+        if (!res.ok || !res.body || res.body.error) {
+          statusEl.textContent = (res.body && res.body.error) || 'Queueing failed.';
+          return;
+        }
+        if (res.body.created) {
+          statusEl.textContent = 'Series generation queued — refreshing…';
+          setTimeout(function () { window.location.reload(); }, 800);
+        } else {
+          statusEl.textContent = 'Already queued/running — duplicate request, nothing new queued.';
+        }
+      })
+      .catch(function () { statusEl.textContent = 'Queueing failed.'; });
+  }
+
+  function openSeasonPanel(buttonEl, seriesId, regenerate) {
+    var row = buttonEl && buttonEl.closest ? buttonEl.closest('tr') : null;
+    Array.prototype.forEach.call(results.querySelectorAll('.gen-series-panel'), function (el) { el.remove(); });
+    statusEl.textContent = 'Loading episodes…';
+    fetch('/AngelFin/generation-episodes?seriesItemId=' + encodeURIComponent(seriesId))
+      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+      .then(function (res) {
+        if (!res.ok || !res.body || res.body.ok === false || res.body.error) {
+          statusEl.textContent = (res.body && res.body.error) || 'Failed to load episodes.';
+          return;
+        }
+        statusEl.textContent = '';
+        var episodes = res.body.episodes || [];
+        var seasons = [];
+        episodes.forEach(function (ep) {
+          if (seasons.indexOf(ep.seasonNumber) === -1) { seasons.push(ep.seasonNumber); }
+        });
+        seasons.sort(function (a, b) { return a - b; });
+        var html = """";
+        seasons.forEach(function (season) {
+          var label = season === 0 ? 'Season 0 (Specials)' : 'Season ' + season;
+          var checked = season === 0 ? '' : ' checked';
+          html += ""<div class='gen-season'><label><input type='checkbox' class='gen-season-cb' value='"" + esc(season) + ""'"" + checked + ""/> "" + esc(label) + ""</label>"";
+          episodes.forEach(function (ep) {
+            if (ep.seasonNumber !== season) { return; }
+            html += ""<div class='gen-ep'><span class='mono'>S"" + pad2(ep.seasonNumber) + ""E"" + pad2(ep.episodeNumber) + ""</span> "" + esc(ep.title) + ""</div>"";
+          });
+          html += ""</div>"";
+        });
+        html += ""<div class='gen-series-actions'><button class='btn btn-p gen-series-confirm' type='button'>"" + (regenerate ? 'Regenerate selected' : 'Generate selected') + ""</button> <a class='gen-series-cancel' href='#'>Cancel</a></div>"";
+        var panel = document.createElement('tr');
+        panel.className = 'gen-series-panel';
+        panel.innerHTML = ""<td colspan='6'>"" + html + ""</td>"";
+        if (row && row.parentNode) { row.parentNode.insertBefore(panel, row.nextSibling); }
+        var cancel = panel.querySelector('.gen-series-cancel');
+        if (cancel) {
+          cancel.addEventListener('click', function (e) {
+            e.preventDefault();
+            panel.remove();
+            statusEl.textContent = '';
+          });
+        }
+        var confirm = panel.querySelector('.gen-series-confirm');
+        if (confirm) {
+          confirm.addEventListener('click', function () { submitSeries(seriesId, regenerate, panel); });
+        }
+      })
+      .catch(function () { statusEl.textContent = 'Failed to load episodes.'; });
+  }
+
+  function render(items) {
+    if (!items.length) {
+      results.innerHTML = ""<p class='muted'>No movies or series matched.</p>"";
+      return;
+    }
+    var html = ""<table><tr><th>Title</th><th>Year</th><th>Type</th><th>Filter</th><th>Latest job</th><th></th></tr>"";
     items.forEach(function (it) {
-      var actions = ""<button class='btn btn-p gen-generate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Generate</button>"";
-      // Show Regenerate when a filter is already loaded OR the latest job
-      // completed: plain Generate dedupes against the completed job and
-      // would be a no-op either way.
-      if (it.hasFilter || (it.job && String(it.job.status).toLowerCase() === 'completed')) {
-        actions += "" <button class='btn gen-regenerate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Regenerate</button>"";
+      var isSeries = String(it.kind || 'movie').toLowerCase() === 'series';
+      var actions;
+      var latestCell;
+      var typeCell;
+      if (isSeries) {
+        actions = ""<button class='btn btn-p gen-series-generate' type='button' data-series-id='"" + esc(it.itemId) + ""'>Generate series</button>"";
+        var sbStatus = it.seriesBatch ? String(it.seriesBatch.status || '').toLowerCase() : '';
+        if (it.hasFilter || sbStatus === 'completed' || sbStatus === 'partial') {
+          actions += "" <button class='btn gen-series-regenerate' type='button' data-series-id='"" + esc(it.itemId) + ""'>Regenerate series</button>"";
+        }
+        latestCell = seriesBatchCell(it.seriesBatch);
+        typeCell = pill('series', 'ok');
+      } else {
+        actions = ""<button class='btn btn-p gen-generate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Generate</button>"";
+        // Show Regenerate when a filter is already loaded OR the latest job
+        // completed: plain Generate dedupes against the completed job and
+        // would be a no-op either way.
+        if (it.hasFilter || (it.job && String(it.job.status).toLowerCase() === 'completed')) {
+          actions += "" <button class='btn gen-regenerate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Regenerate</button>"";
+        }
+        latestCell = jobCell(it.job);
+        typeCell = ""<span class='muted'>movie</span>"";
       }
       html += ""<tr><td>"" + esc(it.name) + ""</td><td class='mono'>"" + esc(it.year === null || it.year === undefined ? '-' : it.year) + ""</td>""
+        + ""<td>"" + typeCell + ""</td>""
         + ""<td>"" + (it.hasFilter ? pill('filter loaded', 'ok') : ""<span class='muted'>no filter</span>"") + ""</td>""
-        + ""<td>"" + jobCell(it.job) + ""</td>""
+        + ""<td>"" + latestCell + ""</td>""
         + ""<td>"" + actions + ""</td></tr>"";
     });
     results.innerHTML = html + ""</table>"";
@@ -824,6 +1203,12 @@ public sealed class AngelFinDashboardController : ControllerBase
     });
     Array.prototype.forEach.call(results.querySelectorAll('.gen-regenerate'), function (b) {
       b.addEventListener('click', function () { generate(b.getAttribute('data-item-id'), true); });
+    });
+    Array.prototype.forEach.call(results.querySelectorAll('.gen-series-generate'), function (b) {
+      b.addEventListener('click', function () { openSeasonPanel(b, b.getAttribute('data-series-id'), false); });
+    });
+    Array.prototype.forEach.call(results.querySelectorAll('.gen-series-regenerate'), function (b) {
+      b.addEventListener('click', function () { openSeasonPanel(b, b.getAttribute('data-series-id'), true); });
     });
   }
 

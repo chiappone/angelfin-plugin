@@ -853,24 +853,138 @@ export default function (view, params) {
             return pill(job.status, cls);
         }
 
-        function render(items) {
-            if (!items.length) {
-                results.innerHTML = "<p class='muted'>No movies matched.</p>";
+        function pad2(n) {
+            n = Number(n);
+            return (n < 10 ? '0' : '') + n;
+        }
+
+        function seriesBatchCell(batch) {
+            if (!batch) { return "<span class='muted'>no job</span>"; }
+            const st = String(batch.status || '').toLowerCase();
+            const cls = { completed: 'ok', running: 'ok', queued: 'warn', partial: 'warn', failed: 'err', cancelled: 'err' }[st] || 'warn';
+            return pill(st, cls);
+        }
+
+        function submitSeries(seriesId, regenerate, panel) {
+            const seasons = [];
+            Array.prototype.forEach.call(panel.querySelectorAll('.gen-season-cb'), function (cb) {
+                if (cb.checked) { seasons.push(parseInt(cb.value, 10)); }
+            });
+            if (!seasons.length) {
+                statusEl.textContent = 'select at least one season';
                 return;
             }
-            let html = "<table><tr><th>Title</th><th>Year</th><th>Filter</th><th>Latest job</th><th></th></tr>";
+            statusEl.textContent = 'Queueing generation…';
+            const payload = { seriesItemId: seriesId, seasons: seasons };
+            if (regenerate) { payload.regenerate = true; }
+            window.fetch('/AngelFin/generation-jobs', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            })
+                .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+                .then(function (res) {
+                    if (!res.ok || !res.body || res.body.error) {
+                        statusEl.textContent = (res.body && res.body.error) || 'Queueing failed.';
+                        return;
+                    }
+                    if (res.body.created) {
+                        statusEl.textContent = 'Series generation queued — refreshing…';
+                        // In-shell refresh of the queue table (standalone page
+                        // reloads here; that would exit the Jellyfin shell).
+                        setTimeout(refreshQueues, 800);
+                    } else {
+                        statusEl.textContent = 'Already queued/running — duplicate request, nothing new queued.';
+                    }
+                })
+                .catch(function () { statusEl.textContent = 'Queueing failed.'; });
+        }
+
+        function openSeasonPanel(buttonEl, seriesId, regenerate) {
+            const row = buttonEl && buttonEl.closest ? buttonEl.closest('tr') : null;
+            Array.prototype.forEach.call(results.querySelectorAll('.gen-series-panel'), function (el) { el.remove(); });
+            statusEl.textContent = 'Loading episodes…';
+            window.fetch('/AngelFin/generation-episodes?seriesItemId=' + encodeURIComponent(seriesId))
+                .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+                .then(function (res) {
+                    if (!res.ok || !res.body || res.body.ok === false || res.body.error) {
+                        statusEl.textContent = (res.body && res.body.error) || 'Failed to load episodes.';
+                        return;
+                    }
+                    statusEl.textContent = '';
+                    const episodes = res.body.episodes || [];
+                    const seasons = [];
+                    episodes.forEach(function (ep) {
+                        if (seasons.indexOf(ep.seasonNumber) === -1) { seasons.push(ep.seasonNumber); }
+                    });
+                    seasons.sort(function (a, b) { return a - b; });
+                    let html = "";
+                    seasons.forEach(function (season) {
+                        const label = season === 0 ? 'Season 0 (Specials)' : 'Season ' + season;
+                        const checked = season === 0 ? '' : ' checked';
+                        html += "<div class='gen-season'><label><input type='checkbox' class='gen-season-cb' value='" + esc(season) + "'" + checked + "/> " + esc(label) + "</label>";
+                        episodes.forEach(function (ep) {
+                            if (ep.seasonNumber !== season) { return; }
+                            html += "<div class='gen-ep'><span class='mono'>S" + pad2(ep.seasonNumber) + "E" + pad2(ep.episodeNumber) + "</span> " + esc(ep.title) + "</div>";
+                        });
+                        html += "</div>";
+                    });
+                    html += "<div class='gen-series-actions'><button class='btn btn-p gen-series-confirm' type='button'>" + (regenerate ? 'Regenerate selected' : 'Generate selected') + "</button> <a class='gen-series-cancel' href='#'>Cancel</a></div>";
+                    const panel = document.createElement('tr');
+                    panel.className = 'gen-series-panel';
+                    panel.innerHTML = "<td colspan='6'>" + html + "</td>";
+                    if (row && row.parentNode) { row.parentNode.insertBefore(panel, row.nextSibling); }
+                    const cancel = panel.querySelector('.gen-series-cancel');
+                    if (cancel) {
+                        cancel.addEventListener('click', function (e) {
+                            e.preventDefault();
+                            panel.remove();
+                            statusEl.textContent = '';
+                        });
+                    }
+                    const confirm = panel.querySelector('.gen-series-confirm');
+                    if (confirm) {
+                        confirm.addEventListener('click', function () { submitSeries(seriesId, regenerate, panel); });
+                    }
+                })
+                .catch(function () { statusEl.textContent = 'Failed to load episodes.'; });
+        }
+
+        function render(items) {
+            if (!items.length) {
+                results.innerHTML = "<p class='muted'>No movies or series matched.</p>";
+                return;
+            }
+            let html = "<table><tr><th>Title</th><th>Year</th><th>Type</th><th>Filter</th><th>Latest job</th><th></th></tr>";
             items.forEach(function (it) {
-                var actions = "<button class='btn btn-p gen-generate' type='button' data-item-id='" + esc(it.itemId) + "'>Generate</button>";
-                // Show Regenerate when a filter is already loaded OR the
-                // latest job completed (e.g. filter removed locally or
-                // published-only): plain Generate dedupes against the
-                // completed job and would be a no-op either way.
-                if (it.hasFilter || (it.job && String(it.job.status).toLowerCase() === 'completed')) {
-                    actions += " <button class='btn gen-regenerate' type='button' data-item-id='" + esc(it.itemId) + "'>Regenerate</button>";
+                const isSeries = String(it.kind || 'movie').toLowerCase() === 'series';
+                let actions;
+                let latestCell;
+                let typeCell;
+                if (isSeries) {
+                    actions = "<button class='btn btn-p gen-series-generate' type='button' data-series-id='" + esc(it.itemId) + "'>Generate series</button>";
+                    const sbStatus = it.seriesBatch ? String(it.seriesBatch.status || '').toLowerCase() : '';
+                    if (it.hasFilter || sbStatus === 'completed' || sbStatus === 'partial') {
+                        actions += " <button class='btn gen-series-regenerate' type='button' data-series-id='" + esc(it.itemId) + "'>Regenerate series</button>";
+                    }
+                    latestCell = seriesBatchCell(it.seriesBatch);
+                    typeCell = pill('series', 'ok');
+                } else {
+                    actions = "<button class='btn btn-p gen-generate' type='button' data-item-id='" + esc(it.itemId) + "'>Generate</button>";
+                    // Show Regenerate when a filter is already loaded OR the
+                    // latest job completed (e.g. filter removed locally or
+                    // published-only): plain Generate dedupes against the
+                    // completed job and would be a no-op either way.
+                    if (it.hasFilter || (it.job && String(it.job.status).toLowerCase() === 'completed')) {
+                        actions += " <button class='btn gen-regenerate' type='button' data-item-id='" + esc(it.itemId) + "'>Regenerate</button>";
+                    }
+                    latestCell = jobCell(it.job);
+                    typeCell = "<span class='muted'>movie</span>";
                 }
                 html += "<tr><td>" + esc(it.name) + "</td><td class='mono'>" + esc(it.year === null || it.year === undefined ? '-' : it.year) + "</td>"
+                    + "<td>" + typeCell + "</td>"
                     + "<td>" + (it.hasFilter ? pill('filter loaded', 'ok') : "<span class='muted'>no filter</span>") + "</td>"
-                    + "<td>" + jobCell(it.job) + "</td>"
+                    + "<td>" + latestCell + "</td>"
                     + "<td>" + actions + "</td></tr>";
             });
             results.innerHTML = html + "</table>";
@@ -879,6 +993,12 @@ export default function (view, params) {
             });
             Array.prototype.forEach.call(results.querySelectorAll('.gen-regenerate'), function (b) {
                 b.addEventListener('click', function () { generate(b.getAttribute('data-item-id'), true); });
+            });
+            Array.prototype.forEach.call(results.querySelectorAll('.gen-series-generate'), function (b) {
+                b.addEventListener('click', function () { openSeasonPanel(b, b.getAttribute('data-series-id'), false); });
+            });
+            Array.prototype.forEach.call(results.querySelectorAll('.gen-series-regenerate'), function (b) {
+                b.addEventListener('click', function () { openSeasonPanel(b, b.getAttribute('data-series-id'), true); });
             });
         }
 
