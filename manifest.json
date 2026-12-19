@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.0.0",
+        "changelog": "docs: PLG-074g evidence \u2014 wave 4a commit 98f3fbe + dashboard series tests",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.5.0.0/AngelFin_0.5.0.0.zip",
+        "checksum": "8BDE330A03C0F413785313BC878A3854",
+        "timestamp": "2026-12-19T05:04:31Z"
+      },
+      {
         "version": "0.4.79.0",
         "changelog": "v0.4.79.0: schema v3 series filter document + loader + series enforcement (series filters wave 1a)",
         "targetAbi": "12.4.0.0",
