@@ -1,8 +1,8 @@
 # AngelFin Platform Architecture & Specification
 
 > **Status:** DRAFT — for review  
-> **Version:** 0.2.6 (2026-12-16)  
-> **Supersedes:** v0.2.5 (2026-12-14)  
+> **Version:** 0.3.0 (2026-12-19)  
+> **Supersedes:** v0.2.6 (2026-12-16)  
 > **Architecture decision:** two deployable products — Plugin (execution + generation) and Community (distribution + the single UI).  
 > **Review checklist:** §12
 
@@ -55,9 +55,9 @@ Browsing and playback should be free and near-zero-config. Private (locally-crea
 
 ---
 
-## 3. AngelFin Filter Document (schema v1, proposed)
+## 3. AngelFin Filter Document (schema v1/v2 timelines + schema v3 series filters)
 
-One portable JSON contract. A logical filter has a stable identity; each published revision is immutable. Local drafts can be edited and exported without a Community account. Example values are illustrative, not verified movie data.
+One portable JSON contract. Schema v1/v2 describe a single media timeline (movie or one episode timeline); schemaVersion 3 (v0.3.0, §3.6) describes a series filter document carrying one timeline per episode. A logical filter has a stable identity; each published revision is immutable. Local drafts can be edited and exported without a Community account. Example values are illustrative, not verified movie data.
 
 ```jsonc
 {
@@ -131,7 +131,7 @@ One portable JSON contract. A logical filter has a stable identity; each publish
 
 ### 3.2 Validation rules
 
-Community and the plugin validate against a shared JSON Schema with cross-language test fixtures (TypeScript/Zod from the legacy app and C#). Reject unsupported schema versions, unknown required action/category values and invalid timestamps. Ignore unknown optional fields.
+Community and the plugin validate against a shared JSON Schema with cross-language test fixtures (TypeScript/Zod from the legacy app and C#). Reject unsupported schema versions (supported: 1, 2, 3), unknown required action/category values and invalid timestamps. Ignore unknown optional fields. For schemaVersion 3 series documents the entry rules below apply per episode against that episode's `edition.runtimeMs` (§3.6).
 
 - Integer millisecond offsets on the media playback timeline; start inclusive, end exclusive.
 - `0 <= startMs < endMs <= edition.runtimeMs`; maximum single interval 600,000 ms by default (§7).
@@ -145,9 +145,10 @@ Community and the plugin validate against a shared JSON Schema with cross-langua
 A TMDB/IMDb ID identifies a work, not a particular timeline. Theatrical, extended, international and differently paced releases may have incompatible timestamps. Multiple encodes can share an edition if their timelines match.
 
 - Require runtime for publication and matching; preserve optional edition labels, frame rate, audio language and versioned fingerprints.
-- Resolve work via Jellyfin ProviderIds; title/year is a discovery fallback only.
+- Resolve work via Jellyfin ProviderIds; title/year is a discovery fallback only (never used for series documents, see below).
 - Compare local runtime, edition hints and available fingerprints before applying filters. Runtime alone is insufficient to prove an exact match.
 - **v1 matching predicate (ship with schema validation):** a match is *confirmed* when the TMDB id matches AND local runtime is within ±60s of the edition's declared `runtimeMs` (and edition label matches, if both declare one). Any other case is *unconfirmed* → enforce only after the user explicitly accepts the binding; otherwise report-only. Fingerprint matching extends but never replaces this predicate.
+- **Series identity predicate (schemaVersion 3, v0.3.0):** a series filter's identity is the SERIES TMDB id (`work.tmdbId`) + `(seasonNumber, episodeNumber)` + that episode block's `edition.runtimeMs` (±60s predicate, plus edition-label rule when both declare one). A missing series TMDB id on the item, missing episode coordinates, an episode block absent from `episodes[]`, or a runtime mismatch is incompatible/unconfirmed. The title+year fallback is never used for series documents. When the predicate is unconfirmed, the accepted-binding revalidation runs per episode item id and validates against the episode block's runtime (and edition label), not any top-level edition; the persisted binding records the episode block's runtime/label.
 - Distinguish confirmed compatible, probable/unconfirmed and incompatible matches. Require local confirmation or stronger evidence before enforcing an unconfirmed match; otherwise offer report-only mode or local generation.
 - Bind dialogue filters to the relevant audio language/track; subtitle language alone does not establish spoken-language compatibility. At playback, revalidate the binding when the audio track changes (or the session's track is discovered): if the active track's language is unknown or differs from the filter's `audioLanguage`, degrade `language`-category mutes for that session to report-only rather than muting wrong-track dialogue. Skips for visual categories are unaffected (they are track-independent for a given edition).
 - Cache the selected revision and local media-source binding. Revalidate when a file/edition or audio track changes.
@@ -164,6 +165,46 @@ Optional `meta.filteredContentSummary` is a plain nonblank string of at most 600
 ### 3.5 Revisions and composition
 
 Stable `filterId`, immutable `revisionId`, monotonically increasing revision and optional `supersedes`. Support explicit revision pins, rollback, revocation and conditional fetch (ETag). Do not silently replace an active session's filter; apply approved updates at the next playback start. One selected filter per media source in v1; allow future composition without losing provenance.
+
+**One chain per series (v0.3.0).** A series filter is deployed locally as one file per series (`<title-slug>.json`, hyphenated title slug) with `filterId` `flt_<series-slug>_<year>` (underscore slug of the series title; the registry assigns the canonical chain id on first publish). Later series generation batches publish a NEW REVISION of the same chain; every series revision is a whole-series revision assembled from the latest completed draft per episode across all batches of the series.
+
+### 3.6 Series filter documents (schema v3, v0.3.0)
+
+Normative contract for schemaVersion 3 series filter documents. The plugin (`Filters/FilterDocument.cs`, `Filters/FilterEpisode.cs`, `Filters/FilterLoader.cs`) and Community (`src/lib/schema-v1.ts`) enforce the same rules; v1/v2 documents are unchanged.
+
+```jsonc
+{
+  "schemaVersion": 3,
+  "filterId": "flt_breaking_bad_2008",
+  "revision": 1,                       // omitted when unset; assigned on publication
+  "work": {
+    "tmdbId": 1396,                    // SERIES TMDB id (required, positive int)
+    "imdbId": "tt0903747",             // optional
+    "title": "Breaking Bad",           // series title (required)
+    "year": 2008,                      // series year (optional)
+    "mediaType": "series"              // required (case-insensitive compare)
+  },
+  "episodes": [
+    {
+      "seasonNumber": 1,               // required int >= 0
+      "episodeNumber": 1,              // required int >= 0
+      "episodeTitle": "Pilot",         // optional
+      "episodeTmdbId": 62085,          // optional positive int
+      "edition": { "name": "theatrical", "runtimeMs": 3480000, "frameRate": null, "audioLanguage": null },
+      "coverage": { "language": "complete", "sexNudity": "notAnalyzed", "violence": "notAnalyzed", "substances": "notAnalyzed", "misc": "notAnalyzed" },
+      "entries": [ /* standard v1 entry objects */ ]
+    }
+  ],
+  "meta": { /* same FilterMeta as v1/v2, incl. generatedBy/counts; filteredContentSummary optional */ }
+}
+```
+
+- **One document per series:** `work.tmdbId` is the SERIES TMDB id (required, > 0), `work.mediaType` is `"series"` (required, case-insensitive), `work.title` is required; `work.year` and `work.imdbId` are optional. Document-level keys are limited to `schemaVersion`, `filterId`, optional `revisionId`/`revision`/`supersedes`, `work`, `episodes` and `meta` (the plugin's assembled drafts serialize `schemaVersion`, `filterId`, `revision` when > 0, `work`, `episodes`, `meta`).
+- **`episodes[]`:** required and non-empty; sorted ascending by `(seasonNumber, episodeNumber)`; coordinates unique (duplicate or unsorted blocks are rejected). Each block carries `seasonNumber` and `episodeNumber` (>= 0), optional `episodeTitle`/`episodeTmdbId`, an `edition` object (`name`, `runtimeMs > 0`, optional `frameRate`, `audioLanguage`), optional `coverage`, and `entries[]` using the exact v1 entry shape (no invented fields).
+- **Entry rules identical to v1, applied per episode against that episode's `edition.runtimeMs`** (§3.2): `0 <= startMs < endMs <= edition.runtimeMs` (runtime clamp option as in v1), maximum single interval 600,000 ms, entries sorted by `startMs`, known `recommendedAction` and category, severity 1–5, confidence 0–1, plus per-episode cumulative skip (15% warning / 30% hard default) and mute (30% default, configurable) caps. v1/v2 entry validation stays byte-identical.
+- **No top-level timeline fields:** v3 documents never carry top-level `edition`, `entries` or `coverage`. Top-level `entries` must be empty and serializers omit all three keys entirely; an emitted empty top-level `edition` would fail validation (`runtimeMs > 0`), so v3 writers emit only the keys listed above.
+- **Loader / schema version:** the plugin loader and Community schema accept schemaVersion 1, 2 or 3; any other version is rejected. `episodes[]` is rejected on schemaVersion 1/v2 documents.
+- **Absent episode block = not covered:** an episode missing from `episodes[]` is not covered by the filter — never silently treated as clean or filtered at playback. Partial generation is allowed: episodes whose generation produced no usable draft are simply absent from `episodes[]`, and the document still validates and enforces for the covered episodes.
 
 ---
 
@@ -265,7 +306,7 @@ All review, correction and preview happens in the **Community web UI** (§8.1). 
 1. Plugin discovers an item and searches Community for compatible metadata.
 2. If absent/insufficient and generation is enabled, the plugin queues a local generation job (scheduled task) with the item id, edition information and requested categories. Enqueue is gated on the Community registry URL + publish-scoped device token being configured (the auto-publish prerequisite) plus the generation/consent gates.
 3. The plugin pipeline acquires local inputs (subtitle extraction with subtitlecat fallback, Trickplay sheets from disk), runs enabled analysis, and records stage progress — surfaced in the plugin dashboard (PLG-025 Activity/Filters sections).
-4. The plugin assembles a schema-valid draft, deploys it into the local filter cache (bound to the edition, used for playback immediately), and publishes the document to Community as a NEW filter chain with the scoped device token (`via: "plugin"`). The submission lands PENDING_REVIEW — invisible to search/downloads until a reviewer approves it (§8.1). Returned publication identity (filterId, revision, ETag, status) is stored locally and shown in the dashboard; a publish failure never fails the completed job (the manual Publish action can retry).
+4. The plugin assembles a schema-valid draft, deploys it into the local filter cache (bound to the edition, used for playback immediately), and publishes the document to Community as a NEW filter chain with the scoped device token (`via: "plugin"`); series batches publish a new chain on first publish and a NEW REVISION of the same chain afterwards (§6.5). The submission lands PENDING_REVIEW — invisible to search/downloads until a reviewer approves it (§8.1). Returned publication identity (filterId, revision, ETag, status) is stored locally and shown in the dashboard; a publish failure never fails the completed job (the manual Publish action can retry).
 5. Reviewers approve/correct/reject the pending revision in the Community timeline editor; only approved revisions become visible and deployable to other users.
 
 Basic profanity analysis must run on CPU without an LLM (wordlist path). Port the existing TypeScript generation logic to C# **preserving its parsing behaviors exactly** — see §6.4. Jobs run in scheduled tasks: resumable after restart, cancellable, idempotent per media source + requested categories + pipeline configuration, serialized (one generation at a time) at idle priority so playback is never degraded. A Jellyfin restart resumes an interrupted job from its persisted stage state.
@@ -291,6 +332,18 @@ The legacy AngelFinApp pipeline encodes hard-won behaviors that the C# port must
 ### 6.4 Generation configuration
 
 Plugin configuration gains: LLM endpoint URL + model selector (with auto-detect probe as in the legacy app), per-pipeline toggles (vision confirm/sweep on/off), category scope, subtitle fallback toggle, generation concurrency (fixed at 1 in v1) and consent disclosure for external inference. No tokens or endpoints are stored in filter documents.
+
+### 6.5 Series generation (v0.3.0)
+
+Series filters (schemaVersion 3, §3.6) are generated in-plugin by a **series generation batch**:
+
+- **Picker and enqueue:** the dashboard/settings picker searches movies and series (`GET /AngelFin/generation-search` rows carry `kind: "movie"|"series"` and a `seriesBatch` summary for series). `GET /AngelFin/generation-episodes?seriesItemId=...` lists the series' library episodes through the series' descendant-episode query (`AncestorIds` + `IncludeItemTypes: Episode`, non-virtual, ordered by season/episode). `POST /AngelFin/generation-jobs` with `{ seriesItemId, seasons?: [int], regenerate?: bool }` creates a `SeriesGenerationBatch` (persisted in `<GenerationDirectory>/series-batches.json`) and fans out one standard per-episode pipeline job per in-scope episode. Enqueue is gated like the movie path (Community URL + publish-scoped device token, generation/consent gates); a duplicate request for the same effective episode set while an existing batch has a queued/running child returns `created: false` with that batch; `regenerate: true` enqueues fresh jobs. Season scope: default is every discovered season except Specials (season 0), excluded unless explicitly listed in `seasons`; at least one in-scope episode is required.
+- **Per-episode pipeline jobs:** each child job is the normal single-item generation pipeline with episode facts attached: per-episode subtitle lookup by item id (`JellyfinEmbeddedSubtitleProvider` queries `/Items?Ids=`), an episode-aware subtitlecat title gate (accepting `S01E02`, `1x02` or "Season 1 Episode 2" for the same episode; rejecting other episodes and movie-named candidates), and per-episode Trickplay sheets. Child jobs do not deploy or publish on their own; the runner skips their per-job deploy/publish path and reconciles the batch instead.
+- **Assembly:** when a batch reaches a terminal status, `SeriesDraftAssembler` assembles one schemaVersion 3 document from the **latest completed draft per episode across ALL batches of the same series** (so a season-scope regeneration preserves previously generated seasons). Failed, missing or corrupt episode drafts are skipped (partial generation allowed — absent episodes are not covered). Episodes are sorted ascending by `(seasonNumber, episodeNumber)` and deduped; series title/year/TMDB id come from the provisioned series item (falling back to the batch record) and the document is self-validated by `FilterLoader` before use; `meta.counts` sums episode entries, `meta.method` aggregates analyzed stages and `meta.generatedBy` records pipeline/model/timestamp. The draft is written to `<GenerationDirectory>/series-drafts/<batchId>/series-draft.json`.
+- **Local deploy:** one file per series in the filter data directory (`<title-slug>.json`, hyphenated title slug) with `filterId` `flt_<series-slug>_<year>` (underscore slug of the series title; year when present); clean v3 JSON is written (no top-level edition/entries/coverage); a content change bumps `revision`, identical content leaves the file untouched. Deploy failures are recorded on the batch (`LocalDeployError`) without failing other steps.
+- **Community publish:** the mapped ingest document stamps `work.mediaType: "series"` and preserves `episodes[]`. The first batch of a series publishes a NEW chain (`POST /filters`, `via: "plugin"`, lands PENDING_REVIEW); later batches publish a NEW REVISION of the same chain (`POST /filters/{filterId}/revisions`, filterId overridden to the prior batch's Community filter id). Publication identity (filterId, revision, revisionId, ETag, status) is stored on the batch record and in the publication store; publish failures are recorded on the batch (`CommunityIngestError`) and never fail the completed batch. `AssemblyError` marks a failed assembly so later reconciliation passes do not retry.
+- **Evidence frames:** for PENDING_REVIEW series revisions, reviewer evidence frames are uploaded per episode from each episode job's work-directory manifest, tagged with that episode's `(seasonNumber, episodeNumber)` coordinates (`CommunityEvidenceUploader.LoadItems(dir, seasonNumber, episodeNumber)`), so the Community review editor can filter frames by the active episode tab (§6.2, §8.2). Evidence failure is recorded (`CommunityEvidenceError`) without undoing the publication.
+- **Statuses and dashboard:** batch status rolls up child jobs as Queued / Running / Completed / Partial / Failed; the dashboard Generation card lists series batches (episodes, status, local deploy, Community publish, updated time) and the Filters table shows v3 series rows with aggregated per-episode coverage.
 
 ---
 
@@ -352,6 +405,13 @@ Fork rules: the fork editor must keep the document schema-valid and must not alt
 
 **Scope guard.** §8.1 adds timestamp/metadata *editing and review* to Community. It does not add generation (no subtitle ingest, no trickplay generation, no inference, no media hosting); producing a filter from media inputs happens in the user's plugin. Reviewer evidence frames (cropped from the plugin's local trickplay sheets, uploaded with a pending revision, reviewer-only and deleted on any decision) are review metadata for that pass and are not media hosting.
 
+### 8.2 Series filter documents in Community (v0.3.0)
+
+- **Acceptance:** the shared schema (`src/lib/schema-v1.ts`) accepts schemaVersion 1|2|3; v3 series documents validate per §3.6 across publish, read/listing, drafts and download paths. `work.mediaType: "series"` and `work.tmdbId` (the SERIES TMDB id) are preserved unchanged through publication and storage.
+- **TV aggregation:** approved v3 series revisions synthesize episode-scoped timelines from each `episodes[]` block (no episode `Work` rows are created); the content loaders feed those blocks into the series, season and episode content surfaces (episode reports, series season summaries, discovery cards, sitemap/catalog stats). Raw v3 documents are skipped by the single-timeline edition-report path without crashing.
+- **Episode-tabbed review editor:** schema v3 revisions and drafts render an episode tab strip (`S01E02 · Optional Title`); the active block's `edition`/`entries` drive the timeline/editor and edits mutate only that block in the working document. Approve and correct are enabled for v3 under a **series identity guard** (`seriesIdentityViolation`): the corrected document must remain schemaVersion 3 with `work.mediaType: "series"`, `work.tmdbId` unchanged, the same set of `(seasonNumber, episodeNumber)` coordinates (no episode added or removed), and per-episode `edition.runtimeMs` and `edition.name` unchanged; entries, labels, severities, episode titles and coverage may change. Violations return `400 series-identity-changed`. Private draft saving uses the same guard; reject stays unchanged.
+- **Evidence coordinates:** evidence rows carry `seasonNumber` and `episodeNumber` (sentinel `-1` for movie/non-episode rows, exposed as `null`), unique per revision + coordinates + hit timestamp; the upload/serve APIs accept and return the coordinates (both must be provided together as non-negative integers). The review page filters evidence frames to the active episode tab of a v3 revision; movie evidence keeps matching by `hitStartMs`. The Prisma migration (`RevisionEvidence` episode columns + composite unique index) ships with the deploy; production migration is applied at deploy time.
+
 ---
 
 ## 9. Deployment, Storage & Product Model
@@ -370,7 +430,7 @@ At an illustrative 50 KB per published revision, 100,000 revisions consume ~5 GB
 
 Migration: preserve existing app and watcher as a working release until the plugin can generate and Community can host drafts. Port the TypeScript generation logic to C# in the plugin (§6.3) using the legacy app as reference; donate the timeline component to Community; extract registry/catalog functionality into Community. Use feature flags or separate deployment entrypoints during transition. Disable the watcher once the plugin is enabled for a session. Existing filters require migration and edition revalidation; do not promise a non-breaking automatic conversion without testing. Retire the AngelFinApp service only after plugin generation + Community review/deploy paths are verified end-to-end.
 
-Potential later features: hosted inference (separate service, privacy/legal review), optional self-hosted registry, paid generation credits, TV episodes and other media servers. No payment or federation infrastructure required now.
+Potential later features: hosted inference (separate service, privacy/legal review), optional self-hosted registry, paid generation credits, stronger timeline fingerprinting/composition and other media servers (TV series/episode support is implemented via series filters as of v0.3.0, pending live verification — §3.6, §6.5). No payment or federation infrastructure required now.
 
 ---
 
@@ -410,7 +470,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 **Phase 4 — AngelFin Community**
 - [ ] Registry API, PostgreSQL persistence, search/catalog, revisions and compatibility summaries.
 - [ ] Accounts, favorites/pins, scoped tokens, publish workflow, moderation, reports and revocation.
-- [ ] Timeline editor: port the donated Next.js timeline component; wire to pending reviews, private drafts and forks with edition-identity guards (§8.1).
+- [ ] Timeline editor: port the donated Next.js timeline component; wire to pending reviews, private drafts and forks with edition-identity guards (§8.1); episode-tabbed editing for schema v3 series documents under a series identity guard (§8.2).
 - [ ] Review queue: pending_review state, reviewer approve/correct/reject transitions (§8.1).
 - [ ] Fork/derive: fork endpoint, private fork drafts, derived-revision publication with `provenance.derivedFrom` attribution and edition-identity edit guards (§8.1).
 - [ ] Plugin draft submission: plugin POSTs drafts to author's Community account; plugin deploy/publish re-targets Community drafts (§6.1).
@@ -418,7 +478,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 - [ ] Public plugin distribution via custom Jellyfin repository/GitHub releases initially; consider official catalog later.
 
 **Phase 5 — Expansion (demand-driven)**
-- [ ] Additional clients, episode support, stronger timeline fingerprinting and filter composition.
+- [~] Additional clients and stronger timeline fingerprinting/filter composition; **episode support implemented 2026-12-19 via series filters (§3.6, §6.5), pending live verification** (plugin 0.5.0.0 host deploy, real series batch and playback enforcement).
 - [ ] Evaluate hosted generation or alternative registries only after adoption and legal/privacy review.
 
 ---
@@ -432,7 +492,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 | Media contributions | Publish metadata only; remove hosted Trickplay sharing. |
 | Playback support | Moonfin first, validate before declaring other clients supported. |
 | Edition matching | Mandatory runtime; define fingerprint algorithm, compatibility tolerances and confirmation UI. |
-| Episodes | Keep schema extensible; implement series/season/episode identity later. |
+| Episodes | v0.3.0: series-level schemaVersion 3 documents with per-episode timelines (`episodes[]`); a series generation batch generates all episodes; implemented 2026-12-19 via series filters, pending live verification (§3.6, §6.5). |
 | Composition | One active filter per source in v1; preserve overlapping annotations for future composition. |
 | Federation | Defer. |
 | Reporting | Authenticated account or scoped device token initially. |
@@ -457,6 +517,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 
 ### Revision history
 
+- **v0.3.0 (2026-12-19):** **Series filters (schemaVersion 3).** One filter document per series carrying per-episode timelines in `episodes[]` (season/episode coordinates, per-episode edition runtime, coverage, entries) with no top-level `edition`/`entries`/`coverage`; loader accepts schemaVersion 1|2|3. Series identity matching = series TMDB id + (season, episode) + that episode block's edition runtime ±60s, never the title+year fallback; unconfirmed matches revalidate accepted bindings per episode item id using the episode block runtime. One registry chain per series (`flt_<series-slug>_<year>`); later batches publish whole-series revisions of the same chain. Series generation batches discover library episodes (Specials season 0 excluded unless requested), fan out per-episode pipeline jobs (subtitle lookup by item id, episode-aware subtitlecat gate, per-episode Trickplay), assemble one v3 document from the latest completed draft per episode across all batches of the series, deploy one local file per series and publish to Community (new chain first, revision afterwards); evidence frames upload per episode with season/episode coordinates. Community accepts schemaVersion 3, aggregates TV content from series-document episode blocks, reviews series revisions in an episode-tabbed editor under a series identity guard, and stores evidence episode coordinates. Plugin dashboard/settings UI gains series picker rows, season selection, a series batches table and series filter rows. §3 (opening + new §3.6), §3.3, §3.5, §6 (new §6.5), §8 (new §8.2), §9, §10 and §11 amended.
 - **v0.2.6 (2026-12-16):** Reviewer evidence frames. A PENDING_REVIEW revision may carry one cropped trickplay thumbnail per surviving vision hit (confirm-confirmed entries + sweep hits inside vision-sweep skip entries), uploaded by the plugin after publish (`POST /filters/{filterId}/revisions/{revisionId}/evidence`) and shown inline under the matching entry in the Community review editor. Reviewer/moderator-only, served private/no-store, deleted the instant the revision is approved, corrected or rejected; the plugin does not ship hosted frames otherwise. §6.2, §7, §8 and §8.1 amended accordingly.
 - **v0.2.5 (2026-12-14):** Generation→Community flow change (open-source community growth): every generated filter is **published to Community automatically** on job completion — the plugin posts the mapped draft as a NEW filter chain (`via: "plugin"`), which lands PENDING_REVIEW for review per §8.1 — replacing the private-draft + explicit-publish flow (the private `/ingest` endpoint and manual approval step are retired for the plugin's generation path; the manual Publish action remains as a retry/revision fallback). Local auto-deploy on completion is unchanged, so the generating user is enforced without waiting for review. Because publishing is mandatory, generation now REQUIRES a configured Community registry URL and a publish-scoped device token: enqueue fails closed without them (local-only generation mode is removed). §6/§6.1 rewritten accordingly.
 - **v0.2.4:** Studio retired entirely — **two products remain**: Plugin (execution + generation) and Community (distribution + single UI). Generation pipeline moves into the C# plugin as serialized idle-priority Jellyfin scheduled tasks, reading subtitles/Trickplay from local disk and calling a user-configured LLM endpoint; §6 rewritten with normative porting rules from the legacy TypeScript pipeline (§6.3: subtitle fallback/English gate, lenient LLM JSON parsing, action contract, merge rules, validation gates) and generation configuration (§6.4). `/api/studio/v1` (old §6.3) deleted; PLG-052's Studio-client surface becomes internal. Migration: AngelFinApp retires only after plugin generation + Community review/deploy verified end-to-end.
