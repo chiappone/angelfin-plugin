@@ -520,6 +520,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             int? communityRevision = null;
             string? communityStatus = null;
             string? communityIngestError = null;
+            string? communityEvidenceError = null;
 
             var client = _communityClientFactory?.Invoke();
             if (client is null)
@@ -625,10 +626,57 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                                 result.RevisionId,
                                 result.Status);
 
-                            // Reviewer evidence upload is intentionally SKIPPED for
-                            // series in Wave 2: evidence frames are tied to episode
-                            // coordinates and land in Wave 3 — do not call
-                            // CommunityEvidenceUploader here.
+                            // Reviewer evidence upload: only PENDING_REVIEW
+                            // publications carry evidence. Series evidence is
+                            // tagged with per-episode coordinates, so frames
+                            // are gathered from each included episode's
+                            // child-job work directory (jobs/<JobId>, the same
+                            // convention RunJobAsync uses). Best-effort: an
+                            // upload failure is recorded on the batch and
+                            // logged, never undoing the publication fields.
+                            if (string.Equals(result.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase) &&
+                                res.EpisodeSources is not null)
+                            {
+                                var evidenceItems = new List<CommunityEvidenceUploadItem>();
+                                foreach (var source in res.EpisodeSources)
+                                {
+                                    var sourceWorkDir = Path.Combine(_dataDirectory, "jobs", source.JobId);
+                                    evidenceItems.AddRange(CommunityEvidenceUploader.LoadItems(
+                                        sourceWorkDir, source.SeasonNumber, source.EpisodeNumber));
+                                }
+
+                                if (evidenceItems.Count > 0)
+                                {
+                                    var (uploaded, evidenceError) = await CommunityEvidenceUploader
+                                        .TryUploadItemsAsync(
+                                            client,
+                                            result.FilterId ?? string.Empty,
+                                            result.RevisionId ?? string.Empty,
+                                            evidenceItems,
+                                            cancellationToken)
+                                        .ConfigureAwait(false);
+                                    if (evidenceError is not null)
+                                    {
+                                        communityEvidenceError = evidenceError;
+                                        _logger.LogWarning(
+                                            "AngelFin series batch {BatchId}: evidence frame upload failed ({Detail}); batch stays {Status} and the publication stays recorded.",
+                                            batch.BatchId,
+                                            evidenceError,
+                                            batch.Status);
+                                    }
+                                    else
+                                    {
+                                        communityEvidenceError = null;
+                                        if (uploaded is > 0)
+                                        {
+                                            _logger.LogInformation(
+                                                "uploaded {Count} evidence frame(s) for series revision {RevisionId}",
+                                                uploaded.Value,
+                                                result.RevisionId);
+                                        }
+                                    }
+                                }
+                            }
                         }
                         catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or InvalidOperationException or JsonException)
                         {
@@ -657,6 +705,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 CommunityRevision = communityRevision,
                 CommunityStatus = communityStatus,
                 CommunityIngestError = communityIngestError,
+                CommunityEvidenceError = communityEvidenceError,
                 AssemblyError = latest.AssemblyError,
                 UpdatedUtc = _time.UtcNow
             });

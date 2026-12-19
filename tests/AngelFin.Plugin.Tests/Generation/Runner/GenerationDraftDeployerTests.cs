@@ -351,6 +351,37 @@ public sealed class GenerationDraftDeployerTests : IDisposable
         Assert.Equal("flt_breaking_bad_2008", loaded.Document.FilterId);
         Assert.Single(loaded.Document.Episodes!);
         Assert.Empty(loader.Validate(loaded.Document));
+        // generatedBy round-trips through FilterMeta.GeneratedBy on the parsed model.
+        Assert.NotNull(loaded.Document.Meta?.GeneratedBy);
+        Assert.Equal("angelfin-llm-vision", loaded.Document.Meta!.GeneratedBy!.Pipeline);
+        Assert.Equal("model-a", loaded.Document.Meta.GeneratedBy.Model);
+        Assert.Equal("2026-12-18T12:00:00.0000000+00:00", loaded.Document.Meta.GeneratedBy.GeneratedAt);
+    }
+
+    [Fact]
+    public void FilterLoader_ParsesMetaGeneratedBy_IntoFilterDocumentModel()
+    {
+        var doc = new FilterLoader(NullLogger.Instance, new FilterLoadOptions())
+            .TryParseJson(SeriesDraftJson, "series-draft");
+
+        Assert.NotNull(doc);
+        Assert.NotNull(doc!.Meta?.GeneratedBy);
+        Assert.Equal("angelfin-llm-vision", doc.Meta!.GeneratedBy!.Pipeline);
+        Assert.Equal("model-a", doc.Meta.GeneratedBy.Model);
+        Assert.Equal("2026-12-18T12:00:00.0000000+00:00", doc.Meta.GeneratedBy.GeneratedAt);
+    }
+
+    [Fact]
+    public void Deploy_MovieDraft_SerializedJsonHasNoGeneratedByKey()
+    {
+        var outcome = _deployer.Deploy(WriteDraft(FightClubDraftJson), _filterDir, Item());
+
+        Assert.True(outcome.Ok, outcome.Error);
+        var written = File.ReadAllText(Path.Combine(_filterDir, "fight-club.json"));
+        Assert.DoesNotContain("generatedBy", written);
+        var parsed = new FilterLoader(NullLogger.Instance, new FilterLoadOptions())
+            .TryParseJson(written, "movie");
+        Assert.Null(parsed?.Meta?.GeneratedBy);
     }
 
     [Fact]

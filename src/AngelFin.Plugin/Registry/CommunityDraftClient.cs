@@ -48,7 +48,9 @@ public sealed record CommunityEvidenceUploadItem(
     long HitStartMs,
     string? Type,
     double? Confidence,
-    string ImageBase64);
+    string ImageBase64,
+    int? SeasonNumber = null,
+    int? EpisodeNumber = null);
 
 /// <summary>Result of POST <c>.../revisions/{revisionId}/evidence</c> (registry answers <c>{ revisionId, saved }</c>).</summary>
 public sealed record CommunityEvidenceUploadResult(int Saved);
@@ -265,9 +267,10 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
     }
 
     /// <summary>
-    /// Builds the evidence upload body <c>{ items: [{ hitStartMs, type?, confidence?, imageBase64 }] }</c>.
-    /// Null type/confidence are omitted so the registry stores nulls (the UI
-    /// simply shows nothing for them).
+    /// Builds the evidence upload body <c>{ items: [{ hitStartMs, type?, confidence?, seasonNumber?, episodeNumber?, imageBase64 }] }</c>.
+    /// Null type/confidence/seasonNumber/episodeNumber are omitted so the
+    /// registry stores nulls/defaults (the UI simply shows nothing for them)
+    /// and movie envelopes stay byte-identical to the pre-series contract.
     /// </summary>
     internal static string BuildEvidenceEnvelope(IReadOnlyList<CommunityEvidenceUploadItem> items)
     {
@@ -288,6 +291,16 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
                 if (item.Confidence is not null)
                 {
                     writer.WriteNumber("confidence", item.Confidence.Value);
+                }
+
+                if (item.SeasonNumber is int seasonNumber)
+                {
+                    writer.WriteNumber("seasonNumber", seasonNumber);
+                }
+
+                if (item.EpisodeNumber is int episodeNumber)
+                {
+                    writer.WriteNumber("episodeNumber", episodeNumber);
                 }
 
                 writer.WriteString("imageBase64", item.ImageBase64);

@@ -244,8 +244,7 @@ public sealed class GenerationDraftDeployer
             }
 
             doc.Revision = (existing?.Revision ?? 0) + 1;
-            var generatedBy = SeriesDraftAssembler.ExtractGeneratedBy(draftJson ?? string.Empty);
-            File.WriteAllText(targetPath, SeriesDraftAssembler.Serialize(doc, generatedBy));
+            File.WriteAllText(targetPath, SeriesDraftAssembler.Serialize(doc));
             _logger.LogInformation(
                 "AngelFin local series filter deploy: wrote {File} (filterId={FilterId}, revision={Revision}, {Episodes} episodes).",
                 targetPath,

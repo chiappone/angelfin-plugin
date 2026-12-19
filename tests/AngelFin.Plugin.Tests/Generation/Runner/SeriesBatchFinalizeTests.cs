@@ -158,7 +158,8 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
 
     private static FakePipeline DraftPipeline(
         IReadOnlyDictionary<string, string> draftsByItemId,
-        string? failItemId = null)
+        string? failItemId = null,
+        IReadOnlyDictionary<string, string>? evidenceManifestByItemId = null)
     {
         return new FakePipeline("assemble")
         {
@@ -178,11 +179,23 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
                         ? draft
                         : EpisodeDraft(context.Job.ItemId);
                     File.WriteAllText(draftPath, json);
+
+                    if (evidenceManifestByItemId is not null &&
+                        evidenceManifestByItemId.TryGetValue(context.Job.ItemId, out var manifest))
+                    {
+                        var framesDir = Path.Combine(context.WorkingDirectory, "evidence");
+                        Directory.CreateDirectory(framesDir);
+                        File.WriteAllBytes(Path.Combine(framesDir, "frame-0000.jpg"), EvidenceJpegBytes);
+                        File.WriteAllText(Path.Combine(context.WorkingDirectory, "evidence.json"), manifest);
+                    }
+
                     return new GenerationStageOutcome(true, Detail: "draft", DraftPath: draftPath);
                 }
             }
         };
     }
+
+    private static readonly byte[] EvidenceJpegBytes = [0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02];
 
     private GenerationRunnerTask NewRunner(
         GenerationJobQueue queue,
@@ -230,6 +243,13 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
 
         public Exception? PublishException { get; init; }
 
+        public List<(string FilterId, string RevisionId, IReadOnlyList<CommunityEvidenceUploadItem> Items)> EvidenceCalls
+        {
+            get;
+        } = [];
+
+        public Exception? EvidenceException { get; init; }
+
         public Task<CommunityPublishResult> PublishFilterAsync(
             string jsonDocument, CancellationToken cancellationToken = default)
         {
@@ -269,8 +289,16 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
         public Task<CommunityEvidenceUploadResult> UploadEvidenceAsync(
             string filterId, string revisionId,
             IReadOnlyList<CommunityEvidenceUploadItem> items,
-            CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            CancellationToken cancellationToken = default)
+        {
+            EvidenceCalls.Add((filterId, revisionId, items.ToList()));
+            if (EvidenceException is not null)
+            {
+                throw EvidenceException;
+            }
+
+            return Task.FromResult(new CommunityEvidenceUploadResult(items.Count));
+        }
     }
 
     private sealed class CapturingLogger : ILogger<GenerationRunnerTask>
@@ -346,6 +374,10 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
         Assert.Equal(1, persisted.CommunityRevision);
         Assert.Equal("PENDING_REVIEW", persisted.CommunityStatus);
         Assert.Null(persisted.CommunityIngestError);
+        // No evidence manifests written by the fake pipeline -> no evidence upload call.
+        Assert.Null(persisted.CommunityEvidenceError);
+        Assert.Empty(client.EvidenceCalls);
+        Assert.DoesNotContain(logger.Messages, m => m.Contains("evidence frame"));
 
         // Draft on disk is clean schema v3 series JSON.
         using (var raw = JsonDocument.Parse(File.ReadAllText(expectedDraftPath)))
@@ -698,5 +730,153 @@ public sealed class SeriesBatchFinalizeTests : IDisposable
         Assert.Null(persisted.CommunityFilterId);
         Assert.Equal("RegistryClientException: registry returned 400 Bad Request", persisted.CommunityIngestError);
         Assert.Single(client.Calls);
+    }
+
+    [Fact]
+    public async Task PendingReviewPublish_UploadsEvidenceTaggedWithEpisodeCoordinates_FromChildJobWorkdirs()
+    {
+        var queue = NewQueue();
+        var job1 = EnqueueOne(queue, "ep1");
+        var job2 = EnqueueOne(queue, "ep2");
+        var batches = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batches.Upsert(Batch(
+            "sgb-evidence",
+            [
+                new SeriesBatchEpisode("ep1", 1, 1, "Pilot", job1.JobId, Reused: false),
+                new SeriesBatchEpisode("ep2", 2, 3, "Bit by a Dead Bee", job2.JobId, Reused: false)
+            ]));
+
+        var drafts = new Dictionary<string, string>
+        {
+            ["ep1"] = EpisodeDraft("Pilot", 3_480_000, "mute", "language", 1000, 2000),
+            ["ep2"] = EpisodeDraft("Bit by a Dead Bee", 3_600_000, "skip", "violence", 5000, 20000)
+        };
+        var evidence = new Dictionary<string, string>
+        {
+            ["ep1"] = """[{"hitStartMs":300000,"type":"violence","confidence":0.74,"file":"evidence/frame-0000.jpg"}]""",
+            ["ep2"] = """[{"hitStartMs":420000,"type":"sexNudity","confidence":0.81,"file":"evidence/frame-0000.jpg"}]"""
+        };
+        var client = new RecordingDraftClient();
+        var logger = new CapturingLogger();
+
+        await NewRunner(
+                queue,
+                DraftPipeline(drafts, evidenceManifestByItemId: evidence),
+                batches,
+                _filterDir,
+                communityClientFactory: () => client,
+                logger: logger)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var persisted = batches.Get("sgb-evidence")!;
+        Assert.Equal("flt_remote_series", persisted.CommunityFilterId);
+        Assert.Equal("rev-1", persisted.CommunityRevisionId);
+        Assert.Equal(1, persisted.CommunityRevision);
+        Assert.Equal("PENDING_REVIEW", persisted.CommunityStatus);
+        Assert.Null(persisted.CommunityIngestError);
+        Assert.Null(persisted.CommunityEvidenceError);
+        Assert.Equal("flt_breaking_bad_2008", persisted.LocalFilterId);
+
+        var call = Assert.Single(client.EvidenceCalls);
+        Assert.Equal("flt_remote_series", call.FilterId);
+        Assert.Equal("rev-1", call.RevisionId);
+        Assert.Equal(2, call.Items.Count);
+        Assert.Equal(
+            (1, 1, 300_000L, "violence"),
+            (call.Items[0].SeasonNumber!.Value, call.Items[0].EpisodeNumber!.Value,
+                call.Items[0].HitStartMs, call.Items[0].Type));
+        Assert.Equal(
+            (2, 3, 420_000L, "sexNudity"),
+            (call.Items[1].SeasonNumber!.Value, call.Items[1].EpisodeNumber!.Value,
+                call.Items[1].HitStartMs, call.Items[1].Type));
+        Assert.Equal(Convert.ToBase64String(EvidenceJpegBytes), call.Items[0].ImageBase64);
+        Assert.Contains(logger.Messages, m => m.Contains("uploaded 2 evidence frame(s) for series revision rev-1"));
+    }
+
+    [Fact]
+    public async Task ApprovedStatus_SkipsEvidenceUpload_NoEvidenceError()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue, "ep1");
+        var batches = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batches.Upsert(Batch(
+            "sgb-approved",
+            [new SeriesBatchEpisode("ep1", 1, 1, "Pilot", job.JobId, Reused: false)]));
+
+        var evidence = new Dictionary<string, string>
+        {
+            ["ep1"] = """[{"hitStartMs":300000,"type":"violence","confidence":0.74,"file":"evidence/frame-0000.jpg"}]"""
+        };
+        var client = new RecordingDraftClient
+        {
+            FilterResult = new CommunityPublishResult("flt_remote_series", "rev-1", 1, "APPROVED", "\"e1\"")
+        };
+        var logger = new CapturingLogger();
+
+        await NewRunner(
+                queue,
+                DraftPipeline(
+                    new Dictionary<string, string> { ["ep1"] = EpisodeDraft("Pilot") },
+                    evidenceManifestByItemId: evidence),
+                batches,
+                _filterDir,
+                communityClientFactory: () => client,
+                logger: logger)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var persisted = batches.Get("sgb-approved")!;
+        Assert.Equal("APPROVED", persisted.CommunityStatus);
+        Assert.Equal("flt_remote_series", persisted.CommunityFilterId);
+        Assert.Null(persisted.CommunityIngestError);
+        Assert.Null(persisted.CommunityEvidenceError);
+        Assert.Empty(client.EvidenceCalls);
+        Assert.DoesNotContain(logger.Messages, m => m.Contains("evidence frame"));
+    }
+
+    [Fact]
+    public async Task EvidenceUploadFailure_RecordsCommunityEvidenceError_PublishFieldsStayIntact()
+    {
+        var queue = NewQueue();
+        var job = EnqueueOne(queue, "ep1");
+        var batches = new SeriesGenerationBatchStore(_dir, _time, _ => { });
+        batches.Upsert(Batch(
+            "sgb-evidence-fail",
+            [new SeriesBatchEpisode("ep1", 1, 1, "Pilot", job.JobId, Reused: false)]));
+
+        var evidence = new Dictionary<string, string>
+        {
+            ["ep1"] = """[{"hitStartMs":300000,"type":"violence","confidence":0.74,"file":"evidence/frame-0000.jpg"}]"""
+        };
+        var client = new RecordingDraftClient
+        {
+            EvidenceException = new RegistryClientException("registry returned 500 Internal Server Error")
+        };
+        var logger = new CapturingLogger();
+
+        await NewRunner(
+                queue,
+                DraftPipeline(
+                    new Dictionary<string, string> { ["ep1"] = EpisodeDraft("Pilot") },
+                    evidenceManifestByItemId: evidence),
+                batches,
+                _filterDir,
+                communityClientFactory: () => client,
+                logger: logger)
+            .ExecuteAsync(new Progress<double>(_ => { }), CancellationToken.None);
+
+        var persisted = batches.Get("sgb-evidence-fail")!;
+        // Evidence is best-effort: publication + deploy fields remain recorded.
+        Assert.Equal("flt_breaking_bad_2008", persisted.LocalFilterId);
+        Assert.Null(persisted.LocalDeployError);
+        Assert.Equal("flt_remote_series", persisted.CommunityFilterId);
+        Assert.Equal("rev-1", persisted.CommunityRevisionId);
+        Assert.Equal(1, persisted.CommunityRevision);
+        Assert.Equal("PENDING_REVIEW", persisted.CommunityStatus);
+        Assert.Null(persisted.CommunityIngestError);
+        Assert.NotNull(persisted.CommunityEvidenceError);
+        Assert.Contains("RegistryClientException", persisted.CommunityEvidenceError);
+        Assert.Contains("500", persisted.CommunityEvidenceError);
+        Assert.Single(client.EvidenceCalls);
+        Assert.Contains(logger.Messages, m => m.Contains("evidence frame upload failed"));
     }
 }

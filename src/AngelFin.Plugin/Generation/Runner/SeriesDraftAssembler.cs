@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -24,7 +23,19 @@ public sealed record SeriesAssemblyResult(
     string? DraftJson = null,
     FilterDocument? Document = null,
     string? FilterId = null,
-    int EpisodeCount = 0);
+    int EpisodeCount = 0,
+    IReadOnlyList<SeriesAssembledEpisodeSource>? EpisodeSources = null);
+
+/// <summary>
+/// Provenance of one assembled episode block: which library episode the block
+/// covers and the child job whose draft supplied it (its work directory holds
+/// the reviewer-evidence manifest uploaded with the series revision).
+/// </summary>
+public sealed record SeriesAssembledEpisodeSource(
+    int SeasonNumber,
+    int EpisodeNumber,
+    string EpisodeItemId,
+    string JobId);
 
 /// <summary>
 /// Assembles per-episode generation drafts (schemaVersion 1 intermediate
@@ -50,19 +61,11 @@ public static class SeriesDraftAssembler
 {
     /// <summary>
     /// Pipeline identifier stamped into <c>meta.generatedBy.pipeline</c>.
-    /// Movie pipeline drafts do not carry a generatedBy block in the current
+    /// Movie pipeline drafts do not carry a generatedBy block in the
     /// FilterMeta model; this matches the documented pipeline name in
     /// docs/ARCHITECTURE-v2.md §3.
     /// </summary>
     public const string GeneratedByPipeline = "angelfin-llm-vision";
-
-    private sealed record GeneratedByInfo(string Pipeline, string? Model, string? GeneratedAt);
-
-    // FilterMeta carries no GeneratedBy member (Filters/** is outside this
-    // wave's ownership), so the assembler remembers the generatedBy facts it
-    // stamped for a document it created and Serialize emits them without
-    // touching the filter model.
-    private static readonly ConditionalWeakTable<FilterDocument, GeneratedByInfo> GeneratedByRegistry = new();
 
     private static readonly JsonSerializerOptions NodeJsonOptions = new()
     {
@@ -163,7 +166,7 @@ public static class SeriesDraftAssembler
         }
 
         var loader = new FilterLoader(NullLogger.Instance, new FilterLoadOptions());
-        var selected = new List<(string EpisodeItemId, int SeasonNumber, int EpisodeNumber, string? EpisodeTitle, FilterDocument Draft)>();
+        var selected = new List<(string EpisodeItemId, int SeasonNumber, int EpisodeNumber, string? EpisodeTitle, string JobId, FilterDocument Draft)>();
         foreach (var entry in candidatesByEpisode)
         {
             var candidates = entry.Value
@@ -194,7 +197,7 @@ public static class SeriesDraftAssembler
                     continue;
                 }
 
-                selected.Add((entry.Key, episode.SeasonNumber, episode.EpisodeNumber, episode.EpisodeTitle, draft));
+                selected.Add((entry.Key, episode.SeasonNumber, episode.EpisodeNumber, episode.EpisodeTitle, job.JobId, draft));
                 break;
             }
         }
@@ -203,7 +206,7 @@ public static class SeriesDraftAssembler
         // by episode item id; final blocks sorted by (seasonNumber, episodeNumber).
         selected.Sort((a, b) => string.CompareOrdinal(a.EpisodeItemId, b.EpisodeItemId));
         var seenCoordinates = new HashSet<(int Season, int Episode)>();
-        var deduped = new List<(string EpisodeItemId, int SeasonNumber, int EpisodeNumber, string? EpisodeTitle, FilterDocument Draft)>();
+        var deduped = new List<(string EpisodeItemId, int SeasonNumber, int EpisodeNumber, string? EpisodeTitle, string JobId, FilterDocument Draft)>();
         foreach (var item in selected)
         {
             if (!seenCoordinates.Add((item.SeasonNumber, item.EpisodeNumber)))
@@ -236,6 +239,7 @@ public static class SeriesDraftAssembler
         // 5. Build episode blocks, counts and method aggregation.
         var blocks = new List<FilterEpisode>(deduped.Count);
         var draftsInOrder = new List<FilterDocument>(deduped.Count);
+        var episodeSources = new List<SeriesAssembledEpisodeSource>(deduped.Count);
         var muteCount = 0;
         var skipCount = 0;
         foreach (var item in deduped)
@@ -280,6 +284,8 @@ public static class SeriesDraftAssembler
                 Entries = entries
             });
             draftsInOrder.Add(draft);
+            episodeSources.Add(new SeriesAssembledEpisodeSource(
+                item.SeasonNumber, item.EpisodeNumber, item.EpisodeItemId, item.JobId));
         }
 
         var methods = draftsInOrder.Select(d => d.Meta?.Method).ToList();
@@ -316,15 +322,15 @@ public static class SeriesDraftAssembler
                 Language = "en",
                 Counts = new MetaCounts { Mute = muteCount, Skip = skipCount },
                 Method = method,
-                FilteredContentSummary = null
+                FilteredContentSummary = null,
+                GeneratedBy = new GeneratedByInfo
+                {
+                    Pipeline = GeneratedByPipeline,
+                    Model = model,
+                    GeneratedAt = nowUtc.ToString("o", CultureInfo.InvariantCulture)
+                }
             }
         };
-
-        var generatedByInfo = new GeneratedByInfo(
-            GeneratedByPipeline,
-            model,
-            nowUtc.ToString("o", CultureInfo.InvariantCulture));
-        GeneratedByRegistry.Add(doc, generatedByInfo);
 
         // 6. Serialize (clean v3 JSON) + 7. self-validate through FilterLoader.
         var json = Serialize(doc);
@@ -340,16 +346,13 @@ public static class SeriesDraftAssembler
                 Error: "assembled series draft failed validation: " + string.Join("; ", errors));
         }
 
-        // Keep Serialize(result.Document) equivalent to Serialize of the
-        // assembled document (public Serialize overload).
-        GeneratedByRegistry.Add(reparsed, generatedByInfo);
-
         return new SeriesAssemblyResult(
             true,
             DraftJson: json,
             Document: reparsed,
             FilterId: filterId,
-            EpisodeCount: blocks.Count);
+            EpisodeCount: blocks.Count,
+            EpisodeSources: episodeSources);
     }
 
     /// <summary>
@@ -357,16 +360,7 @@ public static class SeriesDraftAssembler
     /// the top-level keys <c>schemaVersion</c>, <c>filterId</c>, <c>revision</c>
     /// (when &gt; 0), <c>work</c>, <c>episodes</c> and <c>meta</c>.
     /// </summary>
-    public static string Serialize(FilterDocument doc) => SerializeCore(doc, generatedByOverride: null);
-
-    /// <summary>
-    /// Internal overload used by the deployer to preserve the generatedBy
-    /// block extracted from the raw draft JSON (FilterMeta does not model it).
-    /// </summary>
-    internal static string Serialize(FilterDocument doc, JsonObject? generatedByOverride) =>
-        SerializeCore(doc, generatedByOverride);
-
-    private static string SerializeCore(FilterDocument doc, JsonObject? generatedByOverride)
+    public static string Serialize(FilterDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
 
@@ -393,7 +387,7 @@ public static class SeriesDraftAssembler
         }
 
         root["episodes"] = episodes;
-        root["meta"] = BuildMeta(doc, generatedByOverride);
+        root["meta"] = BuildMeta(doc);
 
         return root.ToJsonString();
     }
@@ -483,7 +477,7 @@ public static class SeriesDraftAssembler
         return obj;
     }
 
-    private static JsonObject BuildMeta(FilterDocument doc, JsonObject? generatedByOverride)
+    private static JsonObject BuildMeta(FilterDocument doc)
     {
         var meta = doc.Meta;
         var obj = new JsonObject();
@@ -548,66 +542,31 @@ public static class SeriesDraftAssembler
             obj["filteredContentSummary"] = meta!.FilteredContentSummary;
         }
 
-        var generatedBy = generatedByOverride ?? ResolveGeneratedBy(doc);
-        if (generatedBy is not null)
+        if (meta?.GeneratedBy is GeneratedByInfo generatedBy)
         {
-            // DeepClone detaches the node from any previously-parsed parent.
-            obj["generatedBy"] = generatedBy.DeepClone();
-        }
-
-        return obj;
-    }
-
-    private static JsonObject? ResolveGeneratedBy(FilterDocument doc)
-    {
-        GeneratedByRegistry.TryGetValue(doc, out var info);
-        var model = info?.Model ?? doc.Meta?.Method?.Model;
-        var pipeline = info?.Pipeline ?? GeneratedByPipeline;
-        var generatedAt = info?.GeneratedAt;
-        if (string.IsNullOrWhiteSpace(pipeline) &&
-            string.IsNullOrWhiteSpace(model) &&
-            string.IsNullOrWhiteSpace(generatedAt))
-        {
-            return null;
-        }
-
-        var obj = new JsonObject { ["pipeline"] = pipeline };
-        if (!string.IsNullOrWhiteSpace(model))
-        {
-            obj["model"] = model;
-        }
-
-        if (!string.IsNullOrWhiteSpace(generatedAt))
-        {
-            obj["generatedAt"] = generatedAt;
-        }
-
-        return obj;
-    }
-
-    /// <summary>
-    /// Extracts the <c>meta.generatedBy</c> object from raw draft JSON (used by
-    /// the deployer to preserve it across its parse/re-serialize round trip).
-    /// Returns null when absent or unparseable.
-    /// </summary>
-    internal static JsonObject? ExtractGeneratedBy(string draftJson)
-    {
-        try
-        {
-            var root = JsonNode.Parse(draftJson ?? string.Empty);
-            if (root is JsonObject obj &&
-                obj["meta"] is JsonObject meta &&
-                meta["generatedBy"] is JsonObject generatedBy)
+            var generatedByObj = new JsonObject();
+            if (!string.IsNullOrWhiteSpace(generatedBy.Pipeline))
             {
-                return generatedBy;
+                generatedByObj["pipeline"] = generatedBy.Pipeline;
+            }
+
+            if (!string.IsNullOrWhiteSpace(generatedBy.Model))
+            {
+                generatedByObj["model"] = generatedBy.Model;
+            }
+
+            if (!string.IsNullOrWhiteSpace(generatedBy.GeneratedAt))
+            {
+                generatedByObj["generatedAt"] = generatedBy.GeneratedAt;
+            }
+
+            if (generatedByObj.Count > 0)
+            {
+                obj["generatedBy"] = generatedByObj;
             }
         }
-        catch (JsonException)
-        {
-            // Fall through to null.
-        }
 
-        return null;
+        return obj;
     }
 
     /// <summary>

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
@@ -220,6 +221,18 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.Equal(result.FilterId, result.Document!.FilterId);
         Assert.NotNull(result.DraftJson);
 
+        // Episode sources: the job whose draft fed each block, ordered like episodes.
+        Assert.NotNull(result.EpisodeSources);
+        Assert.Equal(2, result.EpisodeSources!.Count);
+        Assert.Equal(
+            (1, 1, "item-ep1", "job-ep1"),
+            (result.EpisodeSources[0].SeasonNumber, result.EpisodeSources[0].EpisodeNumber,
+                result.EpisodeSources[0].EpisodeItemId, result.EpisodeSources[0].JobId));
+        Assert.Equal(
+            (1, 2, "item-ep2", "job-ep2"),
+            (result.EpisodeSources[1].SeasonNumber, result.EpisodeSources[1].EpisodeNumber,
+                result.EpisodeSources[1].EpisodeItemId, result.EpisodeSources[1].JobId));
+
         var doc = result.Document;
         Assert.Equal(3, doc.SchemaVersion);
         Assert.Equal(1396, doc.Work.TmdbId);
@@ -261,6 +274,11 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.Null(meta.Label);
         Assert.Null(meta.Description);
         Assert.Null(meta.FilteredContentSummary);
+        // generatedBy lives on FilterMeta (no ConditionalWeakTable side table).
+        Assert.NotNull(meta.GeneratedBy);
+        Assert.Equal(SeriesDraftAssembler.GeneratedByPipeline, meta.GeneratedBy!.Pipeline);
+        Assert.Equal("model-a", meta.GeneratedBy.Model);
+        Assert.Equal(FixedNow.ToString("o", CultureInfo.InvariantCulture), meta.GeneratedBy.GeneratedAt);
         Assert.Equal(1, meta.Counts!.Mute);
         Assert.Equal(1, meta.Counts.Skip);
         Assert.NotNull(meta.Method);
@@ -328,6 +346,13 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.Empty(loader.Validate(roundTrip!));
         Assert.Empty(loader.Validate(doc));
 
+        // The parsed model carries meta.generatedBy (unknown-field tolerance
+        // is no longer needed for it — it is a real FilterMeta property).
+        Assert.NotNull(roundTrip!.Meta?.GeneratedBy);
+        Assert.Equal(SeriesDraftAssembler.GeneratedByPipeline, roundTrip.Meta!.GeneratedBy!.Pipeline);
+        Assert.Equal("model-a", roundTrip.Meta.GeneratedBy.Model);
+        Assert.Equal(FixedNow.ToString("o", CultureInfo.InvariantCulture), roundTrip.Meta.GeneratedBy.GeneratedAt);
+
         // Deterministic serialization of the returned document matches DraftJson.
         Assert.Equal(result.DraftJson, SeriesDraftAssembler.Serialize(doc));
     }
@@ -384,6 +409,10 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.Equal(1, episode.EpisodeNumber);
         // The newer batch's job draft (startMs 9000) won over the older one.
         Assert.Equal(9000, Assert.Single(episode.Entries).StartMs);
+        // Only the included episode has a source; the winning job id is the older batch's newer job.
+        var onlySource = Assert.Single(result.EpisodeSources!);
+        Assert.Equal((1, 1, "item-ep1", "job-ep1-new"),
+            (onlySource.SeasonNumber, onlySource.EpisodeNumber, onlySource.EpisodeItemId, onlySource.JobId));
     }
 
     [Fact]
@@ -503,6 +532,10 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.Equal(1, episode.EpisodeNumber);
         Assert.Equal("A", episode.EpisodeTitle);
         Assert.Equal(1000, Assert.Single(episode.Entries).StartMs);
+        // EpisodeSources follows the deduped, kept episode (item-a/job-a).
+        var keptSource = Assert.Single(first.EpisodeSources!);
+        Assert.Equal((1, 1, "item-a", "job-a"),
+            (keptSource.SeasonNumber, keptSource.EpisodeNumber, keptSource.EpisodeItemId, keptSource.JobId));
     }
 
     [Fact]
@@ -525,5 +558,80 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.False(result.Ok);
         Assert.NotNull(result.Error);
         Assert.StartsWith("assembled series draft failed validation: ", result.Error);
+    }
+
+    [Fact]
+    public void Assembler_HasNoConditionalWeakTableRegistry_OrGeneratedByExtractionHelper()
+    {
+        const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Static
+            | System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic;
+
+        // meta.generatedBy round-trips through FilterMeta.GeneratedBy now:
+        // the side table and the raw-JSON extraction helper are gone.
+        var fields = typeof(SeriesDraftAssembler).GetFields(all);
+        Assert.DoesNotContain(fields, f => f.FieldType.IsGenericType &&
+            f.FieldType.GetGenericTypeDefinition() == typeof(System.Runtime.CompilerServices.ConditionalWeakTable<,>));
+        Assert.Null(typeof(SeriesDraftAssembler).GetMethod("ExtractGeneratedBy", all));
+        Assert.Null(typeof(SeriesDraftAssembler).GetNestedType("GeneratedByInfo", all));
+    }
+
+    [Fact]
+    public void MovieFilterDocument_WithoutGeneratedBy_SerializesWithoutGeneratedByKey()
+    {
+        var doc = new FilterDocument
+        {
+            SchemaVersion = 1,
+            FilterId = "flt_movie_2000",
+            Work = new WorkInfo { Title = "Movie", Year = 2000, MediaType = "movie", TmdbId = 42 },
+            Edition = new EditionInfo { Name = "theatrical", RuntimeMs = 7_200_000 },
+            Entries = [],
+            Meta = new FilterMeta { Language = "en", License = "CC-BY-4.0" }
+        };
+        Assert.Null(doc.Meta!.GeneratedBy);
+
+        var json = JsonSerializer.Serialize(doc, new JsonSerializerOptions
+        {
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        });
+
+        Assert.DoesNotContain("generatedBy", json);
+    }
+
+    [Fact]
+    public void FilterMeta_WithGeneratedBy_RoundTripsThroughSerializeAndParse()
+    {
+        var doc = new FilterDocument
+        {
+            SchemaVersion = 3,
+            FilterId = "flt_series_2008",
+            Work = new WorkInfo { Title = "Breaking Bad", Year = 2008, MediaType = "series", TmdbId = 1396 },
+            Episodes = [],
+            Meta = new FilterMeta
+            {
+                Language = "en",
+                License = "CC-BY-4.0",
+                GeneratedBy = new GeneratedByInfo
+                {
+                    Pipeline = "angelfin-llm-vision",
+                    Model = "model-a",
+                    GeneratedAt = "2026-12-18T12:00:00.0000000+00:00"
+                }
+            }
+        };
+
+        var json = JsonSerializer.Serialize(doc, new JsonSerializerOptions
+        {
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        });
+        var parsed = new FilterLoader(NullLogger.Instance, new FilterLoadOptions())
+            .TryParseJson(json, "filter-meta-generated-by");
+
+        Assert.NotNull(parsed);
+        Assert.NotNull(parsed!.Meta?.GeneratedBy);
+        Assert.Equal("angelfin-llm-vision", parsed.Meta!.GeneratedBy!.Pipeline);
+        Assert.Equal("model-a", parsed.Meta.GeneratedBy.Model);
+        Assert.Equal("2026-12-18T12:00:00.0000000+00:00", parsed.Meta.GeneratedBy.GeneratedAt);
     }
 }

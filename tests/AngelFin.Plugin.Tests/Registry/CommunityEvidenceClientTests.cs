@@ -119,4 +119,71 @@ public sealed class CommunityEvidenceClientTests
         await Assert.ThrowsAsync<ArgumentNullException>(() =>
             client.UploadEvidenceAsync("flt-1", "rev-1", null!));
     }
+
+    [Fact]
+    public void BuildEvidenceEnvelope_MovieItem_IsByteIdenticalToPreSeriesEnvelope()
+    {
+        var item = new CommunityEvidenceUploadItem(
+            60_000, "sexNudity", 0.82, Convert.ToBase64String([0xFF, 0xD8, 0xFF, 0x01]));
+
+        var json = JellyfinCommunityDraftClient.BuildEvidenceEnvelope([item]);
+
+        var expected = $$"""{"items":[{"hitStartMs":60000,"type":"sexNudity","confidence":0.82,"imageBase64":"{{item.ImageBase64}}"}]}""";
+        Assert.Equal(expected, json);
+        Assert.DoesNotContain("seasonNumber", json);
+        Assert.DoesNotContain("episodeNumber", json);
+    }
+
+    [Fact]
+    public void BuildEvidenceEnvelope_EpisodeTaggedItem_CarriesSeasonAndEpisodeNumbers()
+    {
+        var item = new CommunityEvidenceUploadItem(
+            120_000, "violence", 0.74, Convert.ToBase64String([0xFF, 0xD8, 0xFF, 0x02]),
+            SeasonNumber: 2, EpisodeNumber: 5);
+
+        var json = JellyfinCommunityDraftClient.BuildEvidenceEnvelope([item]);
+
+        using var body = JsonDocument.Parse(json);
+        var row = Assert.Single(body.RootElement.GetProperty("items").EnumerateArray().ToList());
+        Assert.Equal(120_000, row.GetProperty("hitStartMs").GetInt64());
+        Assert.Equal("violence", row.GetProperty("type").GetString());
+        Assert.Equal(2, row.GetProperty("seasonNumber").GetInt32());
+        Assert.Equal(5, row.GetProperty("episodeNumber").GetInt32());
+        Assert.Equal(item.ImageBase64, row.GetProperty("imageBase64").GetString());
+    }
+
+    [Fact]
+    public void BuildEvidenceEnvelope_PartialCoordinates_OnlyNonNullSideIsWritten()
+    {
+        var item = new CommunityEvidenceUploadItem(
+            0, null, null, Convert.ToBase64String([0xFF, 0xD8]), SeasonNumber: 1);
+
+        using var body = JsonDocument.Parse(JellyfinCommunityDraftClient.BuildEvidenceEnvelope([item]));
+        var row = Assert.Single(body.RootElement.GetProperty("items").EnumerateArray().ToList());
+        Assert.Equal(1, row.GetProperty("seasonNumber").GetInt32());
+        Assert.False(row.TryGetProperty("episodeNumber", out _));
+        Assert.False(row.TryGetProperty("type", out _));
+        Assert.False(row.TryGetProperty("confidence", out _));
+    }
+
+    [Fact]
+    public async Task UploadEvidenceAsync_EpisodeTaggedItems_PostsCoordinatesOverHttp()
+    {
+        var (client, handler) = NewClient();
+        handler.Responder = _ => (HttpStatusCode.Created, """{"revisionId":"rev-2","saved":1}""");
+
+        var item = new CommunityEvidenceUploadItem(
+            120_000, "violence", null, Convert.ToBase64String([0xFF, 0xD8, 0xFF, 0x09]),
+            SeasonNumber: 1, EpisodeNumber: 2);
+        var result = await client.UploadEvidenceAsync("flt-series", "rev-2", [item]);
+
+        Assert.Equal(1, result.Saved);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("/api/registry/v1/filters/flt-series/revisions/rev-2/evidence", request.Path);
+        using var body = JsonDocument.Parse(request.Body!);
+        var row = Assert.Single(body.RootElement.GetProperty("items").EnumerateArray().ToList());
+        Assert.Equal(1, row.GetProperty("seasonNumber").GetInt32());
+        Assert.Equal(2, row.GetProperty("episodeNumber").GetInt32());
+        Assert.Equal(120_000, row.GetProperty("hitStartMs").GetInt64());
+    }
 }

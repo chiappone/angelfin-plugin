@@ -171,6 +171,28 @@ public sealed class FilterMeta
     [JsonPropertyName("filteredContentSummary")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FilteredContentSummary { get; set; }
+
+    /// <summary>
+    /// Generation provenance stamped by the series draft assembler: which
+    /// pipeline produced the document and when. Absent (null) on movie drafts
+    /// and legacy documents — omitted from JSON by WhenWritingNull options.
+    /// </summary>
+    [JsonPropertyName("generatedBy")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GeneratedByInfo? GeneratedBy { get; set; }
+}
+
+/// <summary>Generation provenance block (<c>meta.generatedBy</c>).</summary>
+public sealed class GeneratedByInfo
+{
+    [JsonPropertyName("pipeline")]
+    public string? Pipeline { get; set; }
+
+    [JsonPropertyName("model")]
+    public string? Model { get; set; }
+
+    [JsonPropertyName("generatedAt")]
+    public string? GeneratedAt { get; set; }
 }
 
 /// <summary>Draft/provenance method disclosure (subtitles-only vs vision).</summary>

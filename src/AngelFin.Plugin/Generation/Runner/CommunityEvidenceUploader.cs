@@ -28,9 +28,13 @@ public static class CommunityEvidenceUploader
     /// Loads the job's evidence frames as upload items (base64 JPEGs). Returns
     /// an empty list when there is no manifest, it is unreadable, or every
     /// referenced frame file is missing. Files whose resolved path escapes the
-    /// job's <c>evidence/</c> directory are ignored.
+    /// job's <c>evidence/</c> directory are ignored. When supplied,
+    /// <paramref name="seasonNumber"/>/<paramref name="episodeNumber"/> are
+    /// stamped on every loaded item (series revisions carry per-episode
+    /// coordinates; the movie path passes nothing and leaves them null).
     /// </summary>
-    public static IReadOnlyList<CommunityEvidenceUploadItem> LoadItems(string? workDirectory)
+    public static IReadOnlyList<CommunityEvidenceUploadItem> LoadItems(
+        string? workDirectory, int? seasonNumber = null, int? episodeNumber = null)
     {
         var items = new List<CommunityEvidenceUploadItem>();
         if (string.IsNullOrWhiteSpace(workDirectory))
@@ -112,7 +116,8 @@ public static class CommunityEvidenceUploader
             }
 
             items.Add(new CommunityEvidenceUploadItem(
-                row.HitStartMs, row.Type, row.Confidence, Convert.ToBase64String(bytes)));
+                row.HitStartMs, row.Type, row.Confidence, Convert.ToBase64String(bytes),
+                seasonNumber, episodeNumber));
         }
 
         return items;
@@ -139,6 +144,30 @@ public static class CommunityEvidenceUploader
 
         var items = LoadItems(workDirectory);
         if (items.Count == 0)
+        {
+            return (null, null);
+        }
+
+        return await TryUploadItemsAsync(client, filterId, revisionId, items, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Uploads a prepared list of evidence frames to a published revision.
+    /// Returns <c>(Uploaded: null, Error: null)</c> when there is nothing to
+    /// upload (empty list or blank ids). Never throws for transport or
+    /// registry failures (cancellation still propagates) — the caller logs
+    /// the error and keeps the publication intact.
+    /// </summary>
+    public static async Task<(int? Uploaded, string? Error)> TryUploadItemsAsync(
+        ICommunityDraftClient client,
+        string filterId,
+        string revisionId,
+        IReadOnlyList<CommunityEvidenceUploadItem> items,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(filterId) || string.IsNullOrWhiteSpace(revisionId) ||
+            items is null || items.Count == 0)
         {
             return (null, null);
         }
