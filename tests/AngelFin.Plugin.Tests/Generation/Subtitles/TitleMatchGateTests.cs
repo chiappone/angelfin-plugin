@@ -130,15 +130,15 @@ public sealed class TitleMatchGateTests
     }
 
     [Fact]
-    public void ScoreEpisode_PrefersExactEpisodeWithFullTitleSubstring()
+    public void ScoreEpisode_RejectsReorderedTitleAndImpostorShow()
     {
         var exact = TitleMatchGate.ScoreEpisode(
             "Breaking Bad S01E02", "Breaking.Bad.S01E02.720p.BluRay", 1, 2);
         var reordered = TitleMatchGate.ScoreEpisode(
             "Breaking Bad S01E02", "Bad Breaking S01E02 720p", 1, 2);
 
-        Assert.Equal(2, exact); // token gate (1) + normalized title substring (1)
-        Assert.Equal(1, reordered); // token gate only — full normalized title not a substring
+        Assert.Equal(2, exact); // strict title gate (1) + normalized title substring (1)
+        Assert.Equal(int.MinValue, reordered); // reordered title is not the same show
 
         Assert.Equal(int.MinValue, TitleMatchGate.ScoreEpisode(
             "Breaking Bad S01E02", "Breaking Bad S01E03 720p", 1, 2));
@@ -146,5 +146,14 @@ public sealed class TitleMatchGateTests
             "Breaking Bad S01E02", "Fight Club S01E02 720p", 1, 2));
         Assert.Equal(int.MinValue, TitleMatchGate.ScoreEpisode(
             "Breaking Bad S01E02", "Breaking Bad 1999", 1, 2));
+
+        // Live fixture 2026-12-19: a different series whose E01 is literally
+        // titled "The Bear" — its name contains the request title as a suffix
+        // but is not the requested show.
+        const string impostor = "I Kill the Bear S01E01 The Bear 1080p AMZN WEB-DL DDP5 1 H 264-RAWR";
+        Assert.False(TitleMatchGate.Matches("The Bear S01E01", impostor));
+        Assert.Equal(int.MinValue, TitleMatchGate.ScoreEpisode("The Bear S01E01", impostor, 1, 1));
+        Assert.Equal(2, TitleMatchGate.ScoreEpisode(
+            "The Bear S01E01", "The.Bear.S01E01.WEBRip.x264-ION10", 1, 1));
     }
 }

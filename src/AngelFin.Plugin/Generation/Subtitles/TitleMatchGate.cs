@@ -22,9 +22,14 @@ public static class TitleMatchGate
     /// <summary>
     /// True when the candidate subtitle's name plausibly belongs to the
     /// requested title. Names carry release junk ("fight.club.1999.720p"),
-    /// so matching is token-set based after normalization. Every significant
-    /// request token (len ≥ 3) must appear among the name's tokens; titles
-    /// with no significant tokens (e.g. "It") always match (can't gate).
+    /// so matching is token-sequence based after normalization: every
+    /// significant request token (len ≥ 3) must appear at the START of the
+    /// candidate's token sequence, in request order. A token-set check let
+    /// unrelated shows through when the request title was contained inside a
+    /// longer title (live finding 2026-12-19: "The Bear S01E01" matched
+    /// "I Kill the Bear S01E01 The Bear 1080p ..." — a different series), and
+    /// let reordered titles match ("Bad Breaking S01E02"). Titles with no
+    /// significant tokens (e.g. "It") always match (can't gate).
     /// </summary>
     public static bool Matches(string requestTitle, string? candidateName)
     {
@@ -33,14 +38,27 @@ public static class TitleMatchGate
             return false;
         }
 
-        var requestTokens = Tokens(requestTitle).ToHashSet(StringComparer.Ordinal);
+        var requestTokens = Tokens(requestTitle).ToList();
         if (requestTokens.Count == 0)
         {
             return true; // nothing to verify against — don't block
         }
 
-        var nameTokens = Tokens(candidateName).ToHashSet(StringComparer.Ordinal);
-        return requestTokens.All(nameTokens.Contains);
+        var candidateTokens = Tokens(candidateName).ToList();
+        if (candidateTokens.Count < requestTokens.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < requestTokens.Count; i++)
+        {
+            if (!string.Equals(candidateTokens[i], requestTokens[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -99,9 +117,10 @@ public static class TitleMatchGate
 
     /// <summary>
     /// Ranking score for an episode candidate: <c>int.MinValue</c> unless the
-    /// title token gate passes AND the candidate carries the exact requested
-    /// episode marker. Otherwise base 1; +1 when the normalized request title
-    /// (e.g. "breaking bad s01e01") is a substring of the normalized candidate
+    /// strict title gate passes (request title tokens lead the candidate name
+    /// in order) AND the candidate carries the exact requested episode marker.
+    /// Otherwise base 1; +1 when the normalized request title (e.g.
+    /// "breaking bad s01e01") is a substring of the normalized candidate
     /// name. No year bonus — episode air years differ from release-name years.
     /// </summary>
     public static int ScoreEpisode(string requestTitle, string candidateName, int seasonNumber, int episodeNumber)

@@ -152,7 +152,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
                         && !string.IsNullOrWhiteSpace(item.SeriesTitle);
         var queryTitle = isEpisode ? $"{item.SeriesTitle} S{season:00}E{epNo:00}" : item.Title;
         var request = new SubtitleAcquisitionRequest(queryTitle, Year: item.Year, ItemId: item.ItemId,
-            SeasonNumber: item.SeasonNumber, EpisodeNumber: item.EpisodeNumber);
+            SeasonNumber: item.SeasonNumber, EpisodeNumber: item.EpisodeNumber, RuntimeMs: item.RuntimeMs);
         var result = await _subtitles.AcquireAsync(request, ct).ConfigureAwait(false);
 
         if (!result.HasText)

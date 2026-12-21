@@ -104,6 +104,7 @@ public sealed class EpisodeSubtitleRequestPipelineTests : GateMatrixHarness
         Assert.Equal(2008, request.Year);
         Assert.Equal(1, request.SeasonNumber);
         Assert.Equal(1, request.EpisodeNumber);
+        Assert.Equal(2_900_000, request.RuntimeMs);
         Assert.Equal("english", request.PreferredLanguage);
 
         // Intermediate per-episode draft stays schemaVersion 1 with the
@@ -155,6 +156,7 @@ public sealed class EpisodeSubtitleRequestPipelineTests : GateMatrixHarness
         Assert.Equal(2026, request.Year);
         Assert.Null(request.SeasonNumber);
         Assert.Null(request.EpisodeNumber);
+        Assert.Equal(MovieItem().RuntimeMs, request.RuntimeMs);
 
         Assert.Equal(1, document.SchemaVersion);
         Assert.Equal("movie", document.Work.MediaType);

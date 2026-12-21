@@ -26,7 +26,8 @@ public sealed record SubtitleAcquisitionRequest(
     int? Year = null,
     string? ItemId = null,
     int? SeasonNumber = null,
-    int? EpisodeNumber = null);
+    int? EpisodeNumber = null,
+    long? RuntimeMs = null);
 
 /// <summary>Outcome of subtitle acquisition: text plus provenance, or <see cref="SubtitleAcquisitionSource.None"/>.</summary>
 public sealed record SubtitleAcquisitionResult(

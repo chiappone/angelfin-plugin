@@ -641,4 +641,124 @@ public sealed class SubtitleAcquisitionServiceTests
         Assert.Equal(["Breaking Bad S01E02"], client.SearchedTitles);
         Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
     }
+
+    // ---- wrong-show defenses (2026-12-21: The Bear S01E01 impostor) ----
+
+    private static string SrtTime(long ms)
+    {
+        var ts = TimeSpan.FromMilliseconds(ms);
+        var hours = (int)ts.TotalHours;
+        return $"{hours:00}:{ts.Minutes:00}:{ts.Seconds:00},{ts.Milliseconds:000}";
+    }
+
+    private static string EnglishSrtEndingAt(long endMs) =>
+        "1\n00:00:01,000 --> 00:00:02,000\nWhat are you doing here with all of them?\n\n" +
+        $"2\n00:00:03,000 --> {SrtTime(endMs)}\nI don't know, he said that we were not going to have it.\n\n";
+
+    [Fact]
+    public async Task EpisodeRequest_RejectsImpostorSeries_ChoosesGenuineCandidate()
+    {
+        // Live fixture: "I Kill the Bear S01E01 The Bear ..." (different series,
+        // 16 languages) shares all request tokens and the S01E01 marker with
+        // "The Bear S01E01"; the genuine release has only 4 languages. The old
+        // token-set gate and LangCount sort let the impostor win.
+        const string impostorUrl = "https://subtitlecat.com/subs/901/impostor.html";
+        const string genuineUrl = "https://subtitlecat.com/subs/902/genuine.html";
+        var client = Builder()
+            .Result("901", "I Kill the Bear S01E01 The Bear 1080p AMZN WEB-DL DDP5 1 H 264-RAWR",
+                impostorUrl, sourceLang: "English", langCount: 16)
+            .Result("902", "The.Bear.S01E01.WEBRip.x264-ION10",
+                genuineUrl, sourceLang: "English", langCount: 4)
+            .DetailPage(impostorUrl, DetailPageFor("901"))
+            .Download(DownloadUrlFor("901"), GoodEnglishSrt)
+            .DetailPage(genuineUrl, DetailPageFor("902"))
+            .Download(DownloadUrlFor("902"), AltEnglishSrt)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest(
+            "The Bear S01E01", SeasonNumber: 1, EpisodeNumber: 1));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(genuineUrl, result.SubtitlecatDetailUrl);
+        Assert.Equal(AltEnglishSrt, result.SubtitleText);
+        Assert.Equal([genuineUrl], client.RequestedDetailUrls); // impostor rejected before download
+    }
+
+    [Theory]
+    [InlineData(0.80)]
+    [InlineData(0.70)]
+    [InlineData(1.24)]
+    [InlineData(1.30)]
+    public async Task RuntimeMismatch_RejectsWrongShowSubtitle(double ratio)
+    {
+        const long runtimeMs = 2_900_000;
+        const string detailUrl = "https://subtitlecat.com/subs/321/wrong.html";
+        var badText = EnglishSrtEndingAt((long)(runtimeMs * ratio));
+        var client = Builder()
+            .Result("321", "The Bear S01E01 720p", detailUrl, sourceLang: "English")
+            .DetailPage(detailUrl, DetailPageFor("321"))
+            .Download(DownloadUrlFor("321"), badText)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest(
+            "The Bear S01E01", SeasonNumber: 1, EpisodeNumber: 1, RuntimeMs: runtimeMs));
+
+        Assert.Equal(SubtitleAcquisitionSource.None, result.Source);
+        Assert.Null(result.SubtitleText);
+        Assert.Equal([detailUrl], client.RequestedDetailUrls);
+    }
+
+    [Theory]
+    [InlineData(0.85)]
+    [InlineData(0.92)]
+    [InlineData(1.00)]
+    [InlineData(1.15)]
+    public async Task RuntimeMatch_AcceptsGenuineEpisodeSubtitle(double ratio)
+    {
+        const long runtimeMs = 2_900_000;
+        const string detailUrl = "https://subtitlecat.com/subs/322/genuine.html";
+        var goodText = EnglishSrtEndingAt((long)(runtimeMs * ratio));
+        var client = Builder()
+            .Result("322", "The Bear S01E01 720p", detailUrl, sourceLang: "English")
+            .DetailPage(detailUrl, DetailPageFor("322"))
+            .Download(DownloadUrlFor("322"), goodText)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest(
+            "The Bear S01E01", SeasonNumber: 1, EpisodeNumber: 1, RuntimeMs: runtimeMs));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(detailUrl, result.SubtitlecatDetailUrl);
+        Assert.Equal(goodText, result.SubtitleText);
+    }
+
+    [Fact]
+    public async Task RuntimeMismatch_FallsThroughToNextCandidate()
+    {
+        const long runtimeMs = 2_900_000;
+        const string badUrl = "https://subtitlecat.com/subs/331/bad.html";
+        const string goodUrl = "https://subtitlecat.com/subs/332/good.html";
+        var badText = EnglishSrtEndingAt((long)(runtimeMs * 0.80));
+        var goodText = EnglishSrtEndingAt((long)(runtimeMs * 0.96));
+        var client = Builder()
+            .Result("331", "The Bear S01E01 720p", badUrl, sourceLang: "English", langCount: 8)
+            .Result("332", "The Bear S01E01 1080p", goodUrl, sourceLang: "English", langCount: 4)
+            .DetailPage(badUrl, DetailPageFor("331"))
+            .Download(DownloadUrlFor("331"), badText)
+            .DetailPage(goodUrl, DetailPageFor("332"))
+            .Download(DownloadUrlFor("332"), goodText)
+            .Build();
+        var service = new SubtitleAcquisitionService(null, client);
+
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest(
+            "The Bear S01E01", SeasonNumber: 1, EpisodeNumber: 1, RuntimeMs: runtimeMs));
+
+        Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
+        Assert.Equal(goodUrl, result.SubtitlecatDetailUrl);
+        Assert.Equal(goodText, result.SubtitleText);
+        Assert.Equal([badUrl, goodUrl], client.RequestedDetailUrls);
+    }
 }

@@ -1,3 +1,5 @@
+using AngelFin.Plugin.Generation.Analysis;
+
 namespace AngelFin.Plugin.Generation.Subtitles;
 
 /// <summary>
@@ -180,6 +182,14 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
                 continue;
             }
 
+            if (request.RuntimeMs is > 0 and var runtimeMs &&
+                !RuntimeMatches(runtimeMs, text, out var lastCueEndMs, out var runtimeRatio))
+            {
+                _log?.Invoke(
+                    $"[subtitlecat] Rejected \"{result.Name}\": last cue ends at {lastCueEndMs} ms vs runtime {runtimeMs} ms (ratio {runtimeRatio:F2}) — trying next result");
+                continue;
+            }
+
             return new SubtitleAcquisitionResult(text, SubtitleAcquisitionSource.Subtitlecat, SubtitlecatDetailUrl: result.Url);
         }
 
@@ -284,5 +294,32 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
         }
 
         return null;
+    }
+
+    // A subtitle belonging to a DIFFERENT show/film almost never spans the
+    // item's runtime: live finding 2026-12-19, wrong-show episodes ended at
+    // 0.80–1.24x the episode runtime while genuine episodes sat at 0.92–1.00x.
+    private const double MinRuntimeRatio = 0.85;
+    private const double MaxRuntimeRatio = 1.15;
+
+    /// <summary>
+    /// True when the subtitle's last cue ends within the runtime sanity band
+    /// of the item (0.85–1.15x runtime). Unparseable text passes here — the
+    /// pipeline's own cue check reports that failure.
+    /// </summary>
+    private static bool RuntimeMatches(
+        long runtimeMs, string subtitleText, out long lastCueEndMs, out double ratio)
+    {
+        var cues = SubtitleParser.Parse(subtitleText);
+        if (cues.Count == 0)
+        {
+            lastCueEndMs = 0;
+            ratio = 0;
+            return true;
+        }
+
+        lastCueEndMs = cues.Max(c => c.EndMs);
+        ratio = lastCueEndMs / (double)runtimeMs;
+        return ratio >= MinRuntimeRatio && ratio <= MaxRuntimeRatio;
     }
 }
