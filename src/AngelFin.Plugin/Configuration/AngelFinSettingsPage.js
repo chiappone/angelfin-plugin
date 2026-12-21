@@ -1277,6 +1277,55 @@ export default function (view, params) {
         });
     }
 
+    // ---- Filter search box (Filters tab) ----
+    // The dashboard's filter search is a plain GET form (/AngelFin?filtersQ=).
+    // Inside the settings shell a native submit would navigate away, so the
+    // submit and Clear link are intercepted in-shell and the dashboard doc is
+    // re-fetched with the query. dashFiltersQ keeps the active search across
+    // post-delete reloads (fetchDashDoc fetches dashFetchUrl).
+    let dashFiltersQ = '';
+
+    function dashFetchUrl() {
+        return AF_DASH_URL + (dashFiltersQ ? '?filtersQ=' + encodeURIComponent(dashFiltersQ) : '');
+    }
+
+    function bindFilterSearch(scope, tab) {
+        if (!scope || scope.getAttribute('data-filter-search-bound') === '1') return;
+        scope.setAttribute('data-filter-search-bound', '1');
+        scope.addEventListener('submit', function (ev) {
+            const form = ev.target;
+            if (!form || form.tagName !== 'FORM' || !form.classList
+                || !form.classList.contains('af-filter-search')) return;
+            ev.preventDefault();
+            const input = form.querySelector("input[name='filtersQ']");
+            dashFiltersQ = input ? input.value.trim() : '';
+            clearNote(scope);
+            fetchDoc(dashFetchUrl()).then(function (doc) {
+                dashDoc = doc;
+                renderDashCards(doc, scope, 'filters');
+            }).catch(function (err) {
+                showNote(scope, 'Failed to search filters: '
+                    + (err && err.message ? err.message : err));
+            });
+        });
+        scope.addEventListener('click', function (ev) {
+            const link = ev.target && ev.target.closest
+                ? ev.target.closest('a.af-filter-search-clear')
+                : null;
+            if (!link || !scope.contains(link)) return;
+            ev.preventDefault();
+            dashFiltersQ = '';
+            clearNote(scope);
+            fetchDoc(AF_DASH_URL).then(function (doc) {
+                dashDoc = doc;
+                renderDashCards(doc, scope, 'filters');
+            }).catch(function (err) {
+                showNote(scope, 'Failed to load filters: '
+                    + (err && err.message ? err.message : err));
+            });
+        });
+    }
+
     // ---- Dashboard inner tabs (lazy-loaded sub-pages) ----
     // One stripped /AngelFin document per session; each tab renders its own
     // cards on FIRST activation and shows the cached nodes afterwards.
@@ -1286,7 +1335,7 @@ export default function (view, params) {
     function fetchDashDoc() {
         if (dashDoc) return Promise.resolve(dashDoc);
         if (!dashFetch) {
-            dashFetch = fetchDoc(AF_DASH_URL)
+            dashFetch = fetchDoc(dashFetchUrl())
                 .then(function (doc) { dashDoc = doc; return doc; })
                 .finally(function () { dashFetch = null; });
         }
@@ -1333,6 +1382,7 @@ export default function (view, params) {
         bindBrowse(content);
         bindForms(content, function () { reloadDashTabs(tab); });
         bindPager(content, tab);
+        bindFilterSearch(content, tab);
     }
 
     function renderDashTab(tab) {

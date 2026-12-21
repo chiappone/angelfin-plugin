@@ -31,6 +31,7 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 .btn-danger{background:transparent;border:1px solid rgba(252,165,165,.45);color:#fca5a5}
 .btn-danger:hover{background:rgba(252,165,165,.12)}
 .af-filter-delete{display:inline;margin:0}
+.af-filter-search{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
 
 /* Layout */
 .content{width:100%;padding:14px;display:flex;flex-direction:column;gap:14px}

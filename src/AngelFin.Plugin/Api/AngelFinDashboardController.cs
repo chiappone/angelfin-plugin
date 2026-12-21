@@ -46,9 +46,10 @@ public sealed class AngelFinDashboardController : ControllerBase
 
     [HttpGet("")]
     [HttpGet("dashboard")]
-    public IActionResult Index([FromQuery] int? filtersPage = null, [FromQuery] int? jobsPage = null)
+    public IActionResult Index([FromQuery] int? filtersPage = null, [FromQuery] int? jobsPage = null,
+        [FromQuery] string? filtersQ = null)
     {
-        return Content(BuildHtml(filtersPage ?? 1, jobsPage ?? 1), "text/html; charset=utf-8");
+        return Content(BuildHtml(filtersPage ?? 1, jobsPage ?? 1, filtersQ), "text/html; charset=utf-8");
     }
 
     /// <summary>
@@ -259,7 +260,7 @@ public sealed class AngelFinDashboardController : ControllerBase
     };
 
     /// <summary>User ids from the Jellyfin server (empty when unavailable, e.g. tests).</summary>
-    private string BuildHtml(int filtersPage, int jobsPage)
+    private string BuildHtml(int filtersPage, int jobsPage, string? filtersQ = null)
     {
         var html = new StringBuilder();
         html.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AngelFin</title>")
@@ -283,7 +284,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("</div>");
 
         html.Append("<div class='content'>");
-        AppendFiltersSection(html, documents, filtersPage, jobsPage);
+        AppendFiltersSection(html, documents, filtersPage, jobsPage, filtersQ);
         AppendBrowseSection(html);
         AppendGenerationSection(html, "/AngelFin", filtersPage, jobsPage);
         AppendFilterDeleteScript(html);
@@ -297,7 +298,8 @@ public sealed class AngelFinDashboardController : ControllerBase
         StringBuilder html,
         List<FilterDocument> documents,
         int filtersPage,
-        int jobsPage)
+        int jobsPage,
+        string? filtersQ = null)
     {
         // PLG-053: locally recorded Community publication identities (the
         // registry's response to a successful publish/revision POST).
@@ -313,7 +315,13 @@ public sealed class AngelFinDashboardController : ControllerBase
         var ordered = documents
             .OrderBy(d => d.FilterId ?? string.Empty, StringComparer.Ordinal)
             .ToList();
-        var total = ordered.Count;
+        var totalAll = ordered.Count;
+        var q = filtersQ?.Trim();
+        var hasQuery = !string.IsNullOrWhiteSpace(q);
+        var matched = hasQuery
+            ? ordered.Where(d => FilterMatchesQuery(d, q!)).ToList()
+            : ordered;
+        var total = matched.Count;
         var (page, pages, skip, take) = Paginate(total, filtersPage);
 
         html.Append("<div class='card' id='filters'><div class='card-hd'>")
@@ -321,12 +329,39 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("<h2>Filters</h2>")
             .Append("<span class='count'>").Append(total).Append("</span></div><div class='card-bd'>");
 
-        if (total == 0)
+        // Server-side search over the loaded filter documents. A plain GET
+        // form: works natively on the standalone /AngelFin page; the settings
+        // shell intercepts submits and Clear clicks in-shell (bindFilterSearch).
+        html.Append("<form method='get' action='/AngelFin' class='af-filter-search' role='search'>")
+            .Append("<input type='text' name='filtersQ' value='")
+            .Append(WebUtility.HtmlEncode(q ?? string.Empty))
+            .Append("' placeholder='Search loaded filters — title, filter ID, edition…' aria-label='Search loaded filters'/>")
+            .Append("<button class='btn btn-s' type='submit'>Search</button>");
+        if (hasQuery)
+        {
+            html.Append("<a class='btn btn-s af-filter-search-clear' href='/AngelFin?filtersPage=1#filters'>Clear</a>");
+        }
+
+        html.Append("</form>");
+
+        if (totalAll == 0)
         {
             html.Append("<p class='muted'>No filter documents loaded.</p>");
         }
+        else if (hasQuery && total == 0)
+        {
+            html.Append("<p class='muted af-filter-search-summary'>No loaded filters match \"")
+                .Append(WebUtility.HtmlEncode(q!)).Append("\".</p>");
+        }
         else
         {
+            if (hasQuery)
+            {
+                html.Append("<p class='muted af-filter-search-summary'>")
+                    .Append(total).Append(" of ").Append(totalAll).Append(" loaded filters match \"")
+                    .Append(WebUtility.HtmlEncode(q!)).Append("\".</p>");
+            }
+
             // Performance: load jobs and precompute each job's draft work key
             // ONCE per render (same UpdatedUtc ?? CreatedUtc desc ordering) —
             // no jobs.json / draft.json reads inside the per-filter loop.
@@ -365,7 +400,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             // (binding lookup, pending check, coverage evaluation, publication
             // matching).
             html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
-            foreach (var doc in ordered.Skip(skip).Take(take))
+            foreach (var doc in matched.Skip(skip).Take(take))
             {
                 var filterId = doc.FilterId ?? string.Empty;
                 var isSeriesDoc = doc.SchemaVersion == 3;
@@ -452,6 +487,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             }
 
             html.Append("</table>");
+            var queryParam = hasQuery ? $"filtersQ={Uri.EscapeDataString(q!)}&" : string.Empty;
             AppendPager(
                 html,
                 pager: "filters",
@@ -460,14 +496,59 @@ public sealed class AngelFinDashboardController : ControllerBase
                 pages: pages,
                 total: total,
                 prevHref: page > 1
-                    ? $"/AngelFin?filtersPage={page - 1}&jobsPage={jobsPage}#filters"
+                    ? $"/AngelFin?{queryParam}filtersPage={page - 1}&jobsPage={jobsPage}#filters"
                     : null,
                 nextHref: page < pages
-                    ? $"/AngelFin?filtersPage={page + 1}&jobsPage={jobsPage}#filters"
+                    ? $"/AngelFin?{queryParam}filtersPage={page + 1}&jobsPage={jobsPage}#filters"
                     : null);
         }
 
         html.Append("</div></div>");
+    }
+
+    /// <summary>
+    /// Case-insensitive substring match for the Filters tab search box:
+    /// matches the filter id, revision id, work title, year, the combined
+    /// "Title (Year)" label, edition name, and — for schema-v3 series
+    /// documents — every episode block's episode title.
+    /// </summary>
+    private static bool FilterMatchesQuery(FilterDocument doc, string q)
+    {
+        var comparison = StringComparison.OrdinalIgnoreCase;
+
+        bool Contains(string? candidate) =>
+            !string.IsNullOrEmpty(candidate) && candidate.IndexOf(q, comparison) >= 0;
+
+        if (Contains(doc.FilterId) || Contains(doc.RevisionId) || Contains(doc.Work?.Title))
+        {
+            return true;
+        }
+
+        if (doc.Work?.Year is int year)
+        {
+            if (Contains(year.ToString()) || Contains($"{doc.Work.Title} ({year})"))
+            {
+                return true;
+            }
+        }
+
+        if (Contains(doc.Edition?.Name))
+        {
+            return true;
+        }
+
+        if (doc.SchemaVersion == 3 && doc.Episodes is not null)
+        {
+            foreach (var episode in doc.Episodes)
+            {
+                if (Contains(episode.EpisodeTitle))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
