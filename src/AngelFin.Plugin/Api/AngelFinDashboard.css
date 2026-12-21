@@ -30,6 +30,7 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 .btn-s:hover{border-color:var(--e-acc);color:var(--e-acc)}
 .btn-danger{background:transparent;border:1px solid rgba(252,165,165,.45);color:#fca5a5}
 .btn-danger:hover{background:rgba(252,165,165,.12)}
+.af-filter-delete{display:inline;margin:0}
 
 /* Layout */
 .content{width:100%;padding:14px;display:flex;flex-direction:column;gap:14px}

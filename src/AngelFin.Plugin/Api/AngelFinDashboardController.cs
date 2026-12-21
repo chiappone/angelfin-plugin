@@ -286,6 +286,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         AppendFiltersSection(html, documents, filtersPage, jobsPage);
         AppendBrowseSection(html);
         AppendGenerationSection(html, "/AngelFin", filtersPage, jobsPage);
+        AppendFilterDeleteScript(html);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
             .Append("</body></html>");
@@ -363,7 +364,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             // Slice first: only the rendered page's rows do per-row work
             // (binding lookup, pending check, coverage evaluation, publication
             // matching).
-            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th></tr>");
+            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
             foreach (var doc in ordered.Skip(skip).Take(take))
             {
                 var filterId = doc.FilterId ?? string.Empty;
@@ -446,6 +447,7 @@ public sealed class AngelFinDashboardController : ControllerBase
                     .Append("<td>").Append(boundEditionCell).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
                     .Append("<td>").Append(PublicationCell(publication, communityId, ingestError)).Append("</td>")
+                    .Append(FilterDeleteCell(doc))
                     .Append("</tr>");
             }
 
@@ -523,6 +525,65 @@ public sealed class AngelFinDashboardController : ControllerBase
         }
 
         html.Append("</div>");
+    }
+
+    /// <summary>
+    /// Delete action cell for a Filters table row: a confirm-protected form
+    /// posting filterId to POST /AngelFin/filters/delete. The confirmation
+    /// copy states that the Community publication (if any) is not deleted.
+    /// </summary>
+    private static string FilterDeleteCell(FilterDocument doc)
+    {
+        var title = string.IsNullOrWhiteSpace(doc.Work?.Title) ? "?" : doc.Work!.Title!;
+        var year = doc.Work?.Year is int y ? $" ({y})" : string.Empty;
+        var confirm = $"Delete the local filter for \"{title}{year}\" from this Jellyfin server? New playback sessions will stop using it. The Community publication (if any) is not deleted.";
+        var encodedConfirm = WebUtility.HtmlEncode(confirm);
+        var encodedId = WebUtility.HtmlEncode(doc.FilterId ?? string.Empty);
+        return $"<td><form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>"
+            + $"<input type='hidden' name='filterId' value='{encodedId}'/>"
+            + $"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>"
+            + "</form></td>";
+    }
+
+    /// <summary>
+    /// Standalone /AngelFin page inline script: confirmation handling for
+    /// confirm-protected forms (form[data-confirm]) — ask window.confirm,
+    /// POST via fetch with Accept: application/json, reload on success and
+    /// alert on failure. Inline scripts never run in the Jellyfin settings
+    /// shell (fetchDoc strips them); the settings module's bindForms hook
+    /// covers that path.
+    /// </summary>
+    private static void AppendFilterDeleteScript(StringBuilder html)
+    {
+        html.Append(@"<script>
+(function () {
+  // Confirm-protected forms (form[data-confirm]): ask before posting and
+  // reload this standalone page on success.
+  document.addEventListener('submit', function (ev) {
+    var form = ev.target;
+    if (!form || form.tagName !== 'FORM') { return; }
+    var msg = form.getAttribute('data-confirm');
+    if (!msg) { return; }
+    ev.preventDefault();
+    if (!window.confirm(msg)) { return; }
+    window.fetch(form.action, {
+      method: 'POST',
+      body: new FormData(form),
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      if (res.ok) {
+        window.location.reload();
+        return;
+      }
+      return res.text().then(function (text) {
+        window.alert('Delete failed: ' + (text || ('HTTP ' + res.status)));
+      });
+    }).catch(function (err) {
+      window.alert('Delete failed: ' + (err && err.message ? err.message : err));
+    });
+  });
+})();
+</script>");
     }
 
     /// <summary>

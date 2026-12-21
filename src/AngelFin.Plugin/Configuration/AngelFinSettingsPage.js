@@ -1063,6 +1063,8 @@ export default function (view, params) {
             const action = form.getAttribute('action') || '';
             if (action.indexOf('/AngelFin/') !== 0) return;
             ev.preventDefault();
+            const confirmMsg = form.getAttribute('data-confirm');
+            if (confirmMsg && !window.confirm(confirmMsg)) return;
             clearNote(scope);
             window.fetch(action, { method: 'POST', body: new FormData(form) })
                 .then(function (res) {
