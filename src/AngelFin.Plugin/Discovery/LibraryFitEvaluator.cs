@@ -248,28 +248,18 @@ public static class LibraryFitEvaluator
             };
         }
 
-        var episodeItems = inventory.Items.Values
-            .Where(item => item is not null && IsEpisode(item))
-            .ToList();
-        if (episodeItems.Count == 0)
-        {
-            return new LibraryFitResult
-            {
-                State = LibraryFitState.NoLibraryFile,
-                Detail = "no library file",
-                IsSeries = true
-            };
-        }
-
-        var coordinated = episodeItems
-            .Where(e => !string.IsNullOrWhiteSpace(e.SeriesTmdbId)
-                && e.SeasonNumber is not null
-                && e.EpisodeNumber is not null)
+        // Episode items are identified by their coordinates. A snapshot with
+        // no coordinated episode items at all is either an older snapshot
+        // (written before the coordinate fields existed) or a library with no
+        // episodes — report Unknown rather than a false "no library file".
+        var coordinated = inventory.Items.Values
+            .Where(item => item is not null
+                && !string.IsNullOrWhiteSpace(item.SeriesTmdbId)
+                && item.SeasonNumber is not null
+                && item.EpisodeNumber is not null)
             .ToList();
         if (coordinated.Count == 0)
         {
-            // Older inventory snapshots carried episode items without series
-            // coordinates — do not report a false "no library file".
             return LibraryFitResult.UnknownResult(
                 "library inventory has no episode coordinates — rescan needed", isSeries: true);
         }
@@ -412,7 +402,10 @@ public static class LibraryFitEvaluator
     }
 
     private static bool IsEpisode(LibraryItemInfo item) =>
-        string.Equals(item.MediaType, "Episode", StringComparison.OrdinalIgnoreCase);
+        string.Equals(item.MediaType, "Episode", StringComparison.OrdinalIgnoreCase)
+        || item.SeasonNumber is not null
+        || item.EpisodeNumber is not null
+        || !string.IsNullOrWhiteSpace(item.SeriesTmdbId);
 
     private static string FormatMismatch(long libraryRuntimeMs, long filterRuntimeMs, long deltaMs) =>
         $"library {FormatRuntime(libraryRuntimeMs)} vs filter {FormatRuntime(filterRuntimeMs)} "

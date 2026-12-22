@@ -300,14 +300,16 @@ public sealed class LibraryFitEvaluatorTests
     }
 
     [Fact]
-    public void Series_NoLibraryFile_WhenNoEpisodeItemsExist()
+    public void Series_Unknown_WhenNoCoordinatedEpisodeItemsExistInSnapshot()
     {
         var doc = SeriesDoc(1396, (1, 1, 3_480_000));
         var inventory = Snapshot(Movie("m1", "98", 9_000_000));
 
         var result = LibraryFitEvaluator.Evaluate(doc, inventory);
 
-        Assert.Equal(LibraryFitState.NoLibraryFile, result.State);
+        Assert.Equal(LibraryFitState.Unknown, result.State);
+        Assert.True(result.IsSeries);
+        Assert.Contains("episode coordinates", result.Detail);
     }
 
     [Fact]

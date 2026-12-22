@@ -59,6 +59,7 @@ public sealed class JellyfinLibrarySource : IJellyfinLibrarySource
         string? seriesTmdbId = null;
         int? seasonNumber = null;
         int? episodeNumber = null;
+        var mediaType = item is Episode ? "Episode" : item.MediaType.ToString();
         if (item is Episode episode)
         {
             seasonNumber = episode.ParentIndexNumber;
@@ -71,7 +72,7 @@ public sealed class JellyfinLibrarySource : IJellyfinLibrarySource
             ItemGuid = guid,
             Title = item.Name,
             Year = item.ProductionYear,
-            MediaType = item.MediaType.ToString(),
+            MediaType = mediaType,
             RuntimeMs = item.RunTimeTicks is { } ticks ? ticks / TimeSpan.TicksPerMillisecond : null,
             ProviderIds = item.ProviderIds is { Count: > 0 }
                 ? new Dictionary<string, string>(item.ProviderIds, StringComparer.OrdinalIgnoreCase)

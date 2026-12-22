@@ -131,6 +131,15 @@ public sealed class LibraryInventoryService
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _dataDirectory = dataDirectory ?? throw new ArgumentNullException(nameof(dataDirectory));
         _log = log;
+
+        // Load the persisted snapshot (if present) at construction so a plugin
+        // restart does not lose the inventory until the next scheduled scan.
+        // Corrupt/unreadable files are tolerated (warning logged, empty snapshot).
+        var persisted = ReadSnapshotFromDisk();
+        if (persisted is not null)
+        {
+            _snapshot = persisted;
+        }
     }
 
     /// <summary>Path of the persisted snapshot file (exposed for diagnostics/tests).</summary>

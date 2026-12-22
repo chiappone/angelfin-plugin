@@ -150,6 +150,22 @@ public sealed class LibraryInventoryTests : IDisposable
     }
 
     [Fact]
+    public void Constructor_LoadsPersistedSnapshotFromDisk()
+    {
+        var source = new FakeLibrarySource(
+            LibraryItemFactory.Movie("m1", tmdb: "tmdb-1", runtimeMs: 7_200_000, title: "Test Movie", year: 2026));
+        var first = new LibraryInventoryService(source, _dataDir);
+        first.FullScan();
+
+        // A fresh service instance (plugin restart) must expose the persisted
+        // snapshot immediately — no explicit LoadFromDisk call.
+        var second = new LibraryInventoryService(new FakeLibrarySource(), _dataDir);
+
+        Assert.Single(second.Current.Items);
+        Assert.Equal("tmdb-1", second.Current.Items["m1"].TmdbId);
+    }
+
+    [Fact]
     public void PersistenceRoundtrip_SnapshotSurvivesNewServiceInstance()
     {
         var source = new FakeLibrarySource(
