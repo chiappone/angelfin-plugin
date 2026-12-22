@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.2.2",
+        "changelog": "feat(dashboard): Compatibility wording; drop Revision/Match status/Bound edition columns (v0.5.2.2)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.5.2.2/AngelFin_0.5.2.2.zip",
+        "checksum": "BA77A6109E8ECEB9D7AC163BBB0CEF2D",
+        "timestamp": "2026-12-22T03:42:20Z"
+      },
+      {
         "version": "0.5.2.1",
         "changelog": "fix(inventory): load persisted snapshot at construction; series fit uses episode coordinates (v0.5.2.1)",
         "targetAbi": "12.4.0.0",
