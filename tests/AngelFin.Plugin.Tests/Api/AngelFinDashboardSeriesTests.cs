@@ -230,9 +230,10 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
         Assert.Contains("<span class='status-pill warn'>violence=Partial</span>", row);
         Assert.Contains("misc=NotAnalyzed", row);
 
-        // Match status + bound edition cells are per-episode placeholders.
-        var perEpisode = CountOccurrences(row, "<span class='muted'>per episode</span>");
-        Assert.Equal(2, perEpisode);
+        // The removed Match status / Bound edition columns left no per-episode
+        // placeholders behind, and the row carries no revision/binding cells.
+        Assert.DoesNotContain("per episode", row);
+        Assert.DoesNotContain("rev-series-1", row);
 
         // No matching batch → falls back to movie behaviour (not published).
         Assert.Contains("not published", row);
@@ -414,18 +415,5 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
         Assert.Contains("Series 02", html);
         Assert.DoesNotContain("Series 01", html);
         Assert.DoesNotContain("Series 00", html);
-    }
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-
-        return count;
     }
 }

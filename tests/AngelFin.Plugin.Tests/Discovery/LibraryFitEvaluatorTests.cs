@@ -239,7 +239,7 @@ public sealed class LibraryFitEvaluatorTests
         Assert.True(result.IsSeries);
         Assert.Equal(2, result.FittingEpisodes);
         Assert.Equal(2, result.TotalEpisodes);
-        Assert.Equal("fits 2 of 2 episodes", result.Detail);
+        Assert.Equal("compatible 2 of 2 episodes", result.Detail);
         Assert.Empty(result.MismatchedEpisodes);
     }
 
@@ -266,7 +266,7 @@ public sealed class LibraryFitEvaluatorTests
         Assert.Equal(660_000, mismatch.DeltaMs);
         Assert.True(mismatch.LibraryLonger);
         Assert.Equal("S01E02 library 1 h 1 m vs filter 50 m (Δ 11 m)", result.MismatchSummary);
-        Assert.StartsWith("fits 2 of 3 episodes;", result.Detail);
+        Assert.StartsWith("compatible 2 of 3 episodes;", result.Detail);
     }
 
     [Fact]

@@ -9,7 +9,6 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
-using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Preferences;
 using AngelFin.Plugin.Registry;
 using MediaBrowser.Controller.Library;
@@ -390,47 +389,12 @@ public sealed class AngelFinDashboardController : ControllerBase
                 jobsWithWorkKeys.Add((j, DraftWorkKey(j.DraftPath)));
             }
 
-            // First-occurrence-wins FilterId → binding map (preserves the
-            // per-row bindings.FirstOrDefault semantics).
-            var bindingsById = new Dictionary<string, EditionBinding>(StringComparer.Ordinal);
-            foreach (var b in LoadAllBindings())
-            {
-                if (b.FilterId is not null && !bindingsById.ContainsKey(b.FilterId))
-                {
-                    bindingsById[b.FilterId] = b;
-                }
-            }
-
-            // Snapshot pending-binding revisions once per render instead of
-            // re-snapshotting for every unmatched row.
-            var pendingFilterIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var change in PendingBindingRegistry.Shared.Snapshot())
-            {
-                foreach (var revision in change.Revisions)
-                {
-                    if (revision.FilterId is not null)
-                    {
-                        pendingFilterIds.Add(revision.FilterId);
-                    }
-                }
-            }
-
             // Slice first: only the rendered page's rows do per-row work
-            // (binding lookup, pending check, coverage evaluation, publication
-            // matching).
-            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Library fit</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
+            // (coverage evaluation, publication matching).
+            html.Append("<table><tr><th>Filter</th><th>Work</th><th>Edition</th><th>Compatibility</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
             foreach (var doc in matched.Skip(skip).Take(take))
             {
-                var filterId = doc.FilterId ?? string.Empty;
                 var isSeriesDoc = doc.SchemaVersion == 3;
-                bindingsById.TryGetValue(filterId, out var binding);
-                var status = binding is null
-                    ? pendingFilterIds.Contains(filterId)
-                        ? "<span class='status-pill warn'>pending</span>"
-                        : "<span class='status-pill'>unmatched</span>"
-                    : binding.MatchOutcome == MatchOutcome.Confirmed
-                        ? "<span class='status-pill ok'>confirmed</span>"
-                        : "<span class='status-pill warn'>accepted, unconfirmed</span>";
 
                 // Publication identity: the registry keys records by its OWN
                 // chain id, which rarely equals the local filter id. Bridge
@@ -467,8 +431,6 @@ public sealed class AngelFinDashboardController : ControllerBase
 
                 string workCell;
                 string editionCell;
-                string matchCell;
-                string boundEditionCell;
                 string coverageHtml;
                 var libraryFit = fitResults.TryGetValue(doc, out var computedFit)
                     ? computedFit
@@ -480,8 +442,6 @@ public sealed class AngelFinDashboardController : ControllerBase
                     workCell = WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})")
                         + $" <span class='mono muted'>{episodeCount} episodes</span>";
                     editionCell = WebUtility.HtmlEncode("series");
-                    matchCell = "<span class='muted'>per episode</span>";
-                    boundEditionCell = "<span class='muted'>per episode</span>";
                     coverageHtml = SeriesCoverageHtml(doc.Episodes);
                 }
                 else
@@ -491,19 +451,13 @@ public sealed class AngelFinDashboardController : ControllerBase
                         $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
                     workCell = WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})");
                     editionCell = WebUtility.HtmlEncode(doc.Edition?.Name ?? "-");
-                    matchCell = status;
-                    boundEditionCell = WebUtility.HtmlEncode(
-                        binding?.Edition?.Label ?? (binding is null ? "-" : $"runtime {binding.Edition?.ItemRuntimeMs?.ToString() ?? "?"} ms"));
                 }
 
                 html.Append("<tr>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
-                    .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.RevisionId ?? "-")).Append("</td>")
                     .Append("<td>").Append(workCell).Append("</td>")
                     .Append("<td>").Append(editionCell).Append("</td>")
                     .Append("<td>").Append(libraryFitCell).Append("</td>")
-                    .Append("<td>").Append(matchCell).Append("</td>")
-                    .Append("<td>").Append(boundEditionCell).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
                     .Append("<td>").Append(PublicationCell(publication, communityId, ingestError)).Append("</td>")
                     .Append(FilterDeleteCell(doc))
@@ -531,37 +485,37 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// Compact pre-flight library-fit summary rendered above the Filters search
-    /// box. Counts cover all search-filtered documents (not just the current
+    /// Compact pre-flight library-compatibility summary rendered above the Filters
+    /// search box. Counts cover all search-filtered documents (not just the current
     /// page); Unknown/NoWorkId rows are skipped from the three counters.
     /// </summary>
     private static string LibraryFitSummaryHtml(bool inventoryAvailable, IEnumerable<LibraryFitResult> fits)
     {
         if (!inventoryAvailable)
         {
-            return "<p class='muted af-library-fit-summary'>Library fit: library inventory not scanned yet</p>";
+            return "<p class='muted af-library-fit-summary'>Compatibility: library inventory not scanned yet</p>";
         }
 
         var list = fits as IReadOnlyCollection<LibraryFitResult> ?? fits.ToList();
         var fitCount = list.Count(f => f.State == LibraryFitState.Fits);
         var mismatchCount = list.Count(f => f.State == LibraryFitState.RuntimeMismatch);
         var noFileCount = list.Count(f => f.State == LibraryFitState.NoLibraryFile);
-        return "<p class='muted af-library-fit-summary'>Library fit: "
-            + $"{fitCount} fit · {mismatchCount} won't match · {noFileCount} no library file</p>";
+        return "<p class='muted af-library-fit-summary'>Compatibility: "
+            + $"{fitCount} compatible · {mismatchCount} incompatible · {noFileCount} no library file</p>";
     }
 
-    /// <summary>Per-row Library fit cell (state pill + optional muted detail).</summary>
+    /// <summary>Per-row Compatibility cell (state pill + optional muted detail).</summary>
     private static string LibraryFitCell(LibraryFitResult fit) => fit.State switch
     {
         LibraryFitState.Fits => fit.IsSeries
-            ? $"<span class='status-pill ok'>fits {fit.FittingEpisodes} of {fit.TotalEpisodes} episodes</span>"
-            : $"<span class='status-pill ok'>fits</span> <span class='muted'>{WebUtility.HtmlEncode(fit.Detail)}</span>",
+            ? $"<span class='status-pill ok'>compatible {fit.FittingEpisodes} of {fit.TotalEpisodes} episodes</span>"
+            : $"<span class='status-pill ok'>compatible</span> <span class='muted'>{WebUtility.HtmlEncode(fit.Detail)}</span>",
         LibraryFitState.RuntimeMismatch => fit.IsSeries
-            ? $"<span class='status-pill warn'>fits {fit.FittingEpisodes} of {fit.TotalEpisodes} episodes</span>"
+            ? $"<span class='status-pill warn'>compatible {fit.FittingEpisodes} of {fit.TotalEpisodes} episodes</span>"
                 + (string.IsNullOrEmpty(fit.MismatchSummary)
                     ? string.Empty
                     : $" <span class='muted'>{WebUtility.HtmlEncode(fit.MismatchSummary)}</span>")
-            : $"<span class='status-pill warn'>won't match</span> <span class='muted'>{WebUtility.HtmlEncode(fit.Detail)}</span>",
+            : $"<span class='status-pill warn'>incompatible</span> <span class='muted'>{WebUtility.HtmlEncode(fit.Detail)}</span>",
         LibraryFitState.NoLibraryFile => "<span class='status-pill'>no library file</span>",
         LibraryFitState.NoWorkId => "<span class='status-pill'>no TMDB id</span>",
         _ => "<span class='muted'>-</span>"
@@ -1602,18 +1556,6 @@ public sealed class AngelFinDashboardController : ControllerBase
         catch
         {
             return new List<FilterDocument>();
-        }
-    }
-
-    private static List<EditionBinding> LoadAllBindings()
-    {
-        try
-        {
-            return (AngelFinRuntime.BindingStore as JsonBindingStore)?.LoadAll().ToList() ?? new List<EditionBinding>();
-        }
-        catch
-        {
-            return new List<EditionBinding>();
         }
     }
 }

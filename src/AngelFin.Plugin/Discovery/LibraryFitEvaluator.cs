@@ -379,7 +379,7 @@ public static class LibraryFitEvaluator
             return new LibraryFitResult
             {
                 State = LibraryFitState.Fits,
-                Detail = $"fits {fitting} of {blocks.Count} episodes",
+                Detail = $"compatible {fitting} of {blocks.Count} episodes",
                 IsSeries = true,
                 FittingEpisodes = fitting,
                 TotalEpisodes = blocks.Count,
@@ -391,7 +391,7 @@ public static class LibraryFitEvaluator
         return new LibraryFitResult
         {
             State = LibraryFitState.RuntimeMismatch,
-            Detail = $"fits {fitting} of {blocks.Count} episodes; {summary}",
+            Detail = $"compatible {fitting} of {blocks.Count} episodes; {summary}",
             IsSeries = true,
             FittingEpisodes = fitting,
             TotalEpisodes = blocks.Count,

@@ -607,8 +607,8 @@ public sealed class AngelFinCommunityController : ControllerBase
     }
 
     /// <summary>
-    /// Human-readable library-fit note appended to a successful Deploy-from-Community
-    /// outcome. NoWorkId/Unknown produce no line.
+    /// Human-readable library-compatibility note appended to a successful
+    /// Deploy-from-Community outcome. NoWorkId/Unknown produce no line.
     /// </summary>
     private static string? LibraryFitNote(LibraryFitResult fit)
     {
@@ -616,22 +616,22 @@ public sealed class AngelFinCommunityController : ControllerBase
         {
             case LibraryFitState.Fits:
                 return fit.IsSeries
-                    ? $"Library fit: matches {fit.FittingEpisodes} of {fit.TotalEpisodes} library episodes."
-                    : $"Library fit: matches a library file ({LibraryFitEvaluator.FormatRuntime(fit.MatchedRuntimeMs ?? 0)}).";
+                    ? $"Compatibility: matches {fit.FittingEpisodes} of {fit.TotalEpisodes} library episodes."
+                    : $"Compatibility: matches a library file ({LibraryFitEvaluator.FormatRuntime(fit.MatchedRuntimeMs ?? 0)}).";
             case LibraryFitState.RuntimeMismatch:
                 if (fit.IsSeries)
                 {
                     var seriesDetail = fit.MismatchSummary ?? fit.Detail;
-                    return $"Warning: {seriesDetail}; mismatched episodes will not enforce until a matching library file is present.";
+                    return $"Warning: incompatible — {seriesDetail}; mismatched episodes will not enforce until a matching library file is present.";
                 }
 
                 var libraryRuntime = fit.ClosestRuntimeMs ?? 0;
                 var filterRuntime = fit.FilterRuntimeMs ?? 0;
                 var delta = Math.Abs(fit.DeltaMs ?? 0);
-                return $"Warning: no library file matches this edition runtime — closest library file is "
+                return $"Warning: incompatible — no library file matches this edition runtime (closest library file is "
                     + $"{LibraryFitEvaluator.FormatRuntime(libraryRuntime)} vs filter "
-                    + $"{LibraryFitEvaluator.FormatRuntime(filterRuntime)} "
-                    + $"(Δ {LibraryFitEvaluator.FormatRuntime(delta)}); the filter will not enforce until a matching file is present.";
+                    + $"{LibraryFitEvaluator.FormatRuntime(filterRuntime)}, "
+                    + $"Δ {LibraryFitEvaluator.FormatRuntime(delta)}); the filter will not enforce until a matching file is present.";
             case LibraryFitState.NoLibraryFile:
                 return "Note: no library item matches this work in the local library.";
             default:

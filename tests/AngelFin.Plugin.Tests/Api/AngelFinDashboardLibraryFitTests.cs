@@ -16,7 +16,7 @@ using Xunit;
 namespace AngelFin.Plugin.Tests.Api;
 
 /// <summary>
-/// Pre-flight Library fit column on the Filters tab: header cell placement,
+/// Pre-flight Compatibility column on the Filters tab: header cell placement,
 /// per-state verdict markup, the summary line (search-filtered + all pages),
 /// unavailable/unscanned inventory handling and the settings/CSS mirrors.
 /// </summary>
@@ -239,19 +239,42 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
     }
 
     [Fact]
-    public void FiltersTable_Header_IncludesLibraryFitColumn_RightAfterEdition()
+    public void FiltersTable_Header_HasCompatibilityColumn_AndNoRevisionMatchStatusOrBoundEdition()
     {
         SeedLibraryInventoryDocuments();
 
         var html = IndexHtml(PopulatedController());
 
         Assert.Contains(
-            "<th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Library fit</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Actions</th>",
+            "<th>Filter</th><th>Work</th><th>Edition</th><th>Compatibility</th><th>Coverage</th><th>Published</th><th>Actions</th>",
             html);
+        Assert.DoesNotContain("<th>Revision</th>", html);
+        Assert.DoesNotContain("Match status", html);
+        Assert.DoesNotContain("<th>Bound edition</th>", html);
     }
 
     [Fact]
-    public void FiltersTable_Rows_RenderEveryLibraryFitState()
+    public void FiltersTable_Rows_HaveNoRevisionOrBindingCells()
+    {
+        SeedLibraryInventoryDocuments();
+
+        var html = IndexHtml(PopulatedController());
+        var gladiator = FilterRow(html, "flt_gladiator_2000");
+
+        // Cell count = Filter, Work, Edition, Compatibility, Coverage, Published, Actions.
+        Assert.Equal(7, gladiator.Split("<td").Length - 1);
+        // No revision cell and no binding/match-status cells.
+        Assert.DoesNotContain("rev-gladiator", gladiator);
+        Assert.DoesNotContain("unmatched", gladiator);
+        Assert.DoesNotContain("per episode", gladiator);
+        var series = FilterRow(html, "flt_breaking_bad_2008");
+        Assert.Equal(7, series.Split("<td").Length - 1);
+        Assert.DoesNotContain("rev-series-partial", series);
+        Assert.DoesNotContain("per episode", series);
+    }
+
+    [Fact]
+    public void FiltersTable_Rows_RenderEveryCompatibilityState()
     {
         SeedLibraryInventoryDocuments();
 
@@ -260,13 +283,13 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
         // Gladiator: library 10,258,912 ms (2 h 51 m) vs filter 8,924,000 ms (2 h 29 m), Δ 22 m.
         var gladiator = FilterRow(html, "flt_gladiator_2000");
         Assert.Contains(
-            "<td><span class='status-pill warn'>won't match</span> <span class='muted'>library 2 h 51 m vs filter 2 h 29 m (Δ 22 m)</span></td>",
+            "<td><span class='status-pill warn'>incompatible</span> <span class='muted'>library 2 h 51 m vs filter 2 h 29 m (Δ 22 m)</span></td>",
             gladiator);
 
-        // Fit movie: 9,060,000 ms = 2 h 31 m.
+        // Compatible movie: 9,060,000 ms = 2 h 31 m.
         var fit = FilterRow(html, "flt_fit_film_2020");
         Assert.Contains(
-            "<td><span class='status-pill ok'>fits</span> <span class='muted'>file 2 h 31 m</span></td>",
+            "<td><span class='status-pill ok'>compatible</span> <span class='muted'>file 2 h 31 m</span></td>",
             fit);
 
         // No matching library item.
@@ -277,15 +300,15 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
         var noTmdb = FilterRow(html, "flt_no_tmdb_2001");
         Assert.Contains("<td><span class='status-pill'>no TMDB id</span></td>", noTmdb);
 
-        // Series partial: 2 of 3 episodes fit, S01E03 mismatches by 11 m.
+        // Series partial: 2 of 3 episodes compatible, S01E03 mismatches by 11 m.
         var seriesPartial = FilterRow(html, "flt_breaking_bad_2008");
         Assert.Contains(
-            "<td><span class='status-pill warn'>fits 2 of 3 episodes</span> <span class='muted'>S01E03 library 1 h 1 m vs filter 50 m (Δ 11 m)</span></td>",
+            "<td><span class='status-pill warn'>compatible 2 of 3 episodes</span> <span class='muted'>S01E03 library 1 h 1 m vs filter 50 m (Δ 11 m)</span></td>",
             seriesPartial);
 
-        // Series all episodes fit.
+        // Series all episodes compatible.
         var seriesFits = FilterRow(html, "flt_better_call_saul_2015");
-        Assert.Contains("<td><span class='status-pill ok'>fits 2 of 2 episodes</span></td>", seriesFits);
+        Assert.Contains("<td><span class='status-pill ok'>compatible 2 of 2 episodes</span></td>", seriesFits);
     }
 
     [Fact]
@@ -295,10 +318,10 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
 
         var html = IndexHtml(PopulatedController());
 
-        // 2 fits (movie + series), 2 won't match (movie + series partial),
+        // 2 compatible (movie + series), 2 incompatible (movie + series partial),
         // 1 no library file; NoId filter skipped from the counters.
         Assert.Contains(
-            "<p class='muted af-library-fit-summary'>Library fit: 2 fit · 2 won't match · 1 no library file</p>",
+            "<p class='muted af-library-fit-summary'>Compatibility: 2 compatible · 2 incompatible · 1 no library file</p>",
             html);
     }
 
@@ -321,7 +344,7 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
 
         Assert.Equal(25, CountRows(html));
         Assert.Contains(
-            "<p class='muted af-library-fit-summary'>Library fit: 30 fit · 0 won't match · 0 no library file</p>",
+            "<p class='muted af-library-fit-summary'>Compatibility: 30 compatible · 0 incompatible · 0 no library file</p>",
             html);
     }
 
@@ -333,7 +356,7 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
         var html = IndexHtml(PopulatedController(), filtersQ: "Gladiator");
 
         Assert.Contains(
-            "<p class='muted af-library-fit-summary'>Library fit: 0 fit · 1 won't match · 0 no library file</p>",
+            "<p class='muted af-library-fit-summary'>Compatibility: 0 compatible · 1 incompatible · 0 no library file</p>",
             html);
         Assert.Equal(1, CountRows(html));
     }
@@ -346,7 +369,7 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
         var html = IndexHtml(ControllerWithInventory(inventory));
 
         Assert.Contains(
-            "<p class='muted af-library-fit-summary'>Library fit: library inventory not scanned yet</p>",
+            "<p class='muted af-library-fit-summary'>Compatibility: library inventory not scanned yet</p>",
             html);
         var row = FilterRow(html, "flt_gladiator_2000");
         Assert.Contains("<td><span class='muted'>-</span></td>", row);

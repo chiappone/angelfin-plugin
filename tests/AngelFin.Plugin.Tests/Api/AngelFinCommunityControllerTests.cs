@@ -167,7 +167,7 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
 
         Assert.True(outcome.Ok, outcome.Detail);
         Assert.Contains(
-            "Warning: no library file matches this edition runtime — closest library file is 2 h 51 m vs filter 2 h 29 m (Δ 22 m); the filter will not enforce until a matching file is present.",
+            "Warning: incompatible — no library file matches this edition runtime (closest library file is 2 h 51 m vs filter 2 h 29 m, Δ 22 m); the filter will not enforce until a matching file is present.",
             outcome.Detail);
     }
 
@@ -185,7 +185,7 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
             .FetchCore("flt-gfit", cachedEtag: null, client: client, inventory: inventory);
 
         Assert.True(outcome.Ok, outcome.Detail);
-        Assert.Contains("Library fit: matches a library file (2 h 31 m).", outcome.Detail);
+        Assert.Contains("Compatibility: matches a library file (2 h 31 m).", outcome.Detail);
     }
 
     [Fact]
@@ -213,7 +213,7 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
             .FetchCore("flt-1", cachedEtag: null, client: client, inventory: inventory);
 
         Assert.True(outcome.Ok, outcome.Detail);
-        Assert.DoesNotContain("Library fit:", outcome.Detail);
+        Assert.DoesNotContain("Compatibility:", outcome.Detail);
         Assert.DoesNotContain("Warning:", outcome.Detail);
         Assert.DoesNotContain("Note:", outcome.Detail);
     }
