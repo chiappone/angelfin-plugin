@@ -220,7 +220,11 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
 
         Assert.Contains("Breaking Bad (2008)", row);
         Assert.Contains("<span class='mono muted'>3 episodes</span>", row);
-        Assert.Contains("<td>series</td>", row);
+        Assert.DoesNotContain("<td>series</td>", row);
+
+        // Edition column was removed: 6 cells = Filter, Work, Compatibility,
+        // Coverage, Published, Actions.
+        Assert.Equal(6, row.Split("<td").Length - 1);
 
         // Aggregate coverage across episode blocks:
         // language complete on all 3 episodes → Complete;
@@ -235,8 +239,9 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
         Assert.DoesNotContain("per episode", row);
         Assert.DoesNotContain("rev-series-1", row);
 
-        // No matching batch → falls back to movie behaviour (not published).
-        Assert.Contains("not published", row);
+        // No matching batch → falls back to movie behaviour (unpublished pill).
+        Assert.Contains("<td><span class='status-pill'>unpublished</span></td>", row);
+        Assert.DoesNotContain(">published<", row);
     }
 
     [Fact]
@@ -260,9 +265,9 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
 
         var row = FilterRow(IndexHtml(), "flt_breaking_bad_2008");
 
-        Assert.Contains("rev-series-42", row);
-        Assert.Contains(">published<", row);
-        Assert.DoesNotContain(">not published<", row);
+        Assert.Contains("<td><span class='status-pill ok'>published</span></td>", row);
+        Assert.DoesNotContain("rev-series-42", row);
+        Assert.DoesNotContain(">unpublished<", row);
     }
 
     [Fact]
@@ -288,12 +293,12 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
 
         var row = FilterRow(IndexHtml(), "flt_breaking_bad_2008");
 
-        Assert.Contains("rev-fallback-7", row);
-        Assert.Contains(">published<", row);
+        Assert.Contains("<td><span class='status-pill ok'>published</span></td>", row);
+        Assert.DoesNotContain("rev-fallback-7", row);
     }
 
     [Fact]
-    public void FiltersCard_V3SeriesRow_BatchIngestError_ShowsPublishFailed()
+    public void FiltersCard_V3SeriesRow_BatchIngestError_ShowsUnpublishedPillWithErrorTooltip()
     {
         SeedSeriesDoc();
         SeedBatch(Batch(
@@ -306,8 +311,8 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
 
         var row = FilterRow(IndexHtml(), "flt_breaking_bad_2008");
 
-        Assert.Contains(">publish failed<", row);
-        Assert.Contains("registry returned 400", row);
+        Assert.Contains("<td><span class='status-pill' title='registry returned 400'>unpublished</span></td>", row);
+        Assert.DoesNotContain("publish failed", row);
     }
 
     // ---- 1.2 Generation card: Series batches table ----

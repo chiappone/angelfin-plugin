@@ -391,7 +391,7 @@ public sealed class AngelFinDashboardController : ControllerBase
 
             // Slice first: only the rendered page's rows do per-row work
             // (coverage evaluation, publication matching).
-            html.Append("<table><tr><th>Filter</th><th>Work</th><th>Edition</th><th>Compatibility</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
+            html.Append("<table><tr><th>Filter</th><th>Work</th><th>Compatibility</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
             foreach (var doc in matched.Skip(skip).Take(take))
             {
                 var isSeriesDoc = doc.SchemaVersion == 3;
@@ -430,7 +430,6 @@ public sealed class AngelFinDashboardController : ControllerBase
                     publications.FirstOrDefault(p => string.Equals(p.FilterId, doc.FilterId, StringComparison.Ordinal));
 
                 string workCell;
-                string editionCell;
                 string coverageHtml;
                 var libraryFit = fitResults.TryGetValue(doc, out var computedFit)
                     ? computedFit
@@ -441,7 +440,6 @@ public sealed class AngelFinDashboardController : ControllerBase
                     var episodeCount = doc.Episodes?.Count ?? 0;
                     workCell = WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})")
                         + $" <span class='mono muted'>{episodeCount} episodes</span>";
-                    editionCell = WebUtility.HtmlEncode("series");
                     coverageHtml = SeriesCoverageHtml(doc.Episodes);
                 }
                 else
@@ -450,13 +448,11 @@ public sealed class AngelFinDashboardController : ControllerBase
                     coverageHtml = string.Join(" ", coverage.Categories.Select(c =>
                         $"<span class='cov'><span class='status-pill {(c.State == CoverageStatusService.CoverageState.Complete ? "ok" : c.State == CoverageStatusService.CoverageState.Partial ? "warn" : string.Empty)}'>{WebUtility.HtmlEncode(c.Category)}={c.State}</span></span>"));
                     workCell = WebUtility.HtmlEncode($"{doc.Work.Title ?? "?"} ({doc.Work.Year?.ToString() ?? "-"})");
-                    editionCell = WebUtility.HtmlEncode(doc.Edition?.Name ?? "-");
                 }
 
                 html.Append("<tr>")
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.FilterId)).Append("</td>")
                     .Append("<td>").Append(workCell).Append("</td>")
-                    .Append("<td>").Append(editionCell).Append("</td>")
                     .Append("<td>").Append(libraryFitCell).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
                     .Append("<td>").Append(PublicationCell(publication, communityId, ingestError)).Append("</td>")
@@ -683,38 +679,28 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// PLG-053: the "Published" cell of the Filters table — the registry's
-    /// publication identity (revision id + ETag) with a plain "published"
-    /// pill when known, the registry chain id recorded on the generation job
-    /// (legacy rows without a publication-store record), a "publish failed"
-    /// pill when the job recorded an ingest error, or a muted "not published".
-    /// Review state (PENDING_REVIEW/APPROVED) is intentionally NOT shown —
-    /// the community site owns review status (user decision 2026-12-14).
+    /// PLG-053: the "Published" cell of the Filters table — a single binary
+    /// pill: an ok "published" pill when a publication record exists or a
+    /// registry chain id is known (job/batch record), otherwise a plain
+    /// "unpublished" pill. A publish error is retained only as an invisible
+    /// title tooltip on the unpublished pill. Review state
+    /// (PENDING_REVIEW/APPROVED) and registry identity (revision id, ETag,
+    /// chain id) are intentionally NOT shown — the community site owns review
+    /// status (user decision 2026-12-14).
     /// </summary>
     private static string PublicationCell(CommunityPublication? publication, string? communityId, string? publishError)
     {
-        if (publication is not null)
+        if (publication is not null || !string.IsNullOrWhiteSpace(communityId))
         {
-            var revision = $"<span class='mono'>{WebUtility.HtmlEncode(publication.RevisionId ?? "-")}</span>";
-            var etag = string.IsNullOrEmpty(publication.ETag)
-                ? string.Empty
-                : $" <span class='muted mono'>{WebUtility.HtmlEncode(publication.ETag)}</span>";
-            return $"{revision} <span class='status-pill ok'>published</span>{etag}";
+            return "<span class='status-pill ok'>published</span>";
         }
 
         if (!string.IsNullOrWhiteSpace(publishError))
         {
-            return $"<span class='status-pill err' title='{WebUtility.HtmlEncode(publishError)}'><span class='dot'></span>publish failed</span>";
+            return $"<span class='status-pill' title='{WebUtility.HtmlEncode(publishError)}'>unpublished</span>";
         }
 
-        if (!string.IsNullOrWhiteSpace(communityId))
-        {
-            // Registry chain id known (job record) but no store entry — still
-            // disclose it rather than claiming "not published".
-            return $"<span class='mono'>{WebUtility.HtmlEncode(communityId)}</span> <span class='status-pill ok'>published</span>";
-        }
-
-        return "<span class='muted'>not published</span>";
+        return "<span class='status-pill'>unpublished</span>";
     }
 
     /// <summary>PLG-053: persisted publication identities (empty when unavailable/corrupt).</summary>

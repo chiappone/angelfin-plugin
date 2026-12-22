@@ -239,15 +239,16 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
     }
 
     [Fact]
-    public void FiltersTable_Header_HasCompatibilityColumn_AndNoRevisionMatchStatusOrBoundEdition()
+    public void FiltersTable_Header_HasNoEditionColumn()
     {
         SeedLibraryInventoryDocuments();
 
         var html = IndexHtml(PopulatedController());
 
         Assert.Contains(
-            "<th>Filter</th><th>Work</th><th>Edition</th><th>Compatibility</th><th>Coverage</th><th>Published</th><th>Actions</th>",
+            "<th>Filter</th><th>Work</th><th>Compatibility</th><th>Coverage</th><th>Published</th><th>Actions</th>",
             html);
+        Assert.DoesNotContain("<th>Edition</th>", html);
         Assert.DoesNotContain("<th>Revision</th>", html);
         Assert.DoesNotContain("Match status", html);
         Assert.DoesNotContain("<th>Bound edition</th>", html);
@@ -261,14 +262,14 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
         var html = IndexHtml(PopulatedController());
         var gladiator = FilterRow(html, "flt_gladiator_2000");
 
-        // Cell count = Filter, Work, Edition, Compatibility, Coverage, Published, Actions.
-        Assert.Equal(7, gladiator.Split("<td").Length - 1);
+        // Cell count = Filter, Work, Compatibility, Coverage, Published, Actions.
+        Assert.Equal(6, gladiator.Split("<td").Length - 1);
         // No revision cell and no binding/match-status cells.
         Assert.DoesNotContain("rev-gladiator", gladiator);
         Assert.DoesNotContain("unmatched", gladiator);
         Assert.DoesNotContain("per episode", gladiator);
         var series = FilterRow(html, "flt_breaking_bad_2008");
-        Assert.Equal(7, series.Split("<td").Length - 1);
+        Assert.Equal(6, series.Split("<td").Length - 1);
         Assert.DoesNotContain("rev-series-partial", series);
         Assert.DoesNotContain("per episode", series);
     }

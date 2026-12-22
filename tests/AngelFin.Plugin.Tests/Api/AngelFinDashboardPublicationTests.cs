@@ -10,11 +10,10 @@ using Xunit;
 namespace AngelFin.Plugin.Tests.Api;
 
 /// <summary>
-/// PLG-053: the dashboard Filters section surfaces the locally persisted
-/// Community publication identities — published revision id + ETag, across
-/// restarts (server-rendered in the Filters card). The pill is binary
-/// (published / publish failed); review state is NOT shown (user decision
-/// 2026-12-14).
+/// PLG-053: the dashboard Filters section surfaces publication status as a
+/// single binary pill (published / unpublished), across restarts
+/// (server-rendered in the Filters card). The pill is binary; review state
+/// and registry identity are NOT shown (user decision 2026-12-14).
 /// </summary>
 public sealed class AngelFinDashboardPublicationTests : IDisposable
 {
@@ -48,7 +47,7 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
         new(Path.Combine(Path.GetTempPath(), "angelfin-dashboard-pub-tests", Guid.NewGuid().ToString("N")));
 
     [Fact]
-    public void FiltersSection_ShowsPublishedRevisionEtag_BinaryPill()
+    public void FiltersSection_ShowsPublishedPillOnly_NoRevisionOrEtag()
     {
         var store = NewStore();
         store.Record(new CommunityPublication(
@@ -57,10 +56,9 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
 
         var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
 
-        Assert.Contains("Published", html);
-        Assert.Contains("rev-7", html);
-        Assert.Contains("W/&quot;r7&quot;", html);
-        Assert.Contains(">published<", html);
+        Assert.Contains("<td><span class='status-pill ok'>published</span></td>", html);
+        Assert.DoesNotContain("rev-7", html);
+        Assert.DoesNotContain("W/&quot;r7&quot;", html);
         Assert.DoesNotContain("PENDING_REVIEW", html);
     }
 
@@ -95,9 +93,10 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
 
             var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
 
-            Assert.Contains("rev-9", html);
-            Assert.Contains(">published<", html);
-            Assert.DoesNotContain(">not published<", html);
+            var row = FilterRow(html, "flt-1");
+            Assert.Contains("<td><span class='status-pill ok'>published</span></td>", row);
+            Assert.DoesNotContain("rev-9", row);
+            Assert.DoesNotContain(">unpublished<", row);
         }
         finally
         {
@@ -106,7 +105,7 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
     }
 
     [Fact]
-    public void FiltersSection_JobWithIngestError_ShowsPublishFailed()
+    public void FiltersSection_JobWithIngestError_ShowsUnpublishedPillWithErrorTooltip()
     {
         var genDir = Path.Combine(_dir, "generation-failed");
         Directory.CreateDirectory(genDir);
@@ -130,8 +129,11 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
 
             var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
 
-            Assert.Contains(">publish failed<", html);
-            Assert.Contains("registry returned 400", html);
+            // Visible text stays exactly 'unpublished'; the error rides only as a tooltip.
+            var row = FilterRow(html, "flt-1");
+            Assert.Contains("<td><span class='status-pill' title='registry returned 400'>unpublished</span></td>", row);
+            Assert.Contains(">unpublished<", row);
+            Assert.DoesNotContain("publish failed", row);
         }
         finally
         {
@@ -140,7 +142,7 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
     }
 
     [Fact]
-    public void FiltersSection_LegacyJobWithoutStoreRecord_ShowsChainId_AsPublished()
+    public void FiltersSection_LegacyJobWithoutStoreRecord_ShowsPublishedPillOnly()
     {
         var genDir = Path.Combine(_dir, "generation-legacy");
         Directory.CreateDirectory(genDir);
@@ -164,9 +166,10 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
 
             var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
 
-            Assert.Contains("flt-old-chain", html);
-            Assert.Contains(">published<", html);
-            Assert.DoesNotContain(">not published<", html);
+            var row = FilterRow(html, "flt-1");
+            Assert.Contains("<td><span class='status-pill ok'>published</span></td>", row);
+            Assert.DoesNotContain("flt-old-chain", row);
+            Assert.DoesNotContain(">unpublished<", row);
         }
         finally
         {
@@ -175,13 +178,45 @@ public sealed class AngelFinDashboardPublicationTests : IDisposable
     }
 
     [Fact]
-    public void FiltersSection_WithoutPublications_ShowsNotPublished()
+    public void FiltersSection_WithoutPublications_ShowsUnpublishedPill()
     {
         AngelFinRuntime.CommunityPublicationStore = null;
 
         var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
 
-        Assert.Contains("not published", html);
+        Assert.Contains("<td><span class='status-pill'>unpublished</span></td>", html);
+        Assert.DoesNotContain("not published", html);
         Assert.DoesNotContain("Published to Community", html);
+    }
+
+    [Fact]
+    public void FiltersTable_HeaderHasNoEditionColumn_AndPublishedCellIsPillOnly()
+    {
+        var store = NewStore();
+        store.Record(new CommunityPublication(
+            "flt-1", "rev-3", 1, "W/\"e1\"", DateTimeOffset.UtcNow, "PENDING_REVIEW"));
+        AngelFinRuntime.CommunityPublicationStore = store;
+
+        var html = (new AngelFinDashboardController().Index() as Microsoft.AspNetCore.Mvc.ContentResult)!.Content!;
+
+        Assert.Contains(
+            "<th>Filter</th><th>Work</th><th>Compatibility</th><th>Coverage</th><th>Published</th><th>Actions</th>",
+            html);
+        Assert.DoesNotContain("<th>Edition</th>", html);
+
+        var row = FilterRow(html, "flt-1");
+        Assert.Equal(6, row.Split("<td").Length - 1);
+        Assert.Contains("<td><span class='status-pill ok'>published</span></td>", row);
+        Assert.DoesNotContain("rev-3", row);
+        Assert.DoesNotContain("e1", row);
+    }
+
+    private static string FilterRow(string html, string filterId)
+    {
+        var start = html.IndexOf($"<tr><td class='mono'>{filterId}</td>", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"filter row for '{filterId}' not found");
+        var end = html.IndexOf("</tr>", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        return html.Substring(start, end - start);
     }
 }
