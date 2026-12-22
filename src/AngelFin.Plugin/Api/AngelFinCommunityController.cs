@@ -182,7 +182,8 @@ public sealed class AngelFinCommunityController : ControllerBase
     /// <summary>Core deploy logic shared by the endpoint and tests. [NonAction] keeps the optional parameters out of ASP.NET binding inference.</summary>
     [NonAction]
     public async Task<CommunityFetchOutcome> FetchCore(string? filterId, string? cachedEtag = null,
-        ICommunityDraftClient? client = null, LibraryInventorySnapshot? inventory = null)
+        ICommunityDraftClient? client = null, LibraryInventorySnapshot? inventory = null,
+        ICommunityPublicationStore? publications = null)
     {
         if (string.IsNullOrWhiteSpace(filterId))
         {
@@ -266,6 +267,29 @@ public sealed class AngelFinCommunityController : ControllerBase
             var path = Path.Combine(targetDirectory, SafeFileName(filterId!) + ".json");
             await System.IO.File.WriteAllTextAsync(path, latest.DocumentJson).ConfigureAwait(false);
             var detail = $"Deployed revision {latest.RevisionId ?? "-"} of {filterId} to the filter directory; the loader picks it up within seconds.";
+
+            // Record the fetched registry chain identity so filters installed
+            // from Community surface as published in the dashboard. Best
+            // effort: a store failure never fails the deploy.
+            var store = publications ?? AngelFinRuntime.CommunityPublicationStore;
+            if (store is not null)
+            {
+                try
+                {
+                    store.Record(new CommunityPublication(
+                        filterId!,
+                        latest.RevisionId,
+                        latest.Revision,
+                        latest.ETag,
+                        DateTimeOffset.UtcNow,
+                        latest.Status));
+                }
+                catch (Exception)
+                {
+                    // Publication store is best-effort; deploy already succeeded.
+                }
+            }
+
             var fitNote = LibraryFitNote(LibraryFitEvaluator.Evaluate(doc, inventory));
             if (fitNote is not null)
             {

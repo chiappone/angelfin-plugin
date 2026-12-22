@@ -509,4 +509,108 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
         Assert.True(outcome.Ok, outcome.Detail);
         Assert.Equal("rev-1", outcome.RevisionId);
     }
+
+    // ---- v0.5.2.4: fetched Community filters record a publication identity ----
+
+    private sealed class FakePublicationStore : ICommunityPublicationStore
+    {
+        public List<CommunityPublication> Records { get; } = [];
+
+        public bool ThrowOnRecord { get; set; }
+
+        public void Record(CommunityPublication publication)
+        {
+            if (ThrowOnRecord)
+            {
+                throw new InvalidOperationException("store is broken");
+            }
+
+            Records.Add(publication);
+        }
+
+        public CommunityPublication? Get(string filterId) =>
+            Records.LastOrDefault(p => string.Equals(p.FilterId, filterId, StringComparison.Ordinal));
+
+        public IReadOnlyList<CommunityPublication> All() => Records;
+    }
+
+    [Fact]
+    public async Task FetchCore_Success_RecordsCommunityPublicationIdentity()
+    {
+        var client = NewClient(HttpStatusCode.OK,
+            """{"revisionId":"rev-9","revision":9,"etag":"W/\"r9\"","status":"APPROVED","filterId":"flt-1","document":"""
+            + ApprovedDocJson + "}");
+        var store = new FakePublicationStore();
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-1", cachedEtag: null, client: client, publications: store);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        var record = Assert.Single(store.Records);
+        Assert.Equal("flt-1", record.FilterId);
+        Assert.Equal("rev-9", record.RevisionId);
+        Assert.Equal(9, record.Revision);
+        Assert.Equal("W/\"r9\"", record.ETag);
+        Assert.Equal("APPROVED", record.Status);
+        Assert.True(record.PublishedAtUtc > DateTimeOffset.UtcNow.AddMinutes(-5));
+    }
+
+    [Fact]
+    public async Task FetchCore_NonApprovedRevision_RecordsNoPublication()
+    {
+        var client = NewClient(HttpStatusCode.OK,
+            """{"revisionId":"rev-2","revision":2,"etag":"W/\"r2\"","status":"PENDING_REVIEW","filterId":"flt-1","document":"""
+            + ApprovedDocJson + "}");
+        var store = new FakePublicationStore();
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-1", cachedEtag: null, client: client, publications: store);
+
+        Assert.False(outcome.Ok);
+        Assert.Empty(store.Records);
+    }
+
+    [Fact]
+    public async Task FetchCore_RegistryError_RecordsNoPublication()
+    {
+        var client = NewClient(HttpStatusCode.InternalServerError, "{}");
+        var store = new FakePublicationStore();
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-1", cachedEtag: null, client: client, publications: store);
+
+        Assert.False(outcome.Ok);
+        Assert.Contains("Community fetch failed", outcome.Detail);
+        Assert.Empty(store.Records);
+    }
+
+    [Fact]
+    public async Task FetchCore_NotModified_RecordsNoPublication()
+    {
+        var client = NewClient(HttpStatusCode.NotModified, string.Empty);
+        var store = new FakePublicationStore();
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-1", cachedEtag: "W/\"r9\"", client: client, publications: store);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.Contains("unchanged", outcome.Detail);
+        Assert.Empty(store.Records);
+    }
+
+    [Fact]
+    public async Task FetchCore_PublicationStoreThrows_StillDeploys()
+    {
+        var client = NewClient(HttpStatusCode.OK,
+            """{"revisionId":"rev-9","revision":9,"etag":"W/\"r9\"","status":"APPROVED","filterId":"flt-1","document":"""
+            + ApprovedDocJson + "}");
+        var store = new FakePublicationStore { ThrowOnRecord = true };
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-1", cachedEtag: null, client: client, publications: store);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.NotNull(outcome.WrittenPath);
+        Assert.True(File.Exists(outcome.WrittenPath));
+    }
 }
