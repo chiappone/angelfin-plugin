@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.1.0",
+        "changelog": "feat(jcf): JCF sidecar import for playback matching (v0.5.1.0)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.5.1.0/AngelFin_0.5.1.0.zip",
+        "checksum": "09DAE8320DE3E6C8AB4BF06C8183202C",
+        "timestamp": "2026-12-22T00:33:14Z"
+      },
+      {
         "version": "0.5.0.8",
         "changelog": "fix(subtitles): reject wrong-show episode subtitles by prefix title match and runtime check (v0.5.0.8)",
         "targetAbi": "12.4.0.0",
