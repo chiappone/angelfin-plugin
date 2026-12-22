@@ -1049,6 +1049,45 @@ export default function (view, params) {
         });
     }
 
+    // Shared POST flow for /AngelFin/* actions (form submits and browse
+    // Install buttons). Community flow endpoints (/AngelFin/community/fetch
+    // etc.) answer with a full-page HTML result document meant for native
+    // navigation. In-shell: detect the flow page via its card heading, import
+    // that card in place of the scope's content, drop the cached dashboard
+    // document and un-mark the tabs so re-entry shows updated state.
+    // Ordinary responses just call reload().
+    function postAngelFinFlow(action, formData, scope, reload) {
+        clearNote(scope);
+        return window.fetch(action, { method: 'POST', body: formData })
+            .then(function (res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.text();
+            })
+            .then(function (text) {
+                const resultDoc = new DOMParser().parseFromString(text, 'text/html');
+                const flowCard = Array.prototype.slice
+                    .call(resultDoc.querySelectorAll('.card'))
+                    .filter(function (card) {
+                        const h2 = card.querySelector('.card-hd h2');
+                        return h2 && h2.textContent.indexOf('Deploy from Community') === 0;
+                    })[0];
+                if (flowCard) {
+                    while (scope.firstChild) scope.removeChild(scope.firstChild);
+                    scope.appendChild(document.importNode(flowCard, true));
+                    dashDoc = null;
+                    AF_DASH_TABS.forEach(function (tab) {
+                        const embed = dashEmbedOf(tab);
+                        if (embed) embed.removeAttribute('data-loaded');
+                    });
+                } else {
+                    reload();
+                }
+            })
+            .catch(function (err) {
+                showNote(scope, 'Request failed: ' + (err && err.message ? err.message : err));
+            });
+    }
+
     // Plugin form posts (bindings accept/reject, prefs/save, community
     // fetch/report) submit via fetch and re-render in place so the
     // user never leaves the Jellyfin shell. Idempotent per scope: in-place
@@ -1065,42 +1104,7 @@ export default function (view, params) {
             ev.preventDefault();
             const confirmMsg = form.getAttribute('data-confirm');
             if (confirmMsg && !window.confirm(confirmMsg)) return;
-            clearNote(scope);
-            window.fetch(action, { method: 'POST', body: new FormData(form) })
-                .then(function (res) {
-                    if (!res.ok) throw new Error('HTTP ' + res.status);
-                    return res.text();
-                })
-                .then(function (text) {
-                    // Community flow endpoints (/AngelFin/community/fetch etc.)
-                    // answer with a full-page HTML result document meant for
-                    // native navigation. In-shell: detect the flow page via
-                    // its card heading, import that card in place of the tab
-                    // embed's content, drop the cached dashboard document and
-                    // un-mark the tabs so re-entry shows updated state.
-                    // Ordinary responses just re-render the tabs.
-                    const resultDoc = new DOMParser().parseFromString(text, 'text/html');
-                    const flowCard = Array.prototype.slice
-                        .call(resultDoc.querySelectorAll('.card'))
-                        .filter(function (card) {
-                            const h2 = card.querySelector('.card-hd h2');
-                            return h2 && h2.textContent.indexOf('Deploy from Community') === 0;
-                        })[0];
-                    if (flowCard) {
-                        while (scope.firstChild) scope.removeChild(scope.firstChild);
-                        scope.appendChild(document.importNode(flowCard, true));
-                        dashDoc = null;
-                        AF_DASH_TABS.forEach(function (tab) {
-                            const embed = dashEmbedOf(tab);
-                            if (embed) embed.removeAttribute('data-loaded');
-                        });
-                    } else {
-                        reload();
-                    }
-                })
-                .catch(function (err) {
-                    showNote(scope, 'Request failed: ' + (err && err.message ? err.message : err));
-                });
+            postAngelFinFlow(action, new FormData(form), scope, reload);
         });
         // The confirm/result pages carry a "← back to dashboard" / "Cancel"
         // link to /AngelFin — in-shell that must not navigate; reload the
@@ -1122,8 +1126,11 @@ export default function (view, params) {
     // ---- Browse Community card (the /AngelFin inline script's behavior) ----
     // Search the public Community registry listing via the same-origin
     // /AngelFin/community/browse proxy (no credential headers — same origin
-    // as Jellyfin) and render rows whose per-row Install form POSTs to the
-    // existing /AngelFin/community/fetch endpoint, flowing through bindForms.
+    // as Jellyfin) and render rows whose per-row Install button POSTs to the
+    // existing /AngelFin/community/fetch endpoint through postAngelFinFlow.
+    // The rows render inside AfCfgForm, where a nested <form> built via
+    // innerHTML is DROPPED by the HTML parser (form pointer is already set),
+    // so the control must be a type='button' with delegated click handling.
     // Delegated listeners on the embed scope + a data-browse-bound guard keep
     // this idempotent across in-place re-renders (mirrors bindForms).
     function browseSearch(scope) {
@@ -1148,9 +1155,7 @@ export default function (view, params) {
             html += "<table><tr><th>Title</th><th>Edition</th><th>Mute</th><th>Skip</th><th></th></tr>";
             items.forEach(function (it, i) {
                 const title = esc(it.title || 'Unknown') + " (" + esc(it.year === null || it.year === undefined ? '-' : it.year) + ")";
-                const install = "<form class='inline' id='afBrowseInstall" + i + "' method='post' action='/AngelFin/community/fetch'>"
-                    + "<input type='hidden' name='filterId' value='" + esc(it.filterId || '') + "'/>"
-                    + "<button class='btn btn-p' type='submit'>Install</button></form>";
+                const install = "<button type='button' class='btn btn-p af-browse-install' id='afBrowseInstall" + i + "' data-filter-id='" + esc(it.filterId || '') + "'>Install</button>";
                 html += "<tr><td>" + title + "</td><td>" + esc(it.editionName || '-') + "</td>"
                     + "<td class='mono'>" + esc(it.muteCount === null || it.muteCount === undefined ? '-' : it.muteCount) + "</td>"
                     + "<td class='mono'>" + esc(it.skipCount === null || it.skipCount === undefined ? '-' : it.skipCount) + "</td>"
@@ -1172,10 +1177,21 @@ export default function (view, params) {
             .catch(function () { results.innerHTML = "<p class='muted'>Browse failed.</p>"; });
     }
 
-    function bindBrowse(scope) {
+    function bindBrowse(scope, reload) {
         if (!scope || scope.getAttribute('data-browse-bound') === '1') return;
         scope.setAttribute('data-browse-bound', '1');
+        reload = reload || function () { reloadDashTabs('browse'); };
         scope.addEventListener('click', function (ev) {
+            const install = ev.target && ev.target.closest
+                ? ev.target.closest('.af-browse-install')
+                : null;
+            if (install && scope.contains(install)) {
+                ev.preventDefault();
+                const formData = new FormData();
+                formData.append('filterId', install.getAttribute('data-filter-id') || '');
+                postAngelFinFlow('/AngelFin/community/fetch', formData, scope, reload);
+                return;
+            }
             if (ev.target && ev.target.id === 'afBrowseGo') {
                 ev.preventDefault();
                 browseSearch(scope);
@@ -1379,7 +1395,7 @@ export default function (view, params) {
             return;
         }
         bindPicker(content);
-        bindBrowse(content);
+        bindBrowse(content, function () { reloadDashTabs(tab); });
         bindForms(content, function () { reloadDashTabs(tab); });
         bindPager(content, tab);
         bindFilterSearch(content, tab);

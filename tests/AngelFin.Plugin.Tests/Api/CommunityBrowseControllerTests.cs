@@ -212,6 +212,18 @@ public sealed class CommunityBrowseControllerTests : IDisposable
         // The flow-page interceptor imports the fetch result card in place.
         Assert.Contains("Deploy from Community", settingsJs);
 
+        // Browse Install controls render inside AfCfgForm: a nested <form>
+        // assigned via innerHTML is dropped by the HTML parser (the form
+        // element pointer is already set), so the button became a submit
+        // owned by AfCfgForm. The renderer must use a type='button' with
+        // delegated click handling through the shared flow helper.
+        Assert.DoesNotContain("<form class='inline' id='afBrowseInstall", settingsJs);
+        Assert.Contains("class='btn btn-p af-browse-install'", settingsJs);
+        Assert.Contains("data-filter-id=", settingsJs);
+        Assert.Contains("postAngelFinFlow", settingsJs);
+        Assert.Contains("postAngelFinFlow('/AngelFin/community/fetch'", settingsJs);
+        Assert.Contains("bindBrowse(content, function () { reloadDashTabs(tab); })", settingsJs);
+
         // CSS sync: results-region and paste-row rules on both surfaces.
         var css = ReadEmbedded(assembly, "AngelFin.Plugin.Api.AngelFinDashboard.css");
         Assert.Contains("#afBrowseResults", css);
@@ -219,6 +231,31 @@ public sealed class CommunityBrowseControllerTests : IDisposable
         Assert.Contains(".af-browse-paste", css);
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-browse-paste", settings);
         Assert.DoesNotContain("<script", settings, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SettingsJS_BrowseInstall_IsDelegatedButton_NotNestedForm()
+    {
+        // Regression: the settings shell wraps the dashboard embed in
+        // <form id="AfCfgForm">. innerHTML parsing ignores a nested <form>
+        // start tag, so the old per-row <form class='inline' id='afBrowseInstallN'>
+        // produced no inner form — its submit button belonged to AfCfgForm and
+        // clicking Install saved config instead of POSTing filterId. The JS
+        // must render a type='button' and route the click through the shared
+        // postAngelFinFlow helper with the browse tab's reload callback.
+        var assembly = typeof(AngelFinDashboardController).Assembly;
+        var settingsJs = ReadEmbedded(assembly, "AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
+
+        Assert.DoesNotContain("<form class='inline' id='afBrowseInstall", settingsJs);
+        Assert.DoesNotContain("action='/AngelFin/community/fetch'><", settingsJs);
+        Assert.Contains("<button type='button' class='btn btn-p af-browse-install'", settingsJs);
+        Assert.Contains("id='afBrowseInstall", settingsJs);
+        Assert.Contains("data-filter-id='", settingsJs);
+        Assert.Contains("ev.target.closest('.af-browse-install')", settingsJs);
+        Assert.Contains("function postAngelFinFlow(action, formData, scope, reload)", settingsJs);
+        Assert.Contains("postAngelFinFlow('/AngelFin/community/fetch', formData, scope, reload)", settingsJs);
+        Assert.Contains("postAngelFinFlow(action, new FormData(form), scope, reload)", settingsJs);
+        Assert.Contains("bindBrowse(content, function () { reloadDashTabs(tab); })", settingsJs);
     }
 
     [Fact]
