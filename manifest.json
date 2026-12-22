@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.2.0",
+        "changelog": "feat(dashboard): pre-flight Library fit indicator for loaded filters (v0.5.2.0)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.5.2.0/AngelFin_0.5.2.0.zip",
+        "checksum": "71724644F67E43831D6AD6805E080198",
+        "timestamp": "2026-12-22T01:44:02Z"
+      },
+      {
         "version": "0.5.1.1",
         "changelog": "fix(browse): use delegated button for settings-shell Browse Install (v0.5.1.1)",
         "targetAbi": "12.4.0.0",
