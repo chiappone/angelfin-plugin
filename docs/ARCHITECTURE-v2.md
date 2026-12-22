@@ -1,8 +1,8 @@
 # AngelFin Platform Architecture & Specification
 
 > **Status:** DRAFT — for review  
-> **Version:** 0.3.0 (2026-12-19)  
-> **Supersedes:** v0.2.6 (2026-12-16)  
+> **Version:** 0.3.1 (2026-12-22)  
+> **Supersedes:** v0.3.0 (2026-12-19)  
 > **Architecture decision:** two deployable products — Plugin (execution + generation) and Community (distribution + the single UI).  
 > **Review checklist:** §12
 
@@ -205,6 +205,38 @@ Normative contract for schemaVersion 3 series filter documents. The plugin (`Fil
 - **No top-level timeline fields:** v3 documents never carry top-level `edition`, `entries` or `coverage`. Top-level `entries` must be empty and serializers omit all three keys entirely; an emitted empty top-level `edition` would fail validation (`runtimeMs > 0`), so v3 writers emit only the keys listed above.
 - **Loader / schema version:** the plugin loader and Community schema accept schemaVersion 1, 2 or 3; any other version is rejected. `episodes[]` is rejected on schemaVersion 1/v2 documents.
 - **Absent episode block = not covered:** an episode missing from `episodes[]` is not covered by the filter — never silently treated as clean or filtered at playback. Partial generation is allowed: episodes whose generation produced no usable draft are simply absent from `episodes[]`, and the document still validates and enforces for the covered episodes.
+
+### 3.7 JCF sidecar import
+
+The plugin can import Jellyfin Content Filter / MovieContentFilter WebVTT sidecar files (`.jcf`) next to a media file and translate them into an in-memory AngelFin filter document during playback matching. This is a **local import only**: fetching filters or cues from VidAngel (or any other external service) is out of scope — no API client, credentials or network calls are added.
+
+- **Format and rejection:** the first non-blank line must be `WEBVTT JCF` or legacy `WEBVTT MovieContentFilter` (UTF-8; BOM, CRLF and leading blank lines tolerated). Any other input is rejected with `FormatException`. The `NOTE` block supplies optional `TITLE`/`YEAR`/`IMDB`/`SOURCE`. Modern cue blocks carry `category`/`channel`/`action`/`description` lines; legacy MCF cue lines are `category=intensity=channel`. Malformed cue blocks and unknown lines are skipped and counted, never fatal.
+- **Sidecar naming:** for media file `<dir>/<stem>.<ext>`, look for `<dir>/<stem>.jcf` first, then `<dir>/<stem>.JCF`. Parsed/converted results are cached per sidecar path + `LastWriteTimeUtc` + length. IO/parse/validation errors log one warning per file fingerprint and are treated as no sidecar; playback never fails.
+- **Precedence:** JSON filter documents loaded by `FilterLoader` keep precedence. The sidecar for `snapshot.ItemId` is evaluated only when no JSON document produces a `Confirmed` match. A matched sidecar logs an info line with filter id, entry count and path. If the snapshot lacks the required TMDB id (movie `TmdbId`, episode `SeriesTmdbId`), or runtime, the sidecar cannot confirm and is ignored, preserving existing report-only/no-enforcement behavior.
+- **Document shape:** the imported document is built from the playing snapshot. A movie item yields schemaVersion 1 (`work.mediaType: "movie"`, `work.tmdbId` = snapshot TMDB id, `edition.runtimeMs` = snapshot runtime). An episode item yields schemaVersion 3 with one episode block (`work.mediaType: "series"`, `work.tmdbId` = series TMDB id, `episodes[0]` with `seasonNumber`/`episodeNumber`, `edition{name:"jcf", runtimeMs}`) so `EditionMatchService.DecideSeries` confirms it. `filterId` is deterministic `jcf_<itemId N format>`, `revision` 1, `revisionId` null. Every entry uses `provenance{source:"imported", reviewed:false}` with `confidence` null; all five coverage categories are `partial`; `meta.label` is `"JCF import"`, `meta.description` mentions the JCF `SOURCE` line (or the sidecar file name when absent), and `meta.counts` recomputes mute/skip.
+
+**Category / action / severity mapping (normative):**
+
+| JCF category prefix | AngelFin category | Subcategory | Notes |
+|---|---|---|---|
+| `Structural.*` | — (dropped) | — | Credits/IntroRecap/Timestamps never emitted; counted as dropped |
+| `Language.*` | `language` | kebab-case suffix | e.g. `GeneralProfanity` → `general-profanity` |
+| `SexAndNudity.*` | `sexNudity` | kebab-case suffix | e.g. `PartialNudity` → `partial-nudity` |
+| `SexualReferences.*` | `sexNudity` | kebab-case suffix | e.g. `ExplicitWords` → `explicit-words` |
+| `Violence.*` | `violence` | kebab-case suffix | e.g. `Gore` → `gore` |
+| `Substances.*` | `substances` | kebab-case suffix | e.g. `IllegalDrugs` → `illegal-drugs` |
+| `Medical.*` | `misc` | kebab-case suffix | e.g. `Events` → `events` |
+| legacy bare `VIOLENCE` / `SEX` / `LANGUAGE` / `DRUGS` / `SUBSTANCES` / `FEAR`, unknown | `violence` / `sexNudity` / `language` / `substances` / `misc` | `null` | unknown or anything else → `misc` |
+
+- **Action:** `channel: audio` → `mute`; `channel: video` or `both` → `skip`; missing channel falls back to the JCF `action` (`mute` → `mute`, otherwise `skip`). Legacy MCF cues default `action: skip`.
+- **Severity (by taxonomy prefix + kebab subcategory; default 3):**
+  - 5: `violence.gore`, `violence.disturbing`, `sexNudity.graphic`, `sexNudity.sexual-assault`
+  - 4: `violence.graphic`, `sexNudity.full-nudity`, `sexualReferences.explicit-words`, `language.racial-and-bigoted-slurs`
+  - 3: `violence.moderate`, `sexNudity.implied-sex`, `sexNudity.physical-intimacy`, `sexNudity.partial-nudity`, `substances.illegal-drugs`, `language.blasphemy`
+  - 2: `violence.mild`, `violence.jump-scares`, `substances.tobacco`, `substances.alcohol`, `language.general-profanity`, `medical.events`, `sexualReferences.contextual-dialogue`, `sexualReferences.visuals`
+  - 1: `sexNudity.mild`, `medical.bodily-functions`
+- **Label:** JCF `description` whitespace-collapsed/trimmed and capped at 240 characters; when absent, a humanized taxonomy label (e.g. `Gore`, `General profanity`).
+- **Normalization before validation:** `endMs <= startMs` becomes `startMs + 1000`; entries with `startMs >= runtimeMs` are dropped; `endMs` is clamped to `runtimeMs`; intervals longer than 600,000 ms are split into sub-intervals of at most 600,000 ms; entries are stable-sorted by `startMs`; then cumulative skip/mute sums (plain `endMs - startMs` per action) are trimmed from the end (chronological prefix rule) until both are ≤ 30% of runtime, and the dropped count is reported. The produced document always passes `FilterLoader.Validate`.
 
 ---
 
@@ -517,6 +549,7 @@ Known constraints carried over from the watcher validation (2026-11-25/27, Moonf
 
 ### Revision history
 
+- **v0.3.1 (2026-12-22):** **JCF sidecar import (§3.7).** The plugin parses sibling Jellyfin Content Filter / MovieContentFilter WebVTT sidecars (`<media stem>.jcf`, then `.JCF`; legacy `WEBVTT MovieContentFilter` headers accepted, non-WEBVTT rejected with `FormatException`) and converts them to in-memory AngelFin filter documents: schemaVersion 1 movie documents or schemaVersion 3 series documents with one episode block for episode snapshots, deterministic `filterId` `jcf_<itemId N>`, mapping into the five categories with kebab subcategories, severity/action tables, structural drops, normalization (600,000 ms interval splitting, runtime clamps, 30% cumulative caps with chronological-suffix drops), `imported` provenance, `partial` coverage and recomputed counts. Resolver looks up the sidecar per item path, validates through `FilterLoader`, caches per file fingerprint and logs one warning on failure without breaking playback. Coordinator evaluates the sidecar only when no JSON filter produces a Confirmed match; missing snapshot TMDB id/runtime leaves behavior report-only/no-enforcement. VidAngel fetching remains out of scope. §3 (new §3.7) amended.
 - **v0.3.0 (2026-12-19):** **Series filters (schemaVersion 3).** One filter document per series carrying per-episode timelines in `episodes[]` (season/episode coordinates, per-episode edition runtime, coverage, entries) with no top-level `edition`/`entries`/`coverage`; loader accepts schemaVersion 1|2|3. Series identity matching = series TMDB id + (season, episode) + that episode block's edition runtime ±60s, never the title+year fallback; unconfirmed matches revalidate accepted bindings per episode item id using the episode block runtime. One registry chain per series (`flt_<series-slug>_<year>`); later batches publish whole-series revisions of the same chain. Series generation batches discover library episodes (Specials season 0 excluded unless requested), fan out per-episode pipeline jobs (subtitle lookup by item id, episode-aware subtitlecat gate, per-episode Trickplay), assemble one v3 document from the latest completed draft per episode across all batches of the series, deploy one local file per series and publish to Community (new chain first, revision afterwards); evidence frames upload per episode with season/episode coordinates. Community accepts schemaVersion 3, aggregates TV content from series-document episode blocks, reviews series revisions in an episode-tabbed editor under a series identity guard, and stores evidence episode coordinates. Plugin dashboard/settings UI gains series picker rows, season selection, a series batches table and series filter rows. §3 (opening + new §3.6), §3.3, §3.5, §6 (new §6.5), §8 (new §8.2), §9, §10 and §11 amended.
 - **v0.2.6 (2026-12-16):** Reviewer evidence frames. A PENDING_REVIEW revision may carry one cropped trickplay thumbnail per surviving vision hit (confirm-confirmed entries + sweep hits inside vision-sweep skip entries), uploaded by the plugin after publish (`POST /filters/{filterId}/revisions/{revisionId}/evidence`) and shown inline under the matching entry in the Community review editor. Reviewer/moderator-only, served private/no-store, deleted the instant the revision is approved, corrected or rejected; the plugin does not ship hosted frames otherwise. §6.2, §7, §8 and §8.1 amended accordingly.
 - **v0.2.5 (2026-12-14):** Generation→Community flow change (open-source community growth): every generated filter is **published to Community automatically** on job completion — the plugin posts the mapped draft as a NEW filter chain (`via: "plugin"`), which lands PENDING_REVIEW for review per §8.1 — replacing the private-draft + explicit-publish flow (the private `/ingest` endpoint and manual approval step are retired for the plugin's generation path; the manual Publish action remains as a retry/revision fallback). Local auto-deploy on completion is unchanged, so the generating user is enforced without waiting for review. Because publishing is mandatory, generation now REQUIRES a configured Community registry URL and a publish-scoped device token: enqueue fails closed without them (local-only generation mode is removed). §6/§6.1 rewritten accordingly.

@@ -1,0 +1,319 @@
+WEBVTT JCF
+
+NOTE
+TITLE Stranger Things - S01E01 - Chapter One: The Vanishing Of Will Byers
+YEAR 2016
+IMDB tt4574334
+SOURCE https://www.vidangel.com/ (tag_set_id: 58534)
+
+00:00:00.000 --> 00:00:06.000
+category: Structural.Credits
+channel: both
+action: skip
+description: Opening Credits
+
+00:01:54.000 --> 00:01:55.000
+category: Language.Blasphemy
+channel: audio
+action: mute
+description: J*sus
+
+00:01:54.000 --> 00:01:55.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: scr*w
+
+00:02:24.000 --> 00:02:25.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: sh*t
+
+00:02:30.000 --> 00:02:31.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: p*ssy
+
+00:02:48.000 --> 00:02:49.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: sh*t
+
+00:02:48.000 --> 00:03:00.000
+category: Language.Blasphemy
+channel: audio
+action: mute
+description: G*d
+
+00:03:00.000 --> 00:03:06.000
+category: Language.Blasphemy
+channel: audio
+action: mute
+description: G*d
+
+00:04:18.000 --> 00:04:19.000
+category: SexualReferences.ExplicitWords
+channel: audio
+action: mute
+description: d**ch*
+
+00:05:24.000 --> 00:05:25.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: b*tch
+
+00:08:24.000 --> 00:09:24.000
+category: Structural.Credits
+channel: both
+action: skip
+description: Opening Credits
+
+00:10:12.000 --> 00:10:24.000
+category: SexAndNudity.PartialNudity
+channel: video
+action: skip
+description: A man's unbuttoned pants show part of his underwear.
+
+00:10:12.000 --> 00:10:24.000
+category: Substances.Tobacco
+channel: video
+action: skip
+description: A man smokes a cigarette.
+
+00:10:24.000 --> 00:10:36.000
+category: SexAndNudity.PartialNudity
+channel: video
+action: skip
+description: A man takes a shower.
+
+00:10:36.000 --> 00:10:37.000
+category: Substances.Tobacco
+channel: video
+action: skip
+description: A man holds a lit cigarette in his mouth.
+
+00:10:36.000 --> 00:10:48.000
+category: Substances.Tobacco
+channel: video
+action: skip
+description: A man drinks alcohol and smokes a cigarette.
+
+00:11:06.000 --> 00:11:07.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: h*ll
+
+00:12:12.000 --> 00:12:18.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: h*ll
+
+00:13:12.000 --> 00:13:18.000
+category: Violence.Moderate
+channel: video
+action: skip
+description: A boy punches three boys.
+
+00:13:12.000 --> 00:13:13.000
+category: Language.RacialAndBigotedSlurs
+channel: audio
+action: mute
+description: A boy calls a boy midnight.
+
+00:13:42.000 --> 00:13:43.000
+category: Language.Blasphemy
+channel: audio
+action: mute
+description: G*d
+
+00:13:42.000 --> 00:13:48.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: *ss
+
+00:14:48.000 --> 00:15:06.000
+category: SexAndNudity.PhysicalIntimacy
+channel: video
+action: skip
+description: A teenage boy and a teenage girl kiss.
+
+00:16:12.000 --> 00:16:13.000
+category: Substances.Tobacco
+channel: video
+action: skip
+description: A man holds a lit cigarette in his mouth.
+
+00:16:18.000 --> 00:16:24.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: d*mn
+
+00:16:24.000 --> 00:16:25.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: h*ll
+
+00:16:24.000 --> 00:16:25.000
+category: SexualReferences.ExplicitWords
+channel: audio
+action: mute
+description: A man makes a joke about sleeping with another man's wife.
+
+00:17:24.000 --> 00:17:25.000
+category: SexualReferences.ContextualDialogue
+channel: video
+action: skip
+description: A man tells a woman of a previous sexual exploit.
+
+00:17:48.000 --> 00:17:54.000
+category: Language.RacialAndBigotedSlurs
+channel: audio
+action: mute
+description: A woman uses derogatory terms for homosexuals.
+
+00:18:00.000 --> 00:18:01.000
+category: Substances.Tobacco
+channel: video
+action: skip
+description: A woman smokes a cigarette.
+
+00:22:54.000 --> 00:22:55.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: h*ll
+
+00:23:42.000 --> 00:23:43.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: sh*t
+
+00:24:42.000 --> 00:24:43.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: d*mn
+
+00:25:06.000 --> 00:25:12.000
+category: Violence.Moderate
+channel: video
+action: skip
+description: Two boys hit each other.
+
+00:28:06.000 --> 00:28:12.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: d*mn
+
+00:30:24.000 --> 00:30:30.000
+category: Substances.Tobacco
+channel: video
+action: skip
+description: A woman smokes a cigarette.
+
+00:30:36.000 --> 00:30:37.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: h*ll
+
+00:30:48.000 --> 00:30:49.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: b*tch
+
+00:31:12.000 --> 00:31:18.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: d*mn
+
+00:33:48.000 --> 00:33:54.000
+category: Language.Blasphemy
+channel: audio
+action: mute
+description: J*sus
+
+00:34:48.000 --> 00:34:49.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: sh*t
+
+00:34:54.000 --> 00:34:55.000
+category: Language.GeneralProfanity
+channel: audio
+action: mute
+description: pissed
+
+00:35:00.000 --> 00:35:06.000
+category: SexualReferences.ExplicitWords
+channel: audio
+action: mute
+description: d**ch*
+
+00:39:54.000 --> 00:39:55.000
+category: Violence.Moderate
+channel: video
+action: skip
+description: A dead man is visible.
+
+00:40:06.000 --> 00:40:12.000
+category: Violence.Moderate
+channel: video
+action: skip
+description: Two unconscious men are visible, one has a bloody head.
+
+00:41:18.000 --> 00:41:19.000
+category: Language.Blasphemy
+channel: audio
+action: mute
+description: J*sus
+
+00:41:24.000 --> 00:41:30.000
+category: SexualReferences.ExplicitWords
+channel: audio
+action: mute
+description: A teenage boy suggests that a teenage girl play a stripping game with him.
+
+00:41:54.000 --> 00:42:24.000
+category: SexAndNudity.PhysicalIntimacy
+channel: video
+action: skip
+description: A teenage boy and a teenage girl kiss in bed.
+
+00:42:30.000 --> 00:42:36.000
+category: SexualReferences.ExplicitWords
+channel: audio
+action: mute
+description: A teenage girl asks if a teenage boy plans to use her as another notch in his belt.
+
+00:42:36.000 --> 00:42:37.000
+category: SexualReferences.ExplicitWords
+channel: audio
+action: mute
+description: A teenage boy says that a teenage girl is not a prostitute.
+
+00:44:54.000 --> 00:44:55.000
+category: Violence.Moderate
+channel: video
+action: skip
+description: An object shocks a woman.
+
+00:46:18.000 --> 00:48:00.000
+category: Structural.Credits
+channel: both
+action: skip
+description: Closing Credits

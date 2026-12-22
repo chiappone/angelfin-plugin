@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using AngelFin.Plugin.Execution;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Filters.Jcf;
 using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Planning;
@@ -172,6 +173,25 @@ public class AngelFinPlugin :
             Api.AngelFinRuntime.GenerationDirectory = Path.Combine(
                 applicationPaths.DataPath, "angelfin", "generation");
 
+            // JCF sidecar fallback: resolve the playing item's file path via
+            // ILibraryManager and import the sibling .jcf file (pure local
+            // import — no external fetching).
+            var jcfSidecarResolver = new JcfSidecarResolver(
+                itemId =>
+                {
+                    try
+                    {
+                        return libraryManager.GetItemById(itemId)?.Path;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogDebug(ex, "AngelFin JCF sidecar: failed to resolve item path for {ItemId}", itemId);
+                        return null;
+                    }
+                },
+                _filterLoader,
+                loggerFactory.CreateLogger<JcfSidecarResolver>());
+
             var coordinator = new PlaybackEnforcementCoordinator(
                 source,
                 _filterLoader,
@@ -184,7 +204,8 @@ public class AngelFinPlugin :
                 timeProvider: null,
                 bindingStore: bindingStore,
                 claimRegistry: ConfigureClaims(logger),
-                userPreferencesStore: preferencesStore);
+                userPreferencesStore: preferencesStore,
+                jcfSidecarProvider: jcfSidecarResolver);
 
             coordinator.Start();
             _coordinator = coordinator;

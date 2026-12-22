@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Filters.Jcf;
 using AngelFin.Plugin.Matching;
 using AngelFin.Plugin.Playback;
 using AngelFin.Plugin.Planning;
@@ -58,6 +59,9 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     /// <summary>PLG-030: per-user preference resolution (null = server-wide preferences only).</summary>
     private readonly IUserPreferencesStore? _userPrefs;
 
+    /// <summary>Per-item JCF sidecar fallback (null disables sidecar matching).</summary>
+    private readonly IJcfSidecarProvider? _jcfSidecarProvider;
+
     /// <summary>Stop within this window after a plugin seek, followed by a restart from ~0, is the Fire TV seek-failure signature (BUG 2).</summary>
     private static readonly TimeSpan SeekFailureWindow = TimeSpan.FromSeconds(15);
 
@@ -74,7 +78,8 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         ITimeProvider? timeProvider = null,
         IBindingStore? bindingStore = null,
         SessionClaimRegistry? claimRegistry = null,
-        IUserPreferencesStore? userPreferencesStore = null)
+        IUserPreferencesStore? userPreferencesStore = null,
+        IJcfSidecarProvider? jcfSidecarProvider = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _filterLoader = filterLoader ?? throw new ArgumentNullException(nameof(filterLoader));
@@ -84,6 +89,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         _bindings = bindingStore;
         _claims = claimRegistry ?? new SessionClaimRegistry();
         _userPrefs = userPreferencesStore;
+        _jcfSidecarProvider = jcfSidecarProvider;
 
         // PLG-031 (spec §4): mode support. Mode filtering happens at the
         // adapter boundary — the engines stay pure and evaluate identically
@@ -562,7 +568,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             .Select(l => l.Document)
             .ToList();
 
-        if (documents.Count == 0)
+        if (documents.Count == 0 && _jcfSidecarProvider is null)
         {
             return null;
         }
@@ -601,6 +607,51 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             if (best is null || (decision.FromAcceptedBinding && !best.Decision.FromAcceptedBinding))
             {
                 best = new FilterMatch(document, decision, decision.Episode);
+            }
+        }
+
+        // JSON filter documents keep precedence: the per-item JCF sidecar is
+        // evaluated only when no JSON document produced a Confirmed match.
+        if (_jcfSidecarProvider is not null)
+        {
+            var sidecar = _jcfSidecarProvider.Resolve(snapshot);
+            if (sidecar is not null)
+            {
+                var sidecarBinding = _bindings?.Get(snapshot.ItemId, snapshot.MediaSourceId ?? string.Empty);
+                var sidecarDecision = EditionMatchService.Decide(
+                    snapshot,
+                    sidecar.Document,
+                    sidecarBinding,
+                    onLowConfidence: message =>
+                    {
+                        if (!lowConfidenceLogged)
+                        {
+                            lowConfidenceLogged = true;
+                            _logger.LogInformation(
+                                "AngelFin {Message} session={SessionId}", message, snapshot.SessionId);
+                        }
+                    });
+
+                if (sidecarDecision.Outcome == MatchOutcome.Confirmed)
+                {
+                    var entryCount = sidecarDecision.Episode?.Entries?.Count
+                        ?? sidecar.Document.Entries?.Count ?? 0;
+                    _logger.LogInformation(
+                        "AngelFin JCF sidecar filter matched for session {SessionId}: filter {FilterId} " +
+                        "({EntryCount} entries) from {Path}",
+                        snapshot.SessionId, sidecar.Document.FilterId, entryCount, sidecar.SidecarPath);
+                    return new FilterMatch(sidecar.Document, sidecarDecision, sidecarDecision.Episode);
+                }
+
+                _logger.LogWarning(
+                    "AngelFin JCF sidecar filter {FilterId} from {Path} did not confirm for session {SessionId}: " +
+                    "{Reason} — sidecar not enforced (report-only/no enforcement behavior preserved)",
+                    sidecar.Document.FilterId, sidecar.SidecarPath, snapshot.SessionId, sidecarDecision.Reason);
+
+                if (best is null && sidecarDecision.Outcome == MatchOutcome.Unconfirmed)
+                {
+                    best = new FilterMatch(sidecar.Document, sidecarDecision, sidecarDecision.Episode);
+                }
             }
         }
 
