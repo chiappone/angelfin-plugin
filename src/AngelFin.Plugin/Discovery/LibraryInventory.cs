@@ -1,6 +1,7 @@
 namespace AngelFin.Plugin.Discovery;
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 /// <summary>
 /// A Jellyfin library item as seen by the discovery scanner (PLG-043). This is the
@@ -39,6 +40,18 @@ public sealed record LibraryItemInfo
         ProviderIds.TryGetValue("imdb", out var imdb) ? imdb
         : ProviderIds.TryGetValue("Imdb", out var imdb2) ? imdb2
         : null;
+
+    /// <summary>Series TMDB id for episode items (null for movies and legacy snapshots).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeriesTmdbId { get; init; }
+
+    /// <summary>Season number for episode items (Jellyfin ParentIndexNumber).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SeasonNumber { get; init; }
+
+    /// <summary>Episode number for episode items (Jellyfin IndexNumber).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? EpisodeNumber { get; init; }
 }
 
 /// <summary>
@@ -270,6 +283,9 @@ public sealed class LibraryInventoryService
             && a.RuntimeMs == b.RuntimeMs
             && string.Equals(a.Title, b.Title, StringComparison.Ordinal)
             && a.Year == b.Year
-            && string.Equals(a.MediaType, b.MediaType, StringComparison.OrdinalIgnoreCase);
+            && string.Equals(a.MediaType, b.MediaType, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.SeriesTmdbId, b.SeriesTmdbId, StringComparison.OrdinalIgnoreCase)
+            && a.SeasonNumber == b.SeasonNumber
+            && a.EpisodeNumber == b.EpisodeNumber;
     }
 }

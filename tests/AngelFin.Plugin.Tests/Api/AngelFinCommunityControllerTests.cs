@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Api;
+using AngelFin.Plugin.Discovery;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Registry;
@@ -132,6 +133,89 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
         Assert.False(outcome.Ok);
         Assert.Contains("local-only", outcome.Detail);
         Assert.Empty(_handler.Requests);
+    }
+
+    private const string GladiatorFitDocJson = """{"schemaVersion":1,"filterId":"flt-g","work":{"title":"Gladiator","year":2000,"tmdbId":98},"edition":{"name":"Streaming cut","runtimeMs":8924000},"entries":[{"startMs":1000,"endMs":2000,"category":"language","recommendedAction":"mute","severity":2}]}""";
+
+    private static LibraryInventorySnapshot InventoryWithMovie(string tmdbId, long runtimeMs) => new()
+    {
+        Items = new Dictionary<string, LibraryItemInfo>
+        {
+            ["g1"] = new LibraryItemInfo
+            {
+                ItemGuid = "g1",
+                ProviderIds = new Dictionary<string, string> { ["Tmdb"] = tmdbId },
+                RuntimeMs = runtimeMs,
+                MediaType = "Movie"
+            }
+        }
+    };
+
+    private ICommunityDraftClient GladiatorClient(string filterId = "flt-g") =>
+        NewClient(HttpStatusCode.OK,
+            "{\"revisionId\":\"rev-g\",\"revision\":1,\"etag\":\"W/\\\"g1\\\"\",\"status\":\"APPROVED\",\"filterId\":\""
+            + filterId + "\",\"document\":\"" + GladiatorFitDocJson.Replace("\"", "\\\"") + "\"}");
+
+    [Fact]
+    public async Task FetchCore_LibraryFitMismatch_AppendsWarningNote()
+    {
+        var client = GladiatorClient();
+        var inventory = InventoryWithMovie("98", 10_258_912);
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-g", cachedEtag: null, client: client, inventory: inventory);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.Contains(
+            "Warning: no library file matches this edition runtime — closest library file is 2 h 51 m vs filter 2 h 29 m (Δ 22 m); the filter will not enforce until a matching file is present.",
+            outcome.Detail);
+    }
+
+    [Fact]
+    public async Task FetchCore_LibraryFitFits_AppendsMatchesFileNote()
+    {
+        // Edition 9,000,000 ms; library 9,060,000 ms (2 h 31 m) — within ±60 s gate.
+        var doc = """{"schemaVersion":1,"filterId":"flt-gfit","work":{"title":"Gladiator","year":2000,"tmdbId":98},"edition":{"name":"theatrical","runtimeMs":9000000},"entries":[{"startMs":1000,"endMs":2000,"category":"language","recommendedAction":"mute","severity":2}]}""";
+        var client = NewClient(HttpStatusCode.OK,
+            "{\"revisionId\":\"rev-g\",\"revision\":1,\"etag\":\"W/\\\"g1\\\"\",\"status\":\"APPROVED\",\"filterId\":\"flt-gfit\",\"document\":\""
+            + doc.Replace("\"", "\\\"") + "\"}");
+        var inventory = InventoryWithMovie("98", 9_060_000);
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-gfit", cachedEtag: null, client: client, inventory: inventory);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.Contains("Library fit: matches a library file (2 h 31 m).", outcome.Detail);
+    }
+
+    [Fact]
+    public async Task FetchCore_NoLibraryFile_AppendsNote()
+    {
+        var client = GladiatorClient();
+        var inventory = InventoryWithMovie("999", 9_000_000);
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-g", cachedEtag: null, client: client, inventory: inventory);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.Contains("Note: no library item matches this work in the local library.", outcome.Detail);
+    }
+
+    [Fact]
+    public async Task FetchCore_NoTmdbId_AppendsNoLibraryFitLine()
+    {
+        var client = NewClient(HttpStatusCode.OK,
+            "{\"revisionId\":\"rev-9\",\"revision\":9,\"etag\":\"W/\\\"r9\\\"\",\"status\":\"APPROVED\",\"filterId\":\"flt-1\",\"document\":\""
+            + ApprovedDocJson.Replace("\"", "\\\"") + "\"}");
+        var inventory = InventoryWithMovie("98", 9_000_000);
+
+        var outcome = await new AngelFinCommunityController()
+            .FetchCore("flt-1", cachedEtag: null, client: client, inventory: inventory);
+
+        Assert.True(outcome.Ok, outcome.Detail);
+        Assert.DoesNotContain("Library fit:", outcome.Detail);
+        Assert.DoesNotContain("Warning:", outcome.Detail);
+        Assert.DoesNotContain("Note:", outcome.Detail);
     }
 
     [Fact]

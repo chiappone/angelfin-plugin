@@ -204,4 +204,92 @@ public sealed class LibraryInventoryTests : IDisposable
         var loaded = service.LoadFromDisk();
         Assert.Empty(loaded.Items);
     }
+
+    [Fact]
+    public void PersistenceRoundtrip_PreservesEpisodeCoordinates()
+    {
+        var episode = new LibraryItemInfo
+        {
+            ItemGuid = "ep1",
+            ProviderIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Tmdb"] = "999" },
+            RuntimeMs = 3_480_000,
+            Title = "Pilot",
+            Year = 2008,
+            MediaType = "Episode",
+            SeriesTmdbId = "1396",
+            SeasonNumber = 1,
+            EpisodeNumber = 2
+        };
+        var first = new LibraryInventoryService(new FakeLibrarySource(episode), _dataDir);
+        first.FullScan();
+
+        var second = new LibraryInventoryService(new FakeLibrarySource(), _dataDir);
+        var loaded = second.LoadFromDisk();
+
+        var item = loaded.Items["ep1"];
+        Assert.Equal("1396", item.SeriesTmdbId);
+        Assert.Equal(1, item.SeasonNumber);
+        Assert.Equal(2, item.EpisodeNumber);
+        Assert.Equal("Episode", item.MediaType);
+    }
+
+    [Fact]
+    public void LegacySnapshot_WithoutEpisodeCoordinates_DeserializesWithNulls()
+    {
+        Directory.CreateDirectory(_dataDir);
+        File.WriteAllText(Path.Combine(_dataDir, "library-inventory.json"),
+            """
+            {
+              "Items": {
+                "legacy-1": {
+                  "ItemGuid": "legacy-1",
+                  "ProviderIds": { "tmdb": "98" },
+                  "RuntimeMs": 10258912,
+                  "Title": "Gladiator",
+                  "Year": 2000,
+                  "MediaType": "Movie"
+                }
+              },
+              "GeneratedAtUtc": "2026-12-01T03:30:00+00:00"
+            }
+            """);
+
+        var service = new LibraryInventoryService(new FakeLibrarySource(), _dataDir);
+        var loaded = service.LoadFromDisk();
+
+        var item = Assert.Single(loaded.Items).Value;
+        Assert.Equal("98", item.TmdbId);
+        Assert.Null(item.SeriesTmdbId);
+        Assert.Null(item.SeasonNumber);
+        Assert.Null(item.EpisodeNumber);
+    }
+
+    [Fact]
+    public void IncrementalRefresh_DetectsEpisodeCoordinatesAddedToExistingItem()
+    {
+        var source = new FakeLibrarySource(new LibraryItemInfo
+        {
+            ItemGuid = "ep1",
+            MediaType = "Episode",
+            RuntimeMs = 3_480_000
+        });
+        var service = new LibraryInventoryService(source, _dataDir);
+        service.FullScan();
+
+        source.SetItems(new LibraryItemInfo
+        {
+            ItemGuid = "ep1",
+            MediaType = "Episode",
+            RuntimeMs = 3_480_000,
+            SeriesTmdbId = "1396",
+            SeasonNumber = 1,
+            EpisodeNumber = 1
+        });
+        var result = service.RefreshIncremental();
+
+        Assert.Equal(1, result.Updated);
+        Assert.Equal("1396", service.Current.Items["ep1"].SeriesTmdbId);
+        Assert.Equal(1, service.Current.Items["ep1"].SeasonNumber);
+        Assert.Equal(1, service.Current.Items["ep1"].EpisodeNumber);
+    }
 }

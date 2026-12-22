@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AngelFin.Plugin.Discovery;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
@@ -85,7 +86,9 @@ public sealed class AngelFinCommunityController : ControllerBase
     [HttpPost("fetch")]
     public async Task<IActionResult> Fetch([FromForm] string? filterId, [FromForm] string? etag)
     {
-        var outcome = await FetchCore(filterId, etag).ConfigureAwait(false);
+        var inventoryService = HttpContext?.RequestServices?.GetService(typeof(LibraryInventoryService))
+            as LibraryInventoryService;
+        var outcome = await FetchCore(filterId, etag, inventory: inventoryService?.Current).ConfigureAwait(false);
         return CommunityResultPage("Deploy from Community", outcome.Ok, outcome.Detail, outcome);
     }
 
@@ -178,7 +181,8 @@ public sealed class AngelFinCommunityController : ControllerBase
 
     /// <summary>Core deploy logic shared by the endpoint and tests. [NonAction] keeps the optional parameters out of ASP.NET binding inference.</summary>
     [NonAction]
-    public async Task<CommunityFetchOutcome> FetchCore(string? filterId, string? cachedEtag = null, ICommunityDraftClient? client = null)
+    public async Task<CommunityFetchOutcome> FetchCore(string? filterId, string? cachedEtag = null,
+        ICommunityDraftClient? client = null, LibraryInventorySnapshot? inventory = null)
     {
         if (string.IsNullOrWhiteSpace(filterId))
         {
@@ -261,8 +265,14 @@ public sealed class AngelFinCommunityController : ControllerBase
             Directory.CreateDirectory(targetDirectory);
             var path = Path.Combine(targetDirectory, SafeFileName(filterId!) + ".json");
             await System.IO.File.WriteAllTextAsync(path, latest.DocumentJson).ConfigureAwait(false);
-            return new CommunityFetchOutcome(true,
-                $"Deployed revision {latest.RevisionId ?? "-"} of {filterId} to the filter directory; the loader picks it up within seconds.",
+            var detail = $"Deployed revision {latest.RevisionId ?? "-"} of {filterId} to the filter directory; the loader picks it up within seconds.";
+            var fitNote = LibraryFitNote(LibraryFitEvaluator.Evaluate(doc, inventory));
+            if (fitNote is not null)
+            {
+                detail = detail + "\n" + fitNote;
+            }
+
+            return new CommunityFetchOutcome(true, detail,
                 FilterId: filterId, RevisionId: latest.RevisionId, Revision: latest.Revision,
                 Status: latest.Status, ETag: latest.ETag, WrittenPath: path);
         }
@@ -596,6 +606,39 @@ public sealed class AngelFinCommunityController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Human-readable library-fit note appended to a successful Deploy-from-Community
+    /// outcome. NoWorkId/Unknown produce no line.
+    /// </summary>
+    private static string? LibraryFitNote(LibraryFitResult fit)
+    {
+        switch (fit.State)
+        {
+            case LibraryFitState.Fits:
+                return fit.IsSeries
+                    ? $"Library fit: matches {fit.FittingEpisodes} of {fit.TotalEpisodes} library episodes."
+                    : $"Library fit: matches a library file ({LibraryFitEvaluator.FormatRuntime(fit.MatchedRuntimeMs ?? 0)}).";
+            case LibraryFitState.RuntimeMismatch:
+                if (fit.IsSeries)
+                {
+                    var seriesDetail = fit.MismatchSummary ?? fit.Detail;
+                    return $"Warning: {seriesDetail}; mismatched episodes will not enforce until a matching library file is present.";
+                }
+
+                var libraryRuntime = fit.ClosestRuntimeMs ?? 0;
+                var filterRuntime = fit.FilterRuntimeMs ?? 0;
+                var delta = Math.Abs(fit.DeltaMs ?? 0);
+                return $"Warning: no library file matches this edition runtime — closest library file is "
+                    + $"{LibraryFitEvaluator.FormatRuntime(libraryRuntime)} vs filter "
+                    + $"{LibraryFitEvaluator.FormatRuntime(filterRuntime)} "
+                    + $"(Δ {LibraryFitEvaluator.FormatRuntime(delta)}); the filter will not enforce until a matching file is present.";
+            case LibraryFitState.NoLibraryFile:
+                return "Note: no library item matches this work in the local library.";
+            default:
+                return null;
+        }
+    }
+
     /// <summary>Filesystem-safe deployment file name for a filter id.</summary>
     private static string SafeFileName(string filterId)
     {
@@ -620,7 +663,7 @@ public sealed class AngelFinCommunityController : ControllerBase
             .Append(WebUtility.HtmlEncode(title)).Append("</h2></div><div class='card-bd'>")
             .Append("<p><span class='status-pill ").Append(ok ? "ok" : "err").Append("'><span class='dot'></span>")
             .Append(ok ? "done" : "failed").Append("</span></p>")
-            .Append("<p>").Append(WebUtility.HtmlEncode(detail)).Append("</p>");
+            .Append("<p style='white-space:pre-line'>").Append(WebUtility.HtmlEncode(detail)).Append("</p>");
         if (json is not null)
         {
             html.Append("<p class='muted mono' style='word-break:break-all'>").Append(WebUtility.HtmlEncode(json)).Append("</p>");

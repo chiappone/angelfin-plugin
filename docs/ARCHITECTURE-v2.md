@@ -301,6 +301,7 @@ Suggested logical code boundaries: `angelfin-plugin`, `angelfin-community` and a
 - Store private filters and local preferences; expose generation/review links and the manual Publish retry/revision action.
 - Serve as the playback coordinator. Playback enforcement must never block on generation work: generation runs in scheduled tasks at idle priority, one item at a time, and is cancellable.
 - Consumers require no AI endpoint or Community write token. A registry outage does not prevent use of valid cached filters; report stale status.
+- Pre-flight library fit: the Filters dashboard tab shows, per loaded filter, whether a local library file can satisfy the edition-match gate (movie: TMDB id + runtime within ±60 s; series: series TMDB id + episode coordinates + per-episode runtime), with a compact fit / won't match / no library file summary over the search-filtered filters. A Deploy-from-Community result carries the same note. Evaluation uses the local inventory snapshot only (never uploaded) and is advisory — playback still runs the authoritative match gate.
 
 ### 5.3 Plugin playback model (v1)
 

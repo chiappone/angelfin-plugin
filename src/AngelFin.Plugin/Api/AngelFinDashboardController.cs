@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using AngelFin.Plugin.Discovery;
 using AngelFin.Plugin.Enforcement;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Config;
@@ -324,10 +325,28 @@ public sealed class AngelFinDashboardController : ControllerBase
         var total = matched.Count;
         var (page, pages, skip, take) = Paginate(total, filtersPage);
 
+        // Pre-flight library fit: evaluate every search-matched document once
+        // against the local inventory snapshot (null-safe RequestServices —
+        // controller unit tests resolve no inventory → Unknown, summary omitted).
+        var inventoryService = HttpContext?.RequestServices?.GetService(typeof(LibraryInventoryService))
+            as LibraryInventoryService;
+        var inventory = inventoryService?.Current;
+        var inventoryAvailable = inventory is not null && inventory.Items is { Count: > 0 };
+        var fitResults = new Dictionary<FilterDocument, LibraryFitResult>();
+        foreach (var fitDoc in matched)
+        {
+            fitResults[fitDoc] = LibraryFitEvaluator.Evaluate(fitDoc, inventory);
+        }
+
         html.Append("<div class='card' id='filters'><div class='card-hd'>")
             .Append(FilterIconSvg())
             .Append("<h2>Filters</h2>")
             .Append("<span class='count'>").Append(total).Append("</span></div><div class='card-bd'>");
+
+        if (inventoryService is not null && totalAll > 0)
+        {
+            html.Append(LibraryFitSummaryHtml(inventoryAvailable, fitResults.Values));
+        }
 
         // Server-side search over the loaded filter documents. A plain GET
         // form: works natively on the standalone /AngelFin page; the settings
@@ -399,7 +418,7 @@ public sealed class AngelFinDashboardController : ControllerBase
             // Slice first: only the rendered page's rows do per-row work
             // (binding lookup, pending check, coverage evaluation, publication
             // matching).
-            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
+            html.Append("<table><tr><th>Filter</th><th>Revision</th><th>Work</th><th>Edition</th><th>Library fit</th><th>Match status</th><th>Bound edition</th><th>Coverage</th><th>Published</th><th>Actions</th></tr>");
             foreach (var doc in matched.Skip(skip).Take(take))
             {
                 var filterId = doc.FilterId ?? string.Empty;
@@ -451,6 +470,10 @@ public sealed class AngelFinDashboardController : ControllerBase
                 string matchCell;
                 string boundEditionCell;
                 string coverageHtml;
+                var libraryFit = fitResults.TryGetValue(doc, out var computedFit)
+                    ? computedFit
+                    : LibraryFitEvaluator.Evaluate(doc, inventory);
+                var libraryFitCell = LibraryFitCell(libraryFit);
                 if (isSeriesDoc)
                 {
                     var episodeCount = doc.Episodes?.Count ?? 0;
@@ -478,6 +501,7 @@ public sealed class AngelFinDashboardController : ControllerBase
                     .Append("<td class='mono'>").Append(WebUtility.HtmlEncode(doc.RevisionId ?? "-")).Append("</td>")
                     .Append("<td>").Append(workCell).Append("</td>")
                     .Append("<td>").Append(editionCell).Append("</td>")
+                    .Append("<td>").Append(libraryFitCell).Append("</td>")
                     .Append("<td>").Append(matchCell).Append("</td>")
                     .Append("<td>").Append(boundEditionCell).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
@@ -505,6 +529,43 @@ public sealed class AngelFinDashboardController : ControllerBase
 
         html.Append("</div></div>");
     }
+
+    /// <summary>
+    /// Compact pre-flight library-fit summary rendered above the Filters search
+    /// box. Counts cover all search-filtered documents (not just the current
+    /// page); Unknown/NoWorkId rows are skipped from the three counters.
+    /// </summary>
+    private static string LibraryFitSummaryHtml(bool inventoryAvailable, IEnumerable<LibraryFitResult> fits)
+    {
+        if (!inventoryAvailable)
+        {
+            return "<p class='muted af-library-fit-summary'>Library fit: library inventory not scanned yet</p>";
+        }
+
+        var list = fits as IReadOnlyCollection<LibraryFitResult> ?? fits.ToList();
+        var fitCount = list.Count(f => f.State == LibraryFitState.Fits);
+        var mismatchCount = list.Count(f => f.State == LibraryFitState.RuntimeMismatch);
+        var noFileCount = list.Count(f => f.State == LibraryFitState.NoLibraryFile);
+        return "<p class='muted af-library-fit-summary'>Library fit: "
+            + $"{fitCount} fit · {mismatchCount} won't match · {noFileCount} no library file</p>";
+    }
+
+    /// <summary>Per-row Library fit cell (state pill + optional muted detail).</summary>
+    private static string LibraryFitCell(LibraryFitResult fit) => fit.State switch
+    {
+        LibraryFitState.Fits => fit.IsSeries
+            ? $"<span class='status-pill ok'>fits {fit.FittingEpisodes} of {fit.TotalEpisodes} episodes</span>"
+            : $"<span class='status-pill ok'>fits</span> <span class='muted'>{WebUtility.HtmlEncode(fit.Detail)}</span>",
+        LibraryFitState.RuntimeMismatch => fit.IsSeries
+            ? $"<span class='status-pill warn'>fits {fit.FittingEpisodes} of {fit.TotalEpisodes} episodes</span>"
+                + (string.IsNullOrEmpty(fit.MismatchSummary)
+                    ? string.Empty
+                    : $" <span class='muted'>{WebUtility.HtmlEncode(fit.MismatchSummary)}</span>")
+            : $"<span class='status-pill warn'>won't match</span> <span class='muted'>{WebUtility.HtmlEncode(fit.Detail)}</span>",
+        LibraryFitState.NoLibraryFile => "<span class='status-pill'>no library file</span>",
+        LibraryFitState.NoWorkId => "<span class='status-pill'>no TMDB id</span>",
+        _ => "<span class='muted'>-</span>"
+    };
 
     /// <summary>
     /// Case-insensitive substring match for the Filters tab search box:
