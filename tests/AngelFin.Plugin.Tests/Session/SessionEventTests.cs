@@ -224,6 +224,25 @@ public class SessionSnapshotMapperTests
         Assert.Equal(new[] { "eng", "", "fre" }, SessionSnapshotMapper.AudioLanguages(streams));
         Assert.Equal(Array.Empty<string>(), SessionSnapshotMapper.AudioLanguages(null));
     }
+
+    [Fact]
+    public void AudioTracks_KeepsAbsoluteIndexesAndFiltersNonAudio()
+    {
+        var streams = new[]
+        {
+            new MediaStream { Type = MediaStreamType.Video, Index = 0 },
+            new MediaStream { Type = MediaStreamType.Audio, Index = 1, Language = "eng", IsDefault = true },
+            new MediaStream { Type = MediaStreamType.Subtitle, Index = 2, Language = "eng" },
+            new MediaStream { Type = MediaStreamType.Audio, Index = 3, Language = "fre" }
+        };
+
+        var tracks = SessionSnapshotMapper.AudioTracks(streams);
+
+        Assert.Equal(2, tracks.Count);
+        Assert.Equal(new AudioTrack(1, "eng", true), tracks[0]);
+        Assert.Equal(new AudioTrack(3, "fre", false), tracks[1]);
+        Assert.Equal(Array.Empty<AudioTrack>(), SessionSnapshotMapper.AudioTracks(null));
+    }
 }
 
 /// <summary>

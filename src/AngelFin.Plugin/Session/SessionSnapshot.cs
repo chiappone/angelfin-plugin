@@ -11,6 +11,14 @@ public enum SessionEventType
 }
 
 /// <summary>
+/// One audio stream of the playing item, carrying the ABSOLUTE Jellyfin media
+/// stream index (<c>MediaStream.Index</c>) so a reported
+/// <c>PlayState.AudioStreamIndex</c> can be resolved against the real stream
+/// rather than a filtered audio-only list position.
+/// </summary>
+public sealed record AudioTrack(int Index, string Language, bool IsDefault = false);
+
+/// <summary>
 /// A normalized, immutable snapshot of a Jellyfin playback session event
 /// (PLG-004). Downstream consumers (clock, enforcement engine) receive these
 /// instead of touching raw SDK event args.
@@ -46,6 +54,13 @@ public sealed record SessionSnapshot
 
     /// <summary>Languages of the item's audio streams (in stream order).</summary>
     public IReadOnlyList<string> AudioLanguages { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Audio streams with their absolute media-stream index (PLG-023). Empty on
+    /// synthetic/legacy snapshots that carry only <see cref="AudioLanguages"/>;
+    /// in that case resolution falls back to positional indexing.
+    /// </summary>
+    public IReadOnlyList<AudioTrack> AudioTracks { get; init; } = Array.Empty<AudioTrack>();
 
     /// <summary>The item's TMDB id, when present in ProviderIds.</summary>
     public string? TmdbId { get; init; }

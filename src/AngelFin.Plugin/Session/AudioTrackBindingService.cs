@@ -67,11 +67,25 @@ public sealed class AudioTrackBindingService
 {
     /// <summary>
     /// Resolve the language of the session's active audio track. Null when
-    /// unknown: no track index reported, the index is out of range, or the
-    /// stream list carries no languages.
+    /// unknown: no track index reported (and no unambiguous default track),
+    /// the index is out of range / matches no audio stream, or the stream
+    /// list carries no languages.
     /// </summary>
+    /// <remarks>
+    /// Jellyfin's <c>PlayState.AudioStreamIndex</c> is the ABSOLUTE media-stream
+    /// index (a video stream is typically index 0, so the first audio track is
+    /// index 1). When the snapshot carries <see cref="SessionSnapshot.AudioTracks"/>
+    /// the selected track is resolved by its real <see cref="AudioTrack.Index"/>;
+    /// snapshots without track metadata fall back to positional indexing of
+    /// <see cref="SessionSnapshot.AudioLanguages"/> (legacy/synthetic shape).
+    /// </remarks>
     public static string? ActiveLanguageOf(SessionSnapshot snapshot)
     {
+        if (snapshot.AudioTracks.Count > 0)
+        {
+            return ResolveFromTracks(snapshot.AudioTracks, snapshot.AudioStreamIndex);
+        }
+
         if (snapshot.AudioStreamIndex is not int index)
         {
             return null;
@@ -83,9 +97,56 @@ public sealed class AudioTrackBindingService
             return null;
         }
 
-        var language = languages[index];
-        return string.IsNullOrWhiteSpace(language) ? null : language.Trim();
+        return NormalizeLanguage(languages[index]);
     }
+
+    private static string? ResolveFromTracks(
+        IReadOnlyList<AudioTrack> tracks,
+        int? audioStreamIndex)
+    {
+        if (audioStreamIndex is int index)
+        {
+            foreach (var track in tracks)
+            {
+                if (track.Index == index)
+                {
+                    return NormalizeLanguage(track.Language);
+                }
+            }
+
+            // Reported index matches no audio stream (e.g. missing/external
+            // stream) — unknown, never fall back to a positional guess.
+            return null;
+        }
+
+        // No index reported: a single audio track is unambiguous. With multiple
+        // tracks, use the default only when exactly one track is flagged default.
+        if (tracks.Count == 1)
+        {
+            return NormalizeLanguage(tracks[0].Language);
+        }
+
+        AudioTrack? defaultTrack = null;
+        foreach (var track in tracks)
+        {
+            if (!track.IsDefault)
+            {
+                continue;
+            }
+
+            if (defaultTrack is not null)
+            {
+                return null; // ambiguous: more than one default track
+            }
+
+            defaultTrack = track;
+        }
+
+        return defaultTrack is null ? null : NormalizeLanguage(defaultTrack.Language);
+    }
+
+    private static string? NormalizeLanguage(string? language) =>
+        string.IsNullOrWhiteSpace(language) ? null : language.Trim();
 
     /// <summary>
     /// Evaluate the binding for a snapshot against a filter edition's

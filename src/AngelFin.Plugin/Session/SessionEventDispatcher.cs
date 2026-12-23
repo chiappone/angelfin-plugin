@@ -58,6 +58,7 @@ public sealed class SessionEventDispatcher : IDisposable
             "Session event {EventType}: session={SessionId} user={UserId} item={ItemId} "
             + "playSession={PlaySessionId} positionTicks={PositionTicks} paused={IsPaused} "
             + "audioStream={AudioStreamIndex} audioLanguages=[{AudioLanguages}] "
+            + "audioTracks=[{AudioTracks}] "
             + "tmdb={TmdbId} imdb={ImdbId} stopCompleted={PlayedToCompletion}",
             snapshot.EventType,
             snapshot.SessionId,
@@ -68,6 +69,7 @@ public sealed class SessionEventDispatcher : IDisposable
             snapshot.IsPaused?.ToString() ?? "<unknown>",
             snapshot.AudioStreamIndex?.ToString() ?? "<none>",
             string.Join(",", snapshot.AudioLanguages),
+            string.Join(",", snapshot.AudioTracks.Select(t => $"{t.Index}:{t.Language}{(t.IsDefault ? "*" : string.Empty)}")),
             snapshot.TmdbId ?? "<none>",
             snapshot.ImdbId ?? "<none>",
             snapshot.PlayedToCompletion?.ToString() ?? "<n/a>");

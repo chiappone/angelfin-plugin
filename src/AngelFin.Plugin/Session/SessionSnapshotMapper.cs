@@ -15,6 +15,17 @@ public static class SessionSnapshotMapper
             .Select(s => s.Language ?? string.Empty)
             .ToArray() ?? Array.Empty<string>();
 
+    /// <summary>
+    /// Audio streams with their ABSOLUTE media-stream index. Jellyfin's
+    /// <c>PlayState.AudioStreamIndex</c> indexes all streams (video included),
+    /// not the filtered audio-only list, so binding must look tracks up by
+    /// <see cref="MediaStream.Index"/>.
+    /// </summary>
+    public static IReadOnlyList<AudioTrack> AudioTracks(IEnumerable<MediaStream>? streams) =>
+        streams?.Where(s => s.Type == MediaStreamType.Audio)
+            .Select(s => new AudioTrack(s.Index, s.Language ?? string.Empty, s.IsDefault))
+            .ToArray() ?? Array.Empty<AudioTrack>();
+
     public static SessionSnapshot FromEvent(
         SessionEventType eventType,
         string sessionId,
@@ -48,6 +59,7 @@ public static class SessionSnapshotMapper
             IsPaused = isPaused,
             AudioStreamIndex = audioStreamIndex,
             AudioLanguages = AudioLanguages(mediaStreams),
+            AudioTracks = AudioTracks(mediaStreams),
             TmdbId = providerIds is not null && providerIds.TryGetValue("Tmdb", out var tmdb) ? tmdb : null,
             ImdbId = providerIds is not null && providerIds.TryGetValue("Imdb", out var imdb) ? imdb : null,
             ProviderIds = providerIds,

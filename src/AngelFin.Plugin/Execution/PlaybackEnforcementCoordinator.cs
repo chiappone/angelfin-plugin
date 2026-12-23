@@ -262,7 +262,8 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         // mutes are dropped report-only, or reinstated when it recovers).
         if (state.AudioStreamIndex != snapshot.AudioStreamIndex
             || !state.AudioLanguages.SequenceEqual(
-                snapshot.AudioLanguages, StringComparer.OrdinalIgnoreCase))
+                snapshot.AudioLanguages, StringComparer.OrdinalIgnoreCase)
+            || !state.AudioTracks.SequenceEqual(snapshot.AudioTracks))
         {
             var m = ResolveMatch(snapshot);
             var newStatus = m is null
@@ -295,6 +296,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             {
                 state.AudioStreamIndex = snapshot.AudioStreamIndex;
                 state.AudioLanguages = snapshot.AudioLanguages.ToList();
+                state.AudioTracks = snapshot.AudioTracks.ToList();
             }
         }
 
@@ -479,6 +481,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 FilterTitle = filterTitle,
                 AudioStreamIndex = snapshot.AudioStreamIndex,
                 AudioLanguages = snapshot.AudioLanguages.ToList(),
+                AudioTracks = snapshot.AudioTracks.ToList(),
                 BindingStatus = _audioBinding.Evaluate(snapshot, timeline.Edition?.AudioLanguage).Status,
                 Adapter = sessionAdapter,
                 ReportOnly = !enforceAllowed,
@@ -1008,6 +1011,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         // track change mid-session can be detected and the decision recomputed.
         public int? AudioStreamIndex { get; set; }
         public List<string> AudioLanguages { get; set; } = new();
+        public List<AudioTrack> AudioTracks { get; set; } = new();
         public AudioBindingStatus BindingStatus { get; set; }
 
         public void TearDown(IPlaybackCommandAdapter adapter, ILogger logger)
