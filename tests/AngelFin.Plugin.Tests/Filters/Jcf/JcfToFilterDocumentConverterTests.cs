@@ -272,8 +272,8 @@ public sealed class JcfToFilterDocumentConverterTests
             Cues = new[]
             {
                 new JcfCue { StartMs = 0, EndMs = 200_000, Category = "Violence.Moderate", Channel = "video", Action = "skip" },
-                new JcfCue { StartMs = 300_000, EndMs = 600_000, Category = "Violence.Moderate", Channel = "video", Action = "skip" },
-                new JcfCue { StartMs = 700_000, EndMs = 900_000, Category = "Language.GeneralProfanity", Channel = "audio", Action = "mute" }
+                new JcfCue { StartMs = 300_000, EndMs = 700_000, Category = "Violence.Moderate", Channel = "video", Action = "skip" },
+                new JcfCue { StartMs = 800_000, EndMs = 1_000_000, Category = "Language.GeneralProfanity", Channel = "audio", Action = "mute" }
             }
         };
 
@@ -285,8 +285,9 @@ public sealed class JcfToFilterDocumentConverterTests
             FilterId = "jcf_cap"
         });
 
-        // Skip total 500k > 300k cap: drop the last skip (300k) and the mute
-        // (200k skip + 200k mute = 400k still > 300k), leaving only the first.
+        // Skip total 600k > 500k cap: drop the last skip (400k) and the mute
+        // (200k mute still under 30% cap but suffix trimming removes it first
+        // while skip is over cap), leaving only the first (200k ≤ 50%).
         Assert.Equal(2, result.DroppedCapped);
         var entry = Assert.Single(result.Document.Entries);
         Assert.Equal(0, entry.StartMs);
@@ -297,15 +298,15 @@ public sealed class JcfToFilterDocumentConverterTests
     }
 
     [Fact]
-    public void Caps_AtExactlyThirtyPercent_AreKept()
+    public void Caps_AtExactlyFiftyPercentSkip_AndThirtyPercentMute_AreKept()
     {
         var document = new JcfDocument
         {
             Cues = new[]
             {
                 new JcfCue { StartMs = 0, EndMs = 200_000, Category = "Violence.Moderate", Channel = "video", Action = "skip" },
-                new JcfCue { StartMs = 300_000, EndMs = 400_000, Category = "Violence.Moderate", Channel = "video", Action = "skip" },
-                new JcfCue { StartMs = 500_000, EndMs = 800_000, Category = "Language.GeneralProfanity", Channel = "audio", Action = "mute" }
+                new JcfCue { StartMs = 300_000, EndMs = 600_000, Category = "Violence.Moderate", Channel = "video", Action = "skip" },
+                new JcfCue { StartMs = 700_000, EndMs = 1_000_000, Category = "Language.GeneralProfanity", Channel = "audio", Action = "mute" }
             }
         };
 
@@ -317,6 +318,7 @@ public sealed class JcfToFilterDocumentConverterTests
             FilterId = "jcf_cap_boundary"
         });
 
+        // Skip total = 500k = exactly 50%; mute total = 300k = exactly 30%.
         Assert.Equal(0, result.DroppedCapped);
         Assert.Equal(3, result.EntryCount);
         Assert.Empty(CreateLoader().Validate(result.Document));

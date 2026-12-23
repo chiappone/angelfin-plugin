@@ -383,7 +383,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         // documents violating it; Community rejects them with 400).
         var normalized = NormalizeForDraft(entries, item.RuntimeMs ?? 0);
 
-        // Coverage gates at draft time (§6.3/§7): 15% warn, 30% hard cap.
+        // Coverage gates at draft time (§6.3/§7): 15% warn, 50% hard cap.
         var runtimeMs = item.RuntimeMs ?? 0;
         CoverageGateDecision? decision = null;
         if (runtimeMs > 0)
@@ -392,7 +392,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
             if (decision.ExceedsHardCap)
             {
                 return new GenerationStageOutcome(false,
-                    $"Draft rejected: skip coverage {decision.SkipCoverage:P0} exceeds the 30% hard cap. " +
+                    $"Draft rejected: skip coverage {decision.SkipCoverage:P0} exceeds the 50% hard cap. " +
                     string.Join(" ", decision.Messages));
             }
         }

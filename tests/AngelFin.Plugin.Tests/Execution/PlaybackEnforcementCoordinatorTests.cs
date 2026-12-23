@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using AngelFin.Plugin.Execution;
 using AngelFin.Plugin.Filters;
@@ -281,6 +282,121 @@ public class PlaybackEnforcementCoordinatorTests : IDisposable
         Progress(59400, advanceSeconds: 0.1); // still in grace: no fire
 
         Assert.Empty(_adapter.Seeks);
+    }
+
+    // ---- CompilePlan: §7 cap on unclustered union + post-cap clustering ----
+
+    private static FilterDocument PlanDoc(long runtimeMs, params FilterEntry[] entries) => new()
+    {
+        SchemaVersion = 1,
+        FilterId = "flt_plan_direct",
+        Work = new WorkInfo { TmdbId = 12345, Title = "Plan Test" },
+        Edition = new EditionInfo { Name = "test", RuntimeMs = runtimeMs, AudioLanguage = "en" },
+        Entries = entries.ToList()
+    };
+
+    private static FilterEntry PlanEntry(long startMs, long endMs, string action, string category = "sexNudity") => new()
+    {
+        StartMs = startMs,
+        EndMs = endMs,
+        RecommendedAction = action,
+        Category = category,
+        Severity = 1
+    };
+
+    private PlaybackPlan CompilePlanDirectly(FilterDocument doc, FilterPreferences prefs)
+    {
+        using var coordinator = CreateCoordinator();
+        var method = typeof(PlaybackEnforcementCoordinator).GetMethod(
+            "CompilePlan",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        return (PlaybackPlan)method!.Invoke(
+            coordinator,
+            new object[] { doc, Snapshot(SessionEventType.PlaybackProgress, 0), prefs })!;
+    }
+
+    [Fact]
+    public void CompilePlan_DenseCuesRawUnionUnder50_OldClusteredOver30_ZeroSkipsDropped_BlocksMax120s()
+    {
+        // 50 dense same-category cues of 2s every 4s over 200s (runtime 600s):
+        // raw unclustered union = 100_000 ms = 16.7% (< 50% cap). The old
+        // pre-cluster cap basis spanned 0–198s = 33% (> old 30% cap) and
+        // dropped the tail; the new compiler must keep every cue and clamp
+        // cluster blocks to 120s.
+        var entries = Enumerable.Range(0, 50)
+            .Select(i => PlanEntry(i * 4_000, i * 4_000 + 2_000, "skip"))
+            .ToArray();
+        var prefs = new FilterPreferences
+        {
+            MinSeverity = 1,
+            ClusterSkipGapMs = 60_000,
+            Categories = new CategoryToggles { Language = true, SexNudity = true, Violence = true, Substances = true, Misc = true }
+        };
+
+        var plan = CompilePlanDirectly(PlanDoc(600_000, entries), prefs);
+
+        Assert.DoesNotContain(plan.Warnings, w => w.Contains("hard cap", StringComparison.OrdinalIgnoreCase));
+        Assert.NotEmpty(plan.SkipIntervals);
+        Assert.All(plan.SkipIntervals, i =>
+            Assert.True(i.EndMs - i.StartMs <= Clustering.MaxBlockSpanMs,
+                $"block span {i.EndMs - i.StartMs} exceeds 120000 ms"));
+        // Every cue is still covered by a plan skip block (none was dropped).
+        foreach (var cue in entries)
+        {
+            Assert.Contains(plan.SkipIntervals, i => i.StartMs <= cue.StartMs && i.EndMs >= cue.EndMs);
+        }
+    }
+
+    [Fact]
+    public void CompilePlan_RawUnionOver50_DropsChronologically_WithWarning()
+    {
+        // 4 × 100s skips every 150s over a 600s runtime = 400s = 66.7% > 50%.
+        // Budget is 300s: keep cues 1–2 (0–100s, 150–250s), drop the tail.
+        var entries = new[]
+        {
+            PlanEntry(0, 100_000, "skip"),
+            PlanEntry(150_000, 250_000, "skip"),
+            PlanEntry(300_000, 400_000, "skip"),
+            PlanEntry(450_000, 550_000, "skip")
+        };
+        var prefs = new FilterPreferences
+        {
+            MinSeverity = 1,
+            ClusterSkipGapMs = 60_000,
+            Categories = new CategoryToggles { Language = true, SexNudity = true, Violence = true, Substances = true, Misc = true }
+        };
+
+        var plan = CompilePlanDirectly(PlanDoc(600_000, entries), prefs);
+
+        Assert.Contains(plan.Warnings, w =>
+            w.Contains("50% hard cap", StringComparison.OrdinalIgnoreCase)
+            && w.Contains("dropped", StringComparison.OrdinalIgnoreCase));
+        Assert.All(plan.SkipIntervals, i => Assert.True(i.EndMs <= 250_000));
+        Assert.Contains(plan.SkipIntervals, i => i.StartMs == 0 && i.EndMs == 100_000);
+        Assert.Contains(plan.SkipIntervals, i => i.StartMs == 150_000 && i.EndMs == 250_000);
+        Assert.All(plan.SkipIntervals, i => Assert.True(i.EndMs - i.StartMs <= Clustering.MaxBlockSpanMs));
+    }
+
+    [Fact]
+    public void CompilePlan_AudioLanguageEnVsEng_DoesNotDegradeLanguageMutes()
+    {
+        // Filter edition says ISO 639-1 'en'; Jellyfin snapshot reports 'eng'.
+        var doc = PlanDoc(600_000,
+            PlanEntry(10_000, 12_000, "mute", "language"),
+            PlanEntry(50_000, 60_000, "skip", "sexNudity"));
+        var prefs = new FilterPreferences
+        {
+            MinSeverity = 1,
+            ClusterSkipGapMs = 60_000,
+            Categories = new CategoryToggles { Language = true, SexNudity = true, Violence = true, Substances = true, Misc = true }
+        };
+
+        var plan = CompilePlanDirectly(doc, prefs);
+
+        var mute = Assert.Single(plan.MuteIntervals);
+        Assert.Equal((10_000L, 12_000L), (mute.StartMs, mute.EndMs));
+        Assert.Single(plan.SkipIntervals);
     }
 
     /// <summary>Recording IPlaybackCommandAdapter fake.</summary>

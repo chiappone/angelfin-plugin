@@ -5,7 +5,7 @@ using Xunit;
 namespace AngelFin.Plugin.Tests.Generation.Analysis;
 
 /// <summary>
-/// Coverage-gate fixtures for spec §6.3/§7: 15% warning / 30% hard cap of
+/// Coverage-gate fixtures for spec §6.3/§7: 15% warning / 50% hard cap of
 /// runtime, evaluated at draft time. Boundaries are inclusive (≥).
 /// </summary>
 public sealed class DraftCoverageGatesTests
@@ -77,24 +77,35 @@ public sealed class DraftCoverageGatesTests
     }
 
     [Fact]
-    public void Exactly30Percent_TripsBoth()
+    public void Exactly50Percent_TripsBoth()
     {
-        var decision = DraftCoverageGates.Evaluate([Skip(0, 30_000)], RuntimeMs);
+        var decision = DraftCoverageGates.Evaluate([Skip(0, 50_000)], RuntimeMs);
 
-        Assert.Equal(0.30, decision.SkipCoverage, precision: 10);
+        Assert.Equal(0.50, decision.SkipCoverage, precision: 10);
         Assert.True(decision.ExceedsWarning);
         Assert.True(decision.ExceedsHardCap);
         Assert.Equal(2, decision.Messages.Count);
         Assert.Contains("15%", decision.Messages[0]);
-        Assert.Contains("30%", decision.Messages[1]);
+        Assert.Contains("50%", decision.Messages[1]);
     }
 
     [Fact]
-    public void Above30Percent_TripsBoth()
+    public void Above30PercentBelow50Percent_TripsWarningOnly()
     {
         var decision = DraftCoverageGates.Evaluate([Skip(0, 45_000)], RuntimeMs);
 
         Assert.Equal(0.45, decision.SkipCoverage, precision: 10);
+        Assert.True(decision.ExceedsWarning);
+        Assert.False(decision.ExceedsHardCap);
+        Assert.Single(decision.Messages);
+    }
+
+    [Fact]
+    public void Above50Percent_TripsBoth()
+    {
+        var decision = DraftCoverageGates.Evaluate([Skip(0, 60_000)], RuntimeMs);
+
+        Assert.Equal(0.60, decision.SkipCoverage, precision: 10);
         Assert.True(decision.ExceedsWarning);
         Assert.True(decision.ExceedsHardCap);
     }
@@ -182,6 +193,6 @@ public sealed class DraftCoverageGatesTests
     public void Thresholds_MatchSharedConstants()
     {
         Assert.Equal(0.15, AngelFin.Plugin.Generation.Pipeline.CoverageGateDecision.WarningThreshold);
-        Assert.Equal(0.30, AngelFin.Plugin.Generation.Pipeline.CoverageGateDecision.HardCapThreshold);
+        Assert.Equal(0.50, AngelFin.Plugin.Generation.Pipeline.CoverageGateDecision.HardCapThreshold);
     }
 }

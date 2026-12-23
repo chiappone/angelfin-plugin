@@ -242,29 +242,89 @@ public class PlaybackPlanCompilerTests
     [Fact]
     public void SkipHardCap_ExcessEntriesDroppedWithWarning()
     {
-        // 100_000 + 90_000 = 190_000 / 600_000 ≈ 31.7% > 30% cap. Both overlap
-        // nothing, so the later one is dropped to fit the 180_000 ms budget.
+        // 200_000 + 150_000 = 350_000 / 600_000 ≈ 58.3% > 50% cap. Both
+        // overlap nothing, so the later one is dropped to fit the 300_000 ms budget.
         var plan = new PlaybackPlanCompiler().Compile(Doc(
-            Entry(0, 100_000, action: "skip"),
-            Entry(200_000, 290_000, action: "skip")));
+            Entry(0, 200_000, action: "skip"),
+            Entry(250_000, 400_000, action: "skip")));
 
         Assert.Single(plan.SkipIntervals);
-        Assert.Equal((0, 100_000), (plan.SkipIntervals[0].StartMs, plan.SkipIntervals[0].EndMs));
+        Assert.Equal((0, 200_000), (plan.SkipIntervals[0].StartMs, plan.SkipIntervals[0].EndMs));
+        Assert.Contains(plan.Warnings, w => w.Contains("hard cap", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("50%", plan.Warnings.Single(w => w.Contains("hard cap", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void SkipHardCap_OverlappingCuesKeepEarliestWithinBudget()
+    {
+        // Cues 0–200k and 50–250k overlap → union 250k; adding 350–420k gives
+        // 320k / 600k ≈ 53.3% > 50%. Budget 300k keeps the first two cues
+        // (merged span 0–250k) and drops the third.
+        var plan = new PlaybackPlanCompiler().Compile(Doc(
+            Entry(0, 200_000, action: "skip"),
+            Entry(50_000, 250_000, action: "skip"),
+            Entry(350_000, 420_000, action: "skip")));
+
+        var skip = Assert.Single(plan.SkipIntervals);
+        Assert.Equal((0, 250_000), (skip.StartMs, skip.EndMs));
         Assert.Contains(plan.Warnings, w => w.Contains("hard cap", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public void SkipHardCap_PartiallyTrimmedOverlapsKeepEarlierEntries()
+    public void SkipCap_ExactlyFiftyPercent_IsKept_NoHardCapWarning()
     {
-        // Two overlapping skips merge to union 150_000 (0–150_000); adding a
-        // 20_000 ms skip keeps the total under the 180_000 ms budget.
+        // 300_000 / 600_000 = exactly 50% → at the boundary, not over the cap.
         var plan = new PlaybackPlanCompiler().Compile(Doc(
-            Entry(0, 100_000, action: "skip"),
-            Entry(50_000, 150_000, action: "skip"),
-            Entry(300_000, 320_000, action: "skip")));
+            Entry(0, 300_000, action: "skip")));
 
-        Assert.Equal(2, plan.SkipIntervals.Count);
-        Assert.Equal((300_000, 320_000), (plan.SkipIntervals[1].StartMs, plan.SkipIntervals[1].EndMs));
+        var skip = Assert.Single(plan.SkipIntervals);
+        Assert.Equal((0, 300_000), (skip.StartMs, skip.EndMs));
+        Assert.DoesNotContain(plan.Warnings, w => w.Contains("hard cap", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(plan.Warnings, w => w.Contains("warning threshold", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void SkipCap_BelowFiftyPercent_ZeroCuesDropped()
+    {
+        // 4 × 40_000 = 160_000 / 600_000 ≈ 26.7% (was over the old 30% cap
+        // when clustered, but the unclustered union is what counts).
+        var plan = new PlaybackPlanCompiler().Compile(Doc(
+            Entry(0, 40_000, action: "skip"),
+            Entry(100_000, 140_000, action: "skip"),
+            Entry(200_000, 240_000, action: "skip"),
+            Entry(500_000, 540_000, action: "skip")));
+
+        Assert.Equal(4, plan.SkipIntervals.Count);
+        Assert.DoesNotContain(plan.Warnings, w => w.Contains("hard cap", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ClusterAfterCap_DenseCues_CapUsesUnclusteredUnion_AllBlocksMax120s()
+    {
+        // 20 dense same-category cues: 8s of skip every 10s from 0 to 200s.
+        // Raw union = 160_000 ms / 600_000 = 26.7% (under 50% → zero drops),
+        // while the clustered span (~200s) would have been 33% under the old
+        // pre-cluster cap basis. Clustering is applied AFTER the cap and no
+        // block may exceed 120s.
+        var entries = Enumerable.Range(0, 20)
+            .Select(i => Entry(i * 10_000, i * 10_000 + 8_000, action: "skip", category: "sexNudity"))
+            .ToArray();
+        var prefs = new FilterPreferences { ClusterSkipGapMs = 60_000 };
+        var plan = new PlaybackPlanCompiler().Compile(
+            Doc(entries),
+            prefs,
+            new PlaybackPlanCompileOptions { ClusterSkipGapMs = prefs.ClusterSkipGapMs });
+
+        Assert.DoesNotContain(plan.Warnings, w => w.Contains("hard cap", StringComparison.OrdinalIgnoreCase));
+        Assert.True(plan.SkipIntervals.Count >= 2);
+        Assert.All(plan.SkipIntervals, i =>
+        {
+            Assert.True(i.EndMs - i.StartMs <= Clustering.MaxBlockSpanMs,
+                $"block span {i.EndMs - i.StartMs} exceeds 120000 ms");
+        });
+        // The union of the clustered blocks still covers every cue's range.
+        Assert.Equal(entries[0].StartMs, plan.SkipIntervals[0].StartMs);
+        Assert.Equal(entries[^1].EndMs, plan.SkipIntervals[^1].EndMs);
     }
 
     [Fact]

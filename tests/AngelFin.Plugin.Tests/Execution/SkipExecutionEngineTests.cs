@@ -244,4 +244,93 @@ public class SkipExecutionEngineTests
         Assert.NotNull(seek);
         Assert.Equal(Scene.EndMs + 500, seek!.TargetMs);
     }
+
+    [Fact]
+    public void LandedBlock_SuppressesOnlyContainingBlock_UntilExit()
+    {
+        var second = new SkipInterval(120_000, 130_000, "violence");
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene, second], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(75_000); // inside A
+        time.AdvanceSeconds(11);
+
+        Assert.Null(engine.Evaluate(75_000));     // A suppressed
+        var seek = engine.Evaluate(120_500);      // B unaffected
+        Assert.NotNull(seek);
+        Assert.Equal(130_500, seek!.TargetMs);
+    }
+
+    [Fact]
+    public void LandedBlock_SuppressionClears_WhenSeekingBackBeforeBlock()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(75_000); // lands inside A → A suppressed
+        time.AdvanceSeconds(11);
+        Assert.Null(engine.Evaluate(75_000));
+
+        // A new user seek backwards before A clears the landed suppression and
+        // starts a fresh grace window.
+        engine.OnUserSeek(30_000);
+        engine.OnPositionReport(30_000);
+        time.AdvanceSeconds(11);
+
+        var seek = engine.Evaluate(Scene.StartMs - 800);
+        Assert.NotNull(seek);
+        Assert.Equal(Scene.EndMs + 500, seek!.TargetMs);
+    }
+
+    [Fact]
+    public void LandedBlock_SuppressionClears_WhenReportDropsBelowWindow()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(75_000);
+        time.AdvanceSeconds(11);
+        Assert.Null(engine.Evaluate(75_000));
+
+        // A fresh report before start − lead clears suppression without a
+        // separate OnUserSeek call.
+        engine.OnPositionReport(Scene.StartMs - 801);
+        var seek = engine.Evaluate(Scene.StartMs - 800);
+        Assert.NotNull(seek);
+        Assert.Equal(Scene.EndMs + 500, seek!.TargetMs);
+    }
+
+    [Fact]
+    public void LandedBlock_SuppressionClears_WhenReportPassesEnd()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(75_000);
+        time.AdvanceSeconds(11);
+        Assert.Null(engine.Evaluate(75_000));
+
+        engine.OnPositionReport(Scene.EndMs + 500);
+        engine.OnPositionReport(Scene.StartMs - 2_000);
+        var seek = engine.Evaluate(Scene.StartMs - 800);
+        Assert.NotNull(seek);
+        Assert.Equal(Scene.EndMs + 500, seek!.TargetMs);
+    }
+
+    [Fact]
+    public void LandedBlock_StillSuppressed_WhileInsideWindowAfterGrace()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new SkipExecutionEngine([Scene], new SkipExecutionEngineOptions(), time);
+
+        engine.OnUserSeek(75_000);
+        time.AdvanceSeconds(11);
+
+        // Position reports still inside the block window keep the suppression.
+        engine.OnPositionReport(Scene.StartMs - 100);
+        Assert.Null(engine.Evaluate(Scene.StartMs - 100));
+
+        engine.OnPositionReport(Scene.EndMs + 499);
+        Assert.Null(engine.Evaluate(Scene.EndMs + 499));
+    }
 }

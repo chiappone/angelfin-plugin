@@ -62,7 +62,8 @@ public sealed class JcfConversionResult
 public static class JcfToFilterDocumentConverter
 {
     public const long MaxSingleIntervalMs = 600_000;
-    public const double CumulativeCapFraction = 0.30;
+    public const double SkipCapFraction = 0.50;
+    public const double MuteCapFraction = 0.30;
     private const int MaxLabelLength = 240;
 
     public static JcfConversionResult Convert(JcfDocument document, JcfTargetContext target)
@@ -148,7 +149,8 @@ public static class JcfToFilterDocumentConverter
         var sorted = entries.OrderBy(e => e.StartMs).ToList();
 
         // Cumulative hard caps: plain sums of (end - start) per action; drop
-        // chronological suffix entries until both skip and mute fit <= 30%.
+        // chronological suffix entries until both skip (<= 50%) and mute
+        // (<= 30%) fit their per-action caps.
         long skipMs = 0;
         long muteMs = 0;
         foreach (var entry in sorted)
@@ -166,7 +168,8 @@ public static class JcfToFilterDocumentConverter
 
         var droppedCapped = 0;
         while (sorted.Count > 0
-            && (ExceedsCap(skipMs, target.RuntimeMs) || ExceedsCap(muteMs, target.RuntimeMs)))
+            && (ExceedsCap(skipMs, target.RuntimeMs, SkipCapFraction)
+                || ExceedsCap(muteMs, target.RuntimeMs, MuteCapFraction)))
         {
             var last = sorted[^1];
             sorted.RemoveAt(sorted.Count - 1);
@@ -291,8 +294,8 @@ public static class JcfToFilterDocumentConverter
         }
     }
 
-    private static bool ExceedsCap(long sumMs, long runtimeMs) =>
-        (double)sumMs / runtimeMs > CumulativeCapFraction;
+    private static bool ExceedsCap(long sumMs, long runtimeMs, double capFraction) =>
+        (double)sumMs / runtimeMs > capFraction;
 
     private static string MapCategory(string primary) => primary.ToLowerInvariant() switch
     {

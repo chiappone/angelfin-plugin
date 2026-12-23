@@ -415,12 +415,12 @@ public sealed class SeriesFilterLoaderTests : IDisposable
         var doc = Parse(DocWithEpisode(
             """
             { "seasonNumber": 1, "episodeNumber": 1,
-              "edition": { "runtimeMs": 7200000 },
+              "edition": { "runtimeMs": 3600000 },
               "entries": [
-                { "startMs": 1000000, "endMs": 1600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
-                { "startMs": 2000000, "endMs": 2600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
-                { "startMs": 3000000, "endMs": 3600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
-                { "startMs": 4000000, "endMs": 4600000, "recommendedAction": "skip", "category": "violence", "severity": 2 }
+                { "startMs": 0, "endMs": 600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                { "startMs": 700000, "endMs": 1300000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                { "startMs": 1400000, "endMs": 2000000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                { "startMs": 2100000, "endMs": 2700000, "recommendedAction": "skip", "category": "violence", "severity": 2 }
               ] }
             """));
         var errors = CreateLoader().Validate(doc);
@@ -448,7 +448,7 @@ public sealed class SeriesFilterLoaderTests : IDisposable
     [Fact]
     public void V3_CumulativeCaps_ArePerEpisode_NotAcrossEpisodes()
     {
-        // Each episode carries 20% skip coverage (under the 30% hard cap).
+        // Each episode carries 20% skip coverage (under the 50% hard cap).
         // The series total would be 40% — capping per episode keeps this valid.
         var doc = Parse(DocWithEpisode(
             """

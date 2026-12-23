@@ -1,10 +1,28 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
 using AngelFin.Plugin.Filters;
 
 namespace AngelFin.Plugin.Planning;
+
+/// <summary>
+/// Optional compile-time clustering (spec §4/§7): the §7 skip cap is always
+/// decided on the unclustered skip union; clustering is applied afterwards so
+/// cluster-expanded spans can never inflate the cap basis.
+/// </summary>
+public sealed record PlaybackPlanCompileOptions
+{
+    /// <summary>
+    /// Cluster same-category skip cues after the cap decision when &gt; 0
+    /// (gap is the end-to-start tolerance in ms). Null or 0 disables clustering.
+    /// </summary>
+    public long? ClusterSkipGapMs { get; init; }
+
+    /// <summary>Maximum span of one clustered skip block (default 120 s).</summary>
+    public long MaxClusterBlockSpanMs { get; init; } = Clustering.MaxBlockSpanMs;
+}
 
 /// <summary>
 /// Compiles atomic filter entries into a normalized, preference-filtered
@@ -15,12 +33,15 @@ namespace AngelFin.Plugin.Planning;
 /// 1. drop disabled categories, entries below the severity floor, and
 ///    unreviewed entries when onlyReviewed is set;
 /// 2. apply actionOverrides (category or category/subcategory key);
-/// 3. normalize overlaps: merge overlapping/touching same-action intervals,
-///    then split mutes around skip spans (skip precedence, §3.1);
-/// 4. compute padding metadata clamped to the edition runtime;
-/// 5. enforce §7 sanity limits: max single interval, 15% cumulative skip
-///    warning, 30% skip hard cap (entries beyond the cap are dropped),
-///    30% cumulative mute cap (configurable).
+/// 3. enforce §7 sanity limits: max single interval, 15% cumulative skip
+///    warning, 50% skip hard cap (entries beyond the cap are dropped). The
+///    skip cap is measured on the UNION of the UNCLUSTERED eligible skip
+///    cues; clustering (when enabled) runs AFTER the cap decision;
+/// 4. cluster same-category skip cues (when enabled) with gap ≤ cluster gap
+///    and a 120,000 ms maximum block span; normalize overlaps and split
+///    mutes around skip spans (skip precedence, §3.1);
+/// 5. 30% cumulative mute cap (configurable);
+/// 6. compute padding metadata clamped to the edition runtime.
 /// </summary>
 public sealed class PlaybackPlanCompiler
 {
@@ -31,7 +52,7 @@ public sealed class PlaybackPlanCompiler
     public const double SkipWarningFraction = 0.15;
 
     /// <summary>Spec §7: cumulative skip fraction hard cap (entries beyond dropped).</summary>
-    public const double SkipHardCapFraction = 0.30;
+    public const double SkipHardCapFraction = 0.50;
 
     /// <summary>Spec §7: cumulative mute fraction cap (configurable).</summary>
     public const double MuteCapFraction = 0.30;
@@ -41,7 +62,13 @@ public sealed class PlaybackPlanCompiler
         "mute", "skip", "none"
     };
 
-    public PlaybackPlan Compile(FilterDocument document, FilterPreferences? preferences = null)
+    public PlaybackPlan Compile(FilterDocument document, FilterPreferences? preferences = null) =>
+        Compile(document, preferences, null);
+
+    public PlaybackPlan Compile(
+        FilterDocument document,
+        FilterPreferences? preferences,
+        PlaybackPlanCompileOptions? options)
     {
         ArgumentNullException.ThrowIfNull(document);
         var prefs = preferences ?? new FilterPreferences();
@@ -91,13 +118,13 @@ public sealed class PlaybackPlanCompiler
 
         // ---- 2. split by action, trim over-limit entries -----------------
         var muteRanges = new List<(long Start, long End)>();
-        var skipRanges = new List<(long Start, long End)>();
+        var skipCues = new List<(long Start, long End, string Category)>();
         foreach (var (entry, action) in selected)
         {
             var end = Math.Min(entry.EndMs, entry.StartMs + MaxSingleIntervalMs);
             if (action == "skip")
             {
-                skipRanges.Add((entry.StartMs, end));
+                skipCues.Add((entry.StartMs, end, entry.Category));
             }
             else
             {
@@ -105,42 +132,62 @@ public sealed class PlaybackPlanCompiler
             }
         }
 
-        // ---- 3. normalize overlaps: merge, then skip precedence ----------
-        var mergedSkips = MergeRanges(skipRanges);
-        var mutes = SplitMutesAroundSkips(MergeRanges(muteRanges), mergedSkips);
-
-        // ---- 4. caps (§7) -------------------------------------------------
+        // ---- 3. §7 skip cap on the UNCLUSTERED skip union ---------------
+        var rawSkipUnion = MergeRanges(skipCues.Select(c => (c.Start, c.End)));
+        var cappedSkipCues = skipCues;
         if (runtimeMs > 0)
         {
-            var skipFraction = UnionDurationMs(mergedSkips) / (double)runtimeMs;
+            var skipFraction = UnionDurationMs(rawSkipUnion) / (double)runtimeMs;
             if (skipFraction > SkipWarningFraction && skipFraction <= SkipHardCapFraction)
             {
                 warnings.Add(
-                    $"Cumulative skip duration is {skipFraction:P1} of the runtime " +
-                    $"(warning threshold {SkipWarningFraction:P0}).");
+                    $"Cumulative skip duration is {Percent(skipFraction, "0.0")}% of the runtime " +
+                    $"(warning threshold {Percent(SkipWarningFraction, "0")}%).");
             }
 
             if (skipFraction > SkipHardCapFraction)
             {
-                mergedSkips = DropBeyondCap(mergedSkips, runtimeMs, SkipHardCapFraction);
-                mutes = SplitMutesAroundSkips(
-                    MergeRanges(muteRanges).ToList(), mergedSkips);
+                cappedSkipCues = DropSkipCuesBeyondCap(skipCues, runtimeMs, SkipHardCapFraction);
                 warnings.Add(
-                    $"Cumulative skip duration exceeded the {SkipHardCapFraction:P0} hard cap; " +
+                    $"Cumulative skip duration exceeded the {Percent(SkipHardCapFraction, "0")}% hard cap; " +
                     "skips beyond the cap were dropped.");
             }
+        }
 
+        // ---- 4. cluster AFTER the cap decision, then skip precedence -----
+        IReadOnlyList<(long Start, long End)> skipSpans;
+        if (options?.ClusterSkipGapMs is long gap && gap > 0 && cappedSkipCues.Count > 0)
+        {
+            // Keep the cluster blocks as-is (one entry per block): merging
+            // overlapping same-action blocks across categories would inflate
+            // a block past the 120 s max span (and hide the cluster count).
+            var clusters = Clustering.Cluster(
+                cappedSkipCues.Select(c => new SkipInterval(c.Start, c.End, c.Category)),
+                gap,
+                options.MaxClusterBlockSpanMs);
+            skipSpans = clusters.Select(c => (c.StartMs, c.EndMs)).ToList();
+        }
+        else
+        {
+            skipSpans = MergeRanges(cappedSkipCues.Select(c => (c.Start, c.End)));
+        }
+
+        var mutes = SplitMutesAroundSkips(MergeRanges(muteRanges), skipSpans);
+
+        // ---- 5. mute cap (§7) ---------------------------------------------
+        if (runtimeMs > 0)
+        {
             var muteFraction = UnionDurationMs(mutes) / (double)runtimeMs;
             if (muteFraction > MuteCapFraction)
             {
                 mutes = DropBeyondCap(mutes, runtimeMs, MuteCapFraction);
                 warnings.Add(
-                    $"Cumulative mute duration exceeded the {MuteCapFraction:P0} cap; " +
+                    $"Cumulative mute duration exceeded the {Percent(MuteCapFraction, "0")}% cap; " +
                     "mutes beyond the cap were dropped.");
             }
         }
 
-        // ---- 5. padding metadata clamped to runtime (§4) ------------------
+        // ---- 6. padding metadata clamped to runtime (§4) ------------------
         var muteIntervals = mutes
             .Select(r => new PlanInterval
             {
@@ -154,7 +201,7 @@ public sealed class PlaybackPlanCompiler
             .OrderBy(i => i.StartMs)
             .ToList();
 
-        var skipIntervals = mergedSkips
+        var skipIntervals = skipSpans
             .Select(r => new PlanInterval
             {
                 StartMs = r.Start,
@@ -175,6 +222,9 @@ public sealed class PlaybackPlanCompiler
             Warnings = warnings
         };
     }
+
+    private static string Percent(double fraction, string format) =>
+        (fraction * 100d).ToString(format, CultureInfo.InvariantCulture);
 
     private static string ApplyOverride(FilterEntry entry, FilterPreferences prefs, List<string> warnings)
     {
@@ -287,6 +337,47 @@ public sealed class PlaybackPlanCompiler
         }
 
         return total;
+    }
+
+    /// <summary>
+    /// Drop skip cues chronologically until the union of the kept cues fits
+    /// inside capFraction of the runtime (same keep-earliest budget semantics
+    /// as <see cref="DropBeyondCap"/>). Cues that would exceed the budget —
+    /// including ones that exactly consume the remaining budget — are dropped.
+    /// </summary>
+    private static List<(long Start, long End, string Category)> DropSkipCuesBeyondCap(
+        IReadOnlyList<(long Start, long End, string Category)> cues,
+        long runtimeMs,
+        double capFraction)
+    {
+        var budget = (long)(runtimeMs * capFraction);
+        var kept = new List<(long Start, long End, string Category)>();
+        var keptRanges = new List<(long Start, long End)>();
+        foreach (var cue in cues.OrderBy(c => c.Start).ThenBy(c => c.End))
+        {
+            if (budget <= 0)
+            {
+                break;
+            }
+
+            var added = OverlapWithKept(keptRanges, (cue.Start, cue.End));
+            if (added <= 0)
+            {
+                kept.Add(cue);
+                continue;
+            }
+
+            if (added >= budget)
+            {
+                continue;
+            }
+
+            kept.Add(cue);
+            budget -= added;
+            keptRanges = MergeRanges(keptRanges.Append((cue.Start, cue.End))).ToList();
+        }
+
+        return kept;
     }
 
     /// <summary>

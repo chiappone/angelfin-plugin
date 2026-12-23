@@ -126,7 +126,20 @@ public class PlaybackClockTests
     }
 
     [Fact]
-    public void StaleReportGap_InhibitsSeekDetection_AndReanchors()
+    public void NormalOneSecondDrift_IsNotASeek()
+    {
+        var time = new FakeTimeProvider();
+        var clock = new PlaybackClock(time: time);
+
+        clock.OnReport(0, time.UtcNow);
+        time.AdvanceSeconds(1);
+        clock.OnReport(Ticks.PerSecond, time.UtcNow); // 1s reported = 1s extrapolated
+
+        Assert.Equal(0, clock.SeekCount);
+    }
+
+    [Fact]
+    public void StaleGap_BigJump_IsDetectedAsSeek()
     {
         var time = new FakeTimeProvider();
         var clock = new PlaybackClock(new PlaybackClockOptions
@@ -137,13 +150,30 @@ public class PlaybackClockTests
         clock.OnReport(0, time.UtcNow);
         time.AdvanceSeconds(30); // client stalled/buffered for 30s: gap far exceeds 5s threshold
 
-        // Fresh report after a long gap re-anchors regardless of jump distance
-        // (no meaningful extrapolation to compare against after staleness).
+        // Fresh report after a long gap: largest jump is still a seek in the
+        // live bug scenario (scrub after a >5s report gap).
         clock.OnReport(45 * Ticks.PerSecond, time.UtcNow);
 
         Assert.Equal(PlaybackClockState.Running, clock.State);
         Assert.Equal(45 * Ticks.PerSecond, clock.EstimateTicks());
-        Assert.Equal(0, clock.SeekCount); // not classified as a seek: state was stale
+        Assert.Equal(1, clock.SeekCount);
+    }
+
+    [Fact]
+    public void StaleGap_SamePosition_IsNotASeek()
+    {
+        var time = new FakeTimeProvider();
+        var clock = new PlaybackClock(new PlaybackClockOptions
+        {
+            StalenessThreshold = TimeSpan.FromSeconds(5)
+        }, time);
+
+        clock.OnReport(0, time.UtcNow);
+        time.AdvanceSeconds(30); // idle/stalled gap
+        clock.OnReport(0, time.UtcNow); // client resumes at the same position
+
+        Assert.Equal(PlaybackClockState.Running, clock.State);
+        Assert.Equal(0, clock.SeekCount);
     }
 
     [Fact]
@@ -190,14 +220,29 @@ public class PlaybackClockTests
         clock.OnReport(0, time.UtcNow);
         time.AdvanceSeconds(2); // gap exceeds the tight 1s threshold
 
-        // Re-anchor: report far ahead is accepted without seek classification.
+        // Stale gap: advance clamped to 1s → 10s jump is far beyond tolerance.
         clock.OnReport(10 * Ticks.PerSecond, time.UtcNow);
-        Assert.Equal(0, clock.SeekCount);
+        Assert.Equal(1, clock.SeekCount);
         Assert.Equal(10 * Ticks.PerSecond, clock.EstimateTicks());
     }
 
     [Fact]
-    public void SeekWhilePaused_ThenFreshReport_ReanchorsWithoutSeekCount()
+    public void Paused_SamePosition_IsNotASeek()
+    {
+        var time = new FakeTimeProvider();
+        var clock = new PlaybackClock(time: time);
+
+        clock.OnReport(0, time.UtcNow);
+        clock.Pause();
+        time.AdvanceSeconds(3);
+        clock.OnReport(0, time.UtcNow); // resume at the held position
+
+        Assert.Equal(0, clock.SeekCount);
+        Assert.Equal(PlaybackClockState.Running, clock.State);
+    }
+
+    [Fact]
+    public void Paused_BigJump_IsDetectedAsSeek()
     {
         var time = new FakeTimeProvider();
         var clock = new PlaybackClock(time: time);
@@ -206,10 +251,10 @@ public class PlaybackClockTests
         time.AdvanceSeconds(1);
         clock.Pause();
         time.AdvanceSeconds(3);
-        // Resume report lands at a position far from the paused one.
+        // Report lands far from the held paused anchor: scrub while paused.
         clock.OnReport(90 * Ticks.PerSecond, time.UtcNow);
 
-        Assert.Equal(0, clock.SeekCount); // paused-state jump is a resume, not a live seek
+        Assert.Equal(1, clock.SeekCount);
         Assert.Equal(PlaybackClockState.Running, clock.State);
     }
 }

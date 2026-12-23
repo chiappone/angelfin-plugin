@@ -779,10 +779,11 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     }
 
     /// <summary>
-    /// Compile the playback plan: category-aware skip clustering
-    /// (prefs.ClusterSkipGapMs, same-category only — language never merges)
-    /// applied to the preference-eligible skip entries BEFORE the compiler, so
-    /// clusters survive the compiler's overlap normalization as single blocks.
+    /// Compile the playback plan. The §7 skip hard cap (50%) is measured on
+    /// the UNION of the UNCLUSTERED eligible skip cues; only after the cap
+    /// decision are same-category skip cues clustered (prefs.ClusterSkipGapMs,
+    /// language never merges, max block span 120 s), so cluster-expanded
+    /// spans can never inflate the cap basis and drop legitimate skips.
     ///
     /// PLG-023: when the audio-track binding degrades (unknown or mismatched
     /// active track language), language-category MUTE entries are dropped to
@@ -814,27 +815,6 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 || ResolveAction(e, prefs) != "mute")
             .ToList();
 
-        var skipEntries = eligible.Where(e => ResolveAction(e, prefs) == "skip").ToList();
-        var clustered = Clustering.Cluster(
-            skipEntries.Select(e => new SkipInterval(e.StartMs, e.EndMs, e.Category)),
-            prefs.ClusterSkipGapMs);
-
-        var clusteredSkipEntries = clustered
-            .Select(block =>
-            {
-                var members = skipEntries.Where(e => e.StartMs >= block.StartMs && e.EndMs <= block.EndMs).ToList();
-                return new FilterEntry
-                {
-                    StartMs = block.StartMs,
-                    EndMs = block.EndMs,
-                    Category = block.Category,
-                    RecommendedAction = "skip",
-                    Severity = members.Count > 0 ? members.Min(m => m.Severity) : 1,
-                    Label = $"cluster[{members.Count}]"
-                };
-            })
-            .ToList();
-
         var compiled = new FilterDocument
         {
             SchemaVersion = document.SchemaVersion,
@@ -842,12 +822,16 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             Work = document.Work,
             Edition = document.Edition ?? new Filters.EditionInfo(),
             Entries = eligible
-                .Where(e => ResolveAction(e, prefs) != "skip")
-                .Concat(clusteredSkipEntries)
-                .ToList()
         };
 
-        return new PlaybackPlanCompiler().Compile(compiled, prefs);
+        return new PlaybackPlanCompiler().Compile(
+            compiled,
+            prefs,
+            new PlaybackPlanCompileOptions
+            {
+                ClusterSkipGapMs = prefs.ClusterSkipGapMs,
+                MaxClusterBlockSpanMs = Clustering.MaxBlockSpanMs
+            });
     }
 
     private string ResolveAction(FilterEntry entry, Planning.FilterPreferences prefs)

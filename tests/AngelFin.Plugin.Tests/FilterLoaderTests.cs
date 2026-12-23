@@ -112,7 +112,7 @@ public sealed class FilterLoaderTests : IDisposable
     [Fact]
     public void OversizedInterval_IsQuarantined()
     {
-        // Single interval > 600,000ms cap; also 30%+ of runtime.
+        // Single interval > 600,000ms cap.
         var json = """
             {
                 "schemaVersion": 1, "filterId": "flt_cap",
@@ -133,16 +133,19 @@ public sealed class FilterLoaderTests : IDisposable
     [Fact]
     public void SkipCapHardExceeded_IsQuarantined()
     {
-        // Four skips totalling 2,400,000ms (33.3% > 30% hard cap), each under the single-interval cap.
+        // Seven skips totalling 4,200,000ms (58.3% > 50% hard cap), each under the single-interval cap.
         var json = """
             {
                 "schemaVersion": 1, "filterId": "flt_skipcap",
                 "edition": { "runtimeMs": 7200000 },
                 "entries": [
-                    { "startMs": 1000000, "endMs": 1600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
-                    { "startMs": 2000000, "endMs": 2600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
-                    { "startMs": 3000000, "endMs": 3600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
-                    { "startMs": 4000000, "endMs": 4600000, "recommendedAction": "skip", "category": "violence", "severity": 2 }
+                    { "startMs": 0, "endMs": 600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 700000, "endMs": 1300000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 1400000, "endMs": 2000000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 2100000, "endMs": 2700000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 2800000, "endMs": 3400000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 3500000, "endMs": 4100000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 4200000, "endMs": 4800000, "recommendedAction": "skip", "category": "violence", "severity": 2 }
                 ]
             }
             """;
@@ -155,9 +158,34 @@ public sealed class FilterLoaderTests : IDisposable
     }
 
     [Fact]
+    public void SkipCapAtFiftyPercent_Loads_NotQuarantined()
+    {
+        // Six 600,000ms skips = 3,600,000ms = exactly 50% of 7,200,000ms → at cap, loads.
+        var json = """
+            {
+                "schemaVersion": 1, "filterId": "flt_skipcap50",
+                "edition": { "runtimeMs": 7200000 },
+                "entries": [
+                    { "startMs": 0, "endMs": 600000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 700000, "endMs": 1300000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 1400000, "endMs": 2000000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 2100000, "endMs": 2700000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 2800000, "endMs": 3400000, "recommendedAction": "skip", "category": "violence", "severity": 2 },
+                    { "startMs": 3500000, "endMs": 4100000, "recommendedAction": "skip", "category": "violence", "severity": 2 }
+                ]
+            }
+            """;
+        WriteDoc("skipcap50.json", json);
+        var result = CreateLoader().LoadFromDirectory();
+
+        Assert.Single(result.Loaded);
+        Assert.Empty(result.Quarantined);
+    }
+
+    [Fact]
     public void SkipCapWarningExceeded_LogsWarning_ButLoads()
     {
-        // Total skip = 720,000ms = 20% of runtime: above 15% warning, below 30% hard cap.
+        // Total skip = 720,000ms = 20% of runtime: above 15% warning, below 50% hard cap.
         var json = """
             {
                 "schemaVersion": 1, "filterId": "flt_warn",

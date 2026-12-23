@@ -89,5 +89,5 @@ public sealed record CoverageGateDecision(
     IReadOnlyList<string> Messages)
 {
     public const double WarningThreshold = 0.15;
-    public const double HardCapThreshold = 0.30;
+    public const double HardCapThreshold = 0.50;
 }

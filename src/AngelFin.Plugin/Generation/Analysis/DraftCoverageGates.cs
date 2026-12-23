@@ -9,7 +9,7 @@ namespace AngelFin.Plugin.Generation.Analysis;
 /// <summary>
 /// Draft-time coverage gates (spec §6.3/§7): skip coverage is the summed
 /// duration of skip-action entries divided by the edition runtime; a warning
-/// trips at 15% and a hard cap at 30%. Applied when the draft is assembled
+/// trips at 15% and a hard cap at 50%. Applied when the draft is assembled
 /// (at draft time, not playback time).
 /// </summary>
 public static class DraftCoverageGates
@@ -68,7 +68,7 @@ public static class DraftCoverageGates
         {
             messages.Add(string.Format(
                 CultureInfo.InvariantCulture,
-                "Skip coverage {0} of runtime exceeds the 30% hard cap.",
+                "Skip coverage {0} of runtime exceeds the 50% hard cap.",
                 FormatPercent(coverage)));
         }
 

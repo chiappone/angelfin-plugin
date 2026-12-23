@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -22,8 +23,8 @@ public sealed class FilterLoadOptions
     /// <summary>Maximum single interval length in ms (spec §3.2 / §7). Default 600,000 (10 min).</summary>
     public long MaxSingleIntervalMs { get; set; } = 600_000;
 
-    /// <summary>Cumulative skip cap hard limit as fraction of runtime (spec §7). Default 0.30.</summary>
-    public double SkipCapHard { get; set; } = 0.30;
+    /// <summary>Cumulative skip cap hard limit as fraction of runtime (spec §7). Default 0.50.</summary>
+    public double SkipCapHard { get; set; } = 0.50;
 
     /// <summary>Cumulative skip cap warning threshold as fraction of runtime. Default 0.15.</summary>
     public double SkipCapWarning { get; set; } = 0.15;
@@ -467,7 +468,7 @@ public sealed class FilterLoader
 
         if (skipFraction > options.SkipCapHard)
         {
-            errors.Add($"{label}cumulative skip coverage {skipFraction:P1} exceeds hard cap {options.SkipCapHard:P0} of runtime");
+            errors.Add($"{label}cumulative skip coverage {Pct(skipFraction, "0.0")} exceeds hard cap {Pct(options.SkipCapHard, "0")} of runtime");
         }
         else if (skipFraction > options.SkipCapWarning)
         {
@@ -478,9 +479,12 @@ public sealed class FilterLoader
 
         if (muteFraction > options.MuteCapHard)
         {
-            errors.Add($"{label}cumulative mute coverage {muteFraction:P1} exceeds hard cap {options.MuteCapHard:P0} of runtime");
+            errors.Add($"{label}cumulative mute coverage {Pct(muteFraction, "0.0")} exceeds hard cap {Pct(options.MuteCapHard, "0")} of runtime");
         }
     }
+
+    private static string Pct(double value, string format) =>
+        (value * 100d).ToString(format, CultureInfo.InvariantCulture) + "%";
 
     private static long SumDuration(IReadOnlyList<FilterEntry>? entries, string action) =>
         entries is null

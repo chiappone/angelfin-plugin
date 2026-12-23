@@ -110,7 +110,7 @@ public sealed class AudioTrackBindingService
             return BindingDecision.Ok(active, filterAudioLanguage);
         }
 
-        if (!string.Equals(active, filterAudioLanguage.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (!LanguagesEquivalent(active, filterAudioLanguage))
         {
             return BindingDecision.Degrade(
                 $"active audio track language '{active}' differs from filter audioLanguage '{filterAudioLanguage}'"
@@ -120,5 +120,74 @@ public sealed class AudioTrackBindingService
         }
 
         return BindingDecision.Ok(active, filterAudioLanguage);
+    }
+
+    /// <summary>
+    /// ISO 639-1 codes and ISO 639-2/T terminology codes → a common canonical
+    /// code (ISO 639-2/T). Jellyfin reports track languages as ISO 639-2
+    /// ('eng') while filter documents from the deploy route carry ISO 639-1
+    /// ('en'); an exact-string compare degraded every language mute.
+    /// </summary>
+    private static readonly Dictionary<string, string> Iso639Aliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // ISO 639-1 → ISO 639-2/T
+        ["af"] = "afr", ["am"] = "amh", ["ar"] = "ara", ["az"] = "aze", ["be"] = "bel",
+        ["bg"] = "bul", ["bn"] = "ben", ["bo"] = "bod", ["bs"] = "bos", ["ca"] = "cat",
+        ["cs"] = "ces", ["cy"] = "cym", ["da"] = "dan", ["de"] = "deu", ["el"] = "ell",
+        ["en"] = "eng", ["eo"] = "epo", ["es"] = "spa", ["et"] = "est", ["eu"] = "eus",
+        ["fa"] = "fas", ["fi"] = "fin", ["fil"] = "fil", ["fr"] = "fra", ["ga"] = "gle",
+        ["gl"] = "glg", ["gu"] = "guj", ["he"] = "heb", ["hi"] = "hin", ["hr"] = "hrv",
+        ["hu"] = "hun", ["hy"] = "hye", ["id"] = "ind", ["is"] = "isl", ["it"] = "ita",
+        ["iw"] = "heb", ["ja"] = "jpn", ["ka"] = "kat", ["kk"] = "kaz", ["km"] = "khm",
+        ["kn"] = "kan", ["ko"] = "kor", ["la"] = "lat", ["lo"] = "lao", ["lt"] = "lit",
+        ["lv"] = "lav", ["mi"] = "mri", ["mk"] = "mkd", ["ml"] = "mal", ["mn"] = "mon",
+        ["mr"] = "mar", ["ms"] = "msa", ["mt"] = "mlt", ["my"] = "mya", ["nb"] = "nob",
+        ["ne"] = "nep", ["nl"] = "nld", ["no"] = "nor", ["pa"] = "pan", ["pl"] = "pol",
+        ["pt"] = "por", ["ro"] = "ron", ["ru"] = "rus", ["si"] = "sin", ["sk"] = "slk",
+        ["sl"] = "slv", ["sq"] = "sqi", ["sr"] = "srp", ["sv"] = "swe", ["sw"] = "swa",
+        ["ta"] = "tam", ["te"] = "tel", ["th"] = "tha", ["tl"] = "tgl", ["tr"] = "tur",
+        ["uk"] = "ukr", ["ur"] = "urd", ["uz"] = "uzb", ["vi"] = "vie", ["zh"] = "zho",
+        ["zu"] = "zul",
+
+        // ISO 639-2/B (bibliographic) and legacy codes → ISO 639-2/T
+        ["alb"] = "sqi", ["arm"] = "hye", ["baq"] = "eus", ["bur"] = "mya",
+        ["chi"] = "zho", ["cze"] = "ces", ["dut"] = "nld", ["fre"] = "fra",
+        ["geo"] = "kat", ["ger"] = "deu", ["gre"] = "ell", ["ice"] = "isl",
+        ["mac"] = "mkd", ["mao"] = "mri", ["may"] = "msa", ["per"] = "fas",
+        ["rum"] = "ron", ["scc"] = "srp", ["scr"] = "hrv", ["slo"] = "slk",
+        ["tib"] = "bod", ["wel"] = "cym"
+    };
+
+    /// <summary>
+    /// True when two language codes denote the same spoken language across ISO
+    /// 639-1 and ISO 639-2 B/T forms. Trims and ignores case; null, blank,
+    /// 'und' and 'unknown' never bind (unknown-track degrade path unchanged).
+    /// </summary>
+    public static bool LanguagesEquivalent(string? a, string? b)
+    {
+        var na = Canonicalize(a);
+        var nb = Canonicalize(b);
+        return na is not null
+            && nb is not null
+            && string.Equals(na, nb, StringComparison.Ordinal);
+    }
+
+    private static string? Canonicalize(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return null;
+        }
+
+        var trimmed = code.Trim();
+        if (trimmed.Equals("und", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("unknown", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return Iso639Aliases.TryGetValue(trimmed, out var canonical)
+            ? canonical
+            : trimmed.ToLowerInvariant();
     }
 }

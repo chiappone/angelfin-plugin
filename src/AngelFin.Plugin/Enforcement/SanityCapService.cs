@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using AngelFin.Plugin.Planning;
 
@@ -16,13 +17,13 @@ namespace AngelFin.Plugin.Enforcement;
 ///    spans are clipped/merged so no seek target can ever move playback backward;
 /// 3. cumulative caps measured on UNION durations of the padded intervals
 ///    (overlapping/clustered annotations are NOT double-counted):
-///    skip warning at 15%, skip hard cap at 30% (entries beyond the cap are
+///    skip warning at 15%, skip hard cap at 50% (entries beyond the cap are
 ///    dropped with a warning), mute cap at 30% (configurable).
 /// </summary>
 public sealed class SanityCapService
 {
     public const double SkipWarningFraction = 0.15;
-    public const double SkipHardCapFraction = 0.30;
+    public const double SkipHardCapFraction = 0.50;
     public const double MuteCapFraction = 0.30;
 
     /// <summary>Cap configuration; fractions are configurable per spec §7.</summary>
@@ -57,14 +58,14 @@ public sealed class SanityCapService
             {
                 skips = DropBeyondCap(skips, runtime, opts.SkipHardCap);
                 warnings.Add(
-                    $"Sanity caps: cumulative padded skip duration exceeded the {opts.SkipHardCap:P0} hard cap " +
-                    $"({skipFraction:P1} of runtime); skip entries beyond the cap were dropped.");
+                    $"Sanity caps: cumulative padded skip duration exceeded the {Pct(opts.SkipHardCap, "0")} hard cap " +
+                    $"({Pct(skipFraction, "0.0")} of runtime); skip entries beyond the cap were dropped.");
             }
             else if (skipFraction > opts.SkipWarning)
             {
                 warnings.Add(
-                    $"Sanity caps: cumulative padded skip duration is {skipFraction:P1} of the runtime " +
-                    $"(warning threshold {opts.SkipWarning:P0}).");
+                    $"Sanity caps: cumulative padded skip duration is {Pct(skipFraction, "0.0")} of the runtime " +
+                    $"(warning threshold {Pct(opts.SkipWarning, "0")}).");
             }
 
             var muteFraction = UnionDurationMs(mutes) / (double)runtime;
@@ -72,8 +73,8 @@ public sealed class SanityCapService
             {
                 mutes = DropBeyondCap(mutes, runtime, opts.MuteCap);
                 warnings.Add(
-                    $"Sanity caps: cumulative padded mute duration exceeded the {opts.MuteCap:P0} cap " +
-                    $"({muteFraction:P1} of runtime); mute entries beyond the cap were dropped.");
+                    $"Sanity caps: cumulative padded mute duration exceeded the {Pct(opts.MuteCap, "0")} cap " +
+                    $"({Pct(muteFraction, "0.0")} of runtime); mute entries beyond the cap were dropped.");
             }
         }
 
@@ -84,6 +85,9 @@ public sealed class SanityCapService
             Warnings = plan.Warnings.Concat(warnings).ToList()
         };
     }
+
+    private static string Pct(double value, string format) =>
+        (value * 100d).ToString(format, CultureInfo.InvariantCulture) + "%";
 
     private static PlanInterval Clamp(PlanInterval interval, long runtimeMs)
     {

@@ -36,10 +36,15 @@ public enum PlaybackClockState
 ///
 /// Invalidation rules:
 /// - pause: extrapolation stops, position held at last known value;
-/// - seek: a fresh report whose position differs materially from the
-///   extrapolated position is treated as a seek (re-anchor, do not blend);
+/// - seek: a fresh report whose position differs materially from the expected
+///   position is treated as a seek (re-anchor, do not blend), including after
+///   a paused or stale (> StalenessThreshold) gap — paused gaps compare
+///   against the held anchor with no extrapolation, stale gaps clamp the
+///   advance to StalenessThreshold so a same-position resume after an idle gap
+///   is not flagged while a large jump still is;
 /// - stale: a gap larger than <see cref="PlaybackClockOptions.StalenessThreshold"/>
-///   since the last report invalidates the anchor until a fresh report arrives.
+///   since the last report clamps the expectation advance until a fresh report
+///   arrives.
 /// </summary>
 public sealed class PlaybackClock
 {
@@ -94,37 +99,77 @@ public sealed class PlaybackClock
     }
 
     /// <summary>
-    /// Feed a client position report. Detects seeks (position jumps), handles
-    /// resume after pause, and re-anchors on fresh reports after staleness.
+    /// Feed a client position report. Detects seeks (position jumps, including
+    /// after paused or stale gaps), handles resume after pause, and re-anchors
+    /// on fresh reports after staleness.
     /// </summary>
     public void OnReport(long positionTicks, DateTimeOffset reportTimeUtc)
     {
-        var isStale = LastReportTimeUtc is DateTimeOffset last
-            && (reportTimeUtc - last) > Options.StalenessThreshold;
-
         var wasPaused = State == PlaybackClockState.Paused;
-        var wasValid = State == PlaybackClockState.Running
-            && !isStale
-            && AnchorPositionTicks.HasValue
-            && AnchorTimeUtc.HasValue;
+        var hasAnchor = AnchorPositionTicks.HasValue && AnchorTimeUtc.HasValue;
 
         long? expected = null;
-        if (wasValid)
+        long? fullElapsedExpected = null;
+        var toleranceTicks = Options.SeekToleranceTicks;
+        var staleGap = false;
+
+        if (hasAnchor)
         {
             var prevAnchor = AnchorPositionTicks!.Value;
             var prevTime = AnchorTimeUtc!.Value;
-            var elapsed = reportTimeUtc - prevTime;
-            if (elapsed < TimeSpan.Zero)
-            {
-                elapsed = TimeSpan.Zero;
-            }
 
-            expected = prevAnchor + (long)(elapsed.Ticks * Options.Rate);
+            if (wasPaused)
+            {
+                // Held anchor position, no extrapolation: resuming at the same
+                // position is not a seek, but a large jump (scrub while paused)
+                // is classified as one.
+                expected = prevAnchor;
+            }
+            else if (State == PlaybackClockState.Running)
+            {
+                var elapsed = reportTimeUtc - prevTime;
+                if (elapsed < TimeSpan.Zero)
+                {
+                    elapsed = TimeSpan.Zero;
+                }
+
+                fullElapsedExpected = prevAnchor + (long)(elapsed.Ticks * Options.Rate);
+
+                if (elapsed > Options.StalenessThreshold)
+                {
+                    // Stale gap: clamp the advance used for the expectation to
+                    // StalenessThreshold. The same slack widens the tolerance
+                    // so a client resuming at the same position after an idle
+                    // gap is NOT flagged as a seek, while a large jump IS.
+                    var slack = (long)(Options.StalenessThreshold.Ticks * Options.Rate);
+                    if (slack > toleranceTicks)
+                    {
+                        toleranceTicks = slack;
+                    }
+
+                    expected = prevAnchor + slack;
+                    staleGap = true;
+                }
+                else
+                {
+                    expected = fullElapsedExpected;
+                }
+            }
         }
 
         var isSeek = expected is long exp
-            && Math.Abs(positionTicks - exp) > Options.SeekToleranceTicks
-            && !wasPaused;
+            && Math.Abs(positionTicks - exp) > toleranceTicks;
+
+        // Continuous playback across a report gap (position advanced with wall
+        // time) is normal, not a user seek — only a deviation from both the
+        // clamped expectation and the full-elapsed expectation is a seek.
+        if (isSeek
+            && staleGap
+            && fullElapsedExpected is long full
+            && Math.Abs(positionTicks - full) <= Options.SeekToleranceTicks)
+        {
+            isSeek = false;
+        }
 
         if (isSeek)
         {

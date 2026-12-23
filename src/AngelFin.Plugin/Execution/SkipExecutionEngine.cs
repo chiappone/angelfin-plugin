@@ -173,14 +173,17 @@ public sealed class SkipExecutionEngine
     /// flagged the jump). Starts the wall-clock grace period
     /// (<see cref="SkipExecutionEngineOptions.UserSeekGraceMs"/>) during which
     /// no skip fires, and permanently (for this pass) suppresses any block the
-    /// user landed inside/near — until the playhead exits its window.
+    /// user landed inside/near — until the playhead leaves the block's window
+    /// on EITHER side (before start − lead or at/after end + landing).
     /// </summary>
     public void OnUserSeek(long landedPositionMs)
     {
         _seekInFlight = false;
         _graceUntilUtc = _timeProvider.UtcNow + TimeSpan.FromMilliseconds(_options.UserSeekGraceMs);
 
-        _userLanded.RemoveWhere(key => landedPositionMs >= key.EndMs + _options.SkipLandingMs);
+        _userLanded.RemoveWhere(key =>
+            landedPositionMs < key.StartMs - _options.SkipLeadMs
+            || landedPositionMs >= key.EndMs + _options.SkipLandingMs);
 
         foreach (var skip in _skips)
         {
@@ -196,7 +199,8 @@ public sealed class SkipExecutionEngine
     /// <summary>
     /// Reconcile after a fresh client position report (milliseconds). Clears
     /// seek-in-flight so future seeks can be raised, drops landed-suppression
-    /// for blocks the playhead has exited, and implements backward seek
+    /// for blocks whose window the playhead has exited on either side (before
+    /// start − lead or at/after end + landing), and implements backward seek
     /// re-arm: a report dropping more than SkipLandingMs + SkipLeadMs below a
     /// fired interval's start resets that interval's fired flag so it can fire
     /// again on the next approach.
@@ -204,7 +208,9 @@ public sealed class SkipExecutionEngine
     public void OnPositionReport(long positionMs)
     {
         _seekInFlight = false;
-        _userLanded.RemoveWhere(key => positionMs >= key.EndMs + _options.SkipLandingMs);
+        _userLanded.RemoveWhere(key =>
+            positionMs < key.StartMs - _options.SkipLeadMs
+            || positionMs >= key.EndMs + _options.SkipLandingMs);
 
         if (_fired.Count == 0)
         {

@@ -169,8 +169,8 @@ public class SanityCapServiceTests
     public void UnionMath_OverlappingIntervals_NotDoubleCounted()
     {
         // Two overlapping padded skips 0–5000 and 3000–8000 → disjoint union
-        // 0–5000 + 5000–8000 = 8000. Runtime 20_000 → fraction 0.40 > 0.30 hard
-        // cap → only the first 6000ms fits: the 0–5000 entry is kept, 5000–8000
+        // 0–5000 + 5000–8000 = 8000. Runtime 10_000 → fraction 0.80 > 50% hard
+        // cap → only the first 5000ms fits: the 0–5000 entry is kept, 5000–8000
         // is dropped with a warning.
         var plan = _service.Apply(
             Plan(skips: new[]
@@ -178,7 +178,7 @@ public class SanityCapServiceTests
                 Interval(0, 5000, 0, 5000),
                 Interval(3000, 8000, 3000, 8000)
             }),
-            20_000);
+            10_000);
 
         var kept = Assert.Single(plan.SkipIntervals);
         Assert.Equal(0, kept.PaddedStartMs);
@@ -197,7 +197,7 @@ public class SanityCapServiceTests
                 Interval(500, 2000, 500, 2000)
             }),
             10_000,
-            new SanityCapService.Options { SkipWarning = 0.15, SkipHardCap = 0.30, MuteCap = 0.30 });
+            new SanityCapService.Options { SkipWarning = 0.15, SkipHardCap = 0.50, MuteCap = 0.30 });
 
         Assert.Equal(2, plan.SkipIntervals.Count);
         Assert.Contains(plan.Warnings, w => w.Contains("warning threshold"));
@@ -206,10 +206,9 @@ public class SanityCapServiceTests
     [Fact]
     public void SkipHardCap_DropsLatestEntries_KeepsUnderCap()
     {
-        // Runtime 10_000, cap 3000ms. Intervals 0–2000, 3000–5000, 6000–9000 (3000ms).
-        // Greedy keeps 0–2000 (2000) + 3000–5000 (2000 → 4000 > 3000, dropped)
-        // then 6000–9000 (3000 → union 5000 > 3000, dropped)... wait:
-        // order: 2000 ok; 2000+2000=4000 > 3000 dropped; 2000+3000=5000 > 3000 dropped.
+        // Runtime 10_000, cap 5000ms (50%). Intervals 0–2000, 3000–5000,
+        // 6000–9000 (total 7000 > 5000): greedy keeps 0–2000 and 3000–5000
+        // (4000), drops 6000–9000 (7000 > 5000).
         var plan = _service.Apply(
             Plan(skips: new[]
             {
@@ -219,17 +218,18 @@ public class SanityCapServiceTests
             }),
             10_000);
 
-        var kept = Assert.Single(plan.SkipIntervals);
-        Assert.Equal(0, kept.PaddedStartMs);
+        Assert.Equal(2, plan.SkipIntervals.Count);
+        Assert.Equal(0, plan.SkipIntervals[0].PaddedStartMs);
+        Assert.Equal(3000, plan.SkipIntervals[1].PaddedStartMs);
         Assert.Contains(plan.Warnings, w => w.Contains("hard cap"));
     }
 
     [Fact]
     public void SkipCap_ExactlyAtBoundary_NotDropped()
     {
-        // Union 3000 of 10_000 = exactly 30% → not over the cap.
+        // Union 5000 of 10_000 = exactly 50% → not over the cap.
         var plan = _service.Apply(
-            Plan(skips: new[] { Interval(0, 3000, 0, 3000) }), 10_000);
+            Plan(skips: new[] { Interval(0, 5000, 0, 5000) }), 10_000);
 
         Assert.Single(plan.SkipIntervals);
         Assert.DoesNotContain(plan.Warnings, w => w.Contains("hard cap"));

@@ -391,16 +391,16 @@ public class PreferencePostProcessorTests
     [Fact]
     public void SanityCapsRun_AfterUserPrefs()
     {
-        // Compiler caps run on UNPADDED ranges (2000/10000 = 20% → warning only);
-        // the final pass caps on PADDED union (4000/10000 = 40% → drop).
+        // Compiler caps run on UNPADDED ranges (2500/10000 = 25% → warning only);
+        // the final pass caps on PADDED union (5500/10000 = 55% > 50% → drop).
         var doc = new FilterDocument
         {
             SchemaVersion = 1,
             FilterId = "f1",
             Edition = new EditionInfo { RuntimeMs = 10_000 },
-            Entries = new List<FilterEntry> { Entry(0, 2000, "skip", "sexNudity", 5) }
+            Entries = new List<FilterEntry> { Entry(0, 2500, "skip", "sexNudity", 5) }
         };
-        var prefs = new FilterPreferences { SkipLeadMs = 2000, SkipLandingMs = 2000 };
+        var prefs = new FilterPreferences { SkipLeadMs = 3000, SkipLandingMs = 3000 };
 
         var plan = _processor.Apply(doc, prefs);
 

@@ -15,7 +15,7 @@ namespace AngelFin.Plugin.Tests.Generation.GateMatrix;
 /// <summary>
 /// PLG-109 matrix row 5: the assembled draft validates against the shared
 /// schema/loader (FilterLoader), the >600 s interval split happens at
-/// assemble-draft so the loader never quarantines, and the 15% warn / 30%
+/// assemble-draft so the loader never quarantines, and the 15% warn / 50%
 /// hard-cap coverage gates fire at draft time (spec §6.3/§7).
 ///
 /// Skip entries reach the real pipeline through the llm.json artifact
@@ -138,24 +138,24 @@ public sealed class DraftValidationTests : GateMatrixHarness
     }
 
     [Fact]
-    public void AssembleDraft_CoverageAbove30PercentHardCap_Fails()
+    public void AssembleDraft_CoverageAbove50PercentHardCap_Fails()
     {
-        // 400 s skip against a 20 min runtime → 33.3% coverage.
-        var (queue, job, pipeline) = RunWithLlmEntries([ViolenceSkip(0, 400_000)], runtimeMs: 1_200_000);
+        // 700 s skip (split at 600 s) against a 20 min runtime → 58.3% coverage.
+        var (queue, job, pipeline) = RunWithLlmEntries([ViolenceSkip(0, 700_000)], runtimeMs: 1_200_000);
 
         var finished = queue.Jobs.Single(j => j.JobId == job.JobId);
         Assert.Equal(GenerationJobStatus.Failed, finished.Status);
         Assert.Null(finished.DraftPath);
 
         var assemble = finished.Stages.Single(s => s.StageId == "assemble-draft");
-        Assert.Contains("exceeds the 30% hard cap", assemble.Detail);
+        Assert.Contains("exceeds the 50% hard cap", assemble.Detail);
         Assert.False(File.Exists(Path.Combine(Dir, "jobs", job.JobId, "draft.json")),
             "hard-cap rejection must not write a draft");
         Assert.Contains("assemble-draft", pipeline.ExecutedStageIds);
     }
 
     [Fact]
-    public void AssembleDraft_CoverageBetween15And30Percent_SucceedsWithWarning()
+    public void AssembleDraft_CoverageBetween15And50Percent_SucceedsWithWarning()
     {
         // 300 s skip against a 20 min runtime → 25% coverage.
         var (queue, job, _) = RunWithLlmEntries([ViolenceSkip(0, 300_000)], runtimeMs: 1_200_000);
