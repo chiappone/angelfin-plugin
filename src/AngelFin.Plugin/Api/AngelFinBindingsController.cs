@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
 using AngelFin.Plugin.Matching;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
@@ -18,6 +20,7 @@ namespace AngelFin.Plugin.Api;
 /// </summary>
 [ApiController]
 [Route("AngelFin/bindings")]
+[Authorize(Policy = Policies.RequiresElevation)]
 public sealed class AngelFinBindingsController : ControllerBase
 {
     public sealed record BindingDecisionRequest(Guid ItemId, string? FilterId);

@@ -12,6 +12,8 @@ using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Security;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -41,7 +43,9 @@ public sealed record CommunityPublishOutcome(
     string? RevisionId = null,
     int? Revision = null,
     string? Status = null,
-    string? ETag = null);
+    string? ETag = null,
+    bool CanPublishNewAfter404 = false,
+    string? PriorChainId = null);
 
 /// <summary>
 /// Outcome of the dashboard one-click Community report action (PLG-055).
@@ -81,6 +85,7 @@ public sealed record CommunityBrowseOutcome(
 /// rides the Authorization header.
 /// </summary>
 [Route("AngelFin/community")]
+[Authorize(Policy = Policies.RequiresElevation)]
 public sealed class AngelFinCommunityController : ControllerBase
 {
     [HttpPost("fetch")]
@@ -161,22 +166,28 @@ public sealed class AngelFinCommunityController : ControllerBase
 
     [HttpPost("publish")]
     public async Task<IActionResult> Publish(
-        [FromForm] string? jobId, [FromForm] string? mode, [FromForm] string? filterId, [FromForm] string? confirm)
+        [FromForm] string? jobId, [FromForm] string? mode, [FromForm] string? filterId, [FromForm] string? confirm,
+        [FromForm] string? confirmNewAfter404 = null)
     {
         // Resolve the item's TMDB provider facts so the draft can be mapped
         // into a registry-schema-valid document (CommunityIngestMapper).
         var provisioner = HttpContext?.RequestServices
             .GetService(typeof(Generation.Pipeline.IGenerationItemProvisioner)) as Generation.Pipeline.IGenerationItemProvisioner;
 
+        var confirmNew = confirmNewAfter404 is not null &&
+                         (confirmNewAfter404.Equals("1", StringComparison.Ordinal) ||
+                          confirmNewAfter404.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                          confirmNewAfter404.Equals("yes", StringComparison.OrdinalIgnoreCase));
         var (outcome, job, draftSummary) = await PublishCore(
             jobId, mode, filterId, confirm,
-            itemResolver: provisioner is null ? null : provisioner.Resolve).ConfigureAwait(false);
+            itemResolver: provisioner is null ? null : provisioner.Resolve,
+            confirmNewAfter404: confirmNew).ConfigureAwait(false);
         if (outcome.NeedsConfirmation)
         {
             return CommunityConfirmPage(job!, draftSummary!, jobId!, mode ?? "new", filterId ?? string.Empty);
         }
 
-        return CommunityResultPage("Publish to Community", outcome.Ok, outcome.Detail, outcome);
+        return CommunityResultPage("Publish to Community", outcome.Ok, outcome.Detail, outcome, jobId);
     }
 
     /// <summary>Core deploy logic shared by the endpoint and tests. [NonAction] keeps the optional parameters out of ASP.NET binding inference.</summary>
@@ -319,7 +330,8 @@ public sealed class AngelFinCommunityController : ControllerBase
         string? jobId, string? mode, string? filterId, string? confirm,
         ICommunityDraftClient? client = null, GenerationJobQueue? queue = null,
         Security.DeviceToken? publishToken = null, ICommunityPublicationStore? publications = null,
-        Func<string, Generation.Pipeline.GenerationItemInfo?>? itemResolver = null)
+        Func<string, Generation.Pipeline.GenerationItemInfo?>? itemResolver = null,
+        bool confirmNewAfter404 = false)
     {
         if (string.IsNullOrWhiteSpace(jobId))
         {
@@ -391,6 +403,26 @@ public sealed class AngelFinCommunityController : ControllerBase
                 "Community registry is not configured (local-only mode) — set the Community URL and credentials in Settings → Connection first."), job, null);
         }
 
+        // Regenerated movie: an earlier job for the same item AND work with a
+        // CommunityFilterId means this publish targets that chain as a REVISION
+        // (series already does this via prior batches). First-time movies keep
+        // the existing new-chain behavior. If the target chain is missing or
+        // belongs to another account the registry rejects the revision and we
+        // fail clearly — never silently create a new chain.
+        var priorChainId = CommunityRevisionTarget.FindPriorMovieChainId(queue.Jobs, job, documentJson);
+        var explicitNewAfter404 = confirmNewAfter404 ||
+                                  string.Equals(mode, "new-after-404", StringComparison.OrdinalIgnoreCase);
+        var requestedRevision = string.Equals(mode, "revision", StringComparison.OrdinalIgnoreCase);
+        var publishTarget = requestedRevision ? filterId : priorChainId;
+        if (requestedRevision)
+        {
+            publishTarget ??= priorChainId;
+        }
+
+        var publishMode = !string.IsNullOrWhiteSpace(publishTarget) || requestedRevision ? "revision" : "new";
+        var rawDocumentJson = documentJson;
+        Generation.Pipeline.GenerationItemInfo? resolvedItem = null;
+
         // Registry schema-v1 requires filterId, work.tmdbId, work.mediaType and
         // edition.name; the pipeline's draft speaks Jellyfin shapes ("Video",
         // no tmdb, no identity). Map exactly like the ingest hook does — found
@@ -398,11 +430,10 @@ public sealed class AngelFinCommunityController : ControllerBase
         // Without a resolver (unit tests) the draft is sent as-is.
         if (itemResolver is not null)
         {
-            var publishMode0 = string.Equals(mode, "revision", StringComparison.OrdinalIgnoreCase) ? "revision" : "new";
-            var item = itemResolver(job.ItemId);
+            resolvedItem = itemResolver(job.ItemId);
             if (!CommunityIngestMapper.TryBuildIngestDocument(
-                    documentJson, item, out var mappedJson, out var mapError,
-                    filterIdOverride: publishMode0 == "revision" ? filterId : null))
+                    rawDocumentJson, resolvedItem, out var mappedJson, out var mapError,
+                    filterIdOverride: publishMode == "revision" ? publishTarget : null))
             {
                 return (new CommunityPublishOutcome(false, $"Publish blocked: {mapError}."), job, null);
             }
@@ -412,10 +443,53 @@ public sealed class AngelFinCommunityController : ControllerBase
 
         try
         {
-            var publishMode = string.Equals(mode, "revision", StringComparison.OrdinalIgnoreCase) ? "revision" : "new";
-            var result = publishMode == "revision"
-                ? await client.PublishRevisionAsync(filterId ?? string.Empty, documentJson).ConfigureAwait(false)
-                : await client.PublishFilterAsync(documentJson).ConfigureAwait(false);
+            CommunityPublishResult? result = null;
+            var publishedMode = publishMode;
+            if (publishMode == "revision")
+            {
+                try
+                {
+                    result = await client.PublishRevisionAsync(publishTarget ?? string.Empty, documentJson)
+                        .ConfigureAwait(false);
+                }
+                catch (RegistryClientException ex) when (ex.StatusCode == 404 && explicitNewAfter404)
+                {
+                    // Explicit, confirmed publish-as-new — allowed ONLY after the
+                    // actual registry 404 for the prior chain. Never automatic
+                    // (requires confirmNewAfter404 / mode=new-after-404) and
+                    // never offered for a 403.
+                    if (itemResolver is not null && resolvedItem is not null)
+                    {
+                        if (!CommunityIngestMapper.TryBuildIngestDocument(
+                                rawDocumentJson, resolvedItem, out var mappedNewJson, out var mapError))
+                        {
+                            return (new CommunityPublishOutcome(false, $"Publish blocked: {mapError}."), job, null);
+                        }
+
+                        documentJson = mappedNewJson;
+                    }
+
+                    try
+                    {
+                        result = await client.PublishFilterAsync(documentJson).ConfigureAwait(false);
+                    }
+                    catch (Exception newEx) when (newEx is RegistryClientException or HttpRequestException or JsonException)
+                    {
+                        return (new CommunityPublishOutcome(false, $"Publish failed: {newEx.Message}"), job, null);
+                    }
+
+                    publishedMode = "new";
+                }
+            }
+            else
+            {
+                result = await client.PublishFilterAsync(documentJson).ConfigureAwait(false);
+            }
+
+            if (result is null)
+            {
+                return (new CommunityPublishOutcome(false, "Publish failed: registry returned no result."), job, null);
+            }
 
             var statusNote = string.Equals(result.Status, "PENDING_REVIEW", StringComparison.OrdinalIgnoreCase)
                 ? " — held PENDING_REVIEW (machine-generated submissions require a Community review)"
@@ -427,7 +501,7 @@ public sealed class AngelFinCommunityController : ControllerBase
             // persistence failure never fails the publish itself.
             var persistedNote = string.Empty;
             var publicationFilterId = result.FilterId
-                ?? (publishMode == "revision" ? filterId : null);
+                ?? (publishedMode == "revision" ? publishTarget : null);
             if (!string.IsNullOrWhiteSpace(publicationFilterId) || !string.IsNullOrWhiteSpace(result.RevisionId))
             {
                 var store = publications ?? AngelFinRuntime.CommunityPublicationStore;
@@ -475,14 +549,33 @@ public sealed class AngelFinCommunityController : ControllerBase
             }
 
             return (new CommunityPublishOutcome(true,
-                    $"Published {publishMode} revision {result.RevisionId ?? "-"} (ETag {result.ETag ?? "-"}){statusNote}.{persistedNote}{evidenceNote}",
-                    FilterId: result.FilterId, RevisionId: result.RevisionId, Revision: result.Revision,
+                    $"Published {publishedMode} revision {result.RevisionId ?? "-"} (ETag {result.ETag ?? "-"}){statusNote}.{persistedNote}{evidenceNote}",
+                    FilterId: result.FilterId ?? (publishedMode == "revision" ? publishTarget : null),
+                    RevisionId: result.RevisionId, Revision: result.Revision,
                     Status: result.Status, ETag: result.ETag),
                 job, null);
         }
         catch (ArgumentException ex)
         {
             return (new CommunityPublishOutcome(false, ex.Message), job, null);
+        }
+        catch (RegistryClientException ex) when (publishMode == "revision" && publishTarget is not null)
+        {
+            var failure = CommunityRevisionTarget.DescribeRevisionFailure(publishTarget, ex.StatusCode, ex.Message, ex.ErrorCode);
+            if (ex.StatusCode == 404)
+            {
+                failure += " To publish this regenerated movie as a NEW chain instead, retry with explicit confirmation: " +
+                           "mode='new-after-404' (or confirmNewAfter404=true). The publish-as-new choice is offered only after a 404 " +
+                           "for the prior chain; it is never automatic and never allowed for a 403.";
+            }
+
+            var canOfferNew = ex.StatusCode == 404;
+            return (new CommunityPublishOutcome(
+                false,
+                failure,
+                CanPublishNewAfter404: canOfferNew,
+                PriorChainId: canOfferNew ? publishTarget : null),
+                job, null);
         }
         catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or JsonException)
         {
@@ -677,17 +770,43 @@ public sealed class AngelFinCommunityController : ControllerBase
         return builder.Length == 0 ? "_empty" : builder.ToString();
     }
 
-    private IActionResult CommunityResultPage(string title, bool ok, string detail, object outcome)
+    internal IActionResult CommunityResultPage(
+        string title, bool ok, string detail, object outcome, string? publishJobId = null)
     {
         var (json, jsonError) = TrySerialize(outcome);
         var html = new StringBuilder()
             .Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>").Append(WebUtility.HtmlEncode(title)).Append("</title>")
             .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
-            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'></head><body><div class='content'><div class='card'><div class='card-hd'><h2>")
+            .Append("</head><body><div class='content'><div class='card'><div class='card-hd'><h2>")
             .Append(WebUtility.HtmlEncode(title)).Append("</h2></div><div class='card-bd'>")
             .Append("<p><span class='status-pill ").Append(ok ? "ok" : "err").Append("'><span class='dot'></span>")
             .Append(ok ? "done" : "failed").Append("</span></p>")
             .Append("<p style='white-space:pre-line'>").Append(WebUtility.HtmlEncode(detail)).Append("</p>");
+
+        if (outcome is CommunityPublishOutcome publish &&
+            publish.CanPublishNewAfter404 &&
+            !string.IsNullOrWhiteSpace(publishJobId))
+        {
+            // Offered ONLY after the registry answered 404 for the prior chain
+            // (never for 403 or any other failure). Explicit button + confirm;
+            // same HTML escaping as the other server-rendered forms. The form is
+            // posted by scripted fetch with the Jellyfin Authorization header
+            // (settings JS bindForms in-shell; inline script when standalone),
+            // never by a raw no-header native form post.
+            var confirmText = WebUtility.HtmlEncode(
+                "The existing Community chain was not found (404). Publish this movie as a NEW Community chain? " +
+                "This is never automatic.");
+            html.Append("<form class='inline' method='post' action='/AngelFin/community/publish' data-confirm='")
+                .Append(confirmText).Append("'>")
+                .Append("<input type='hidden' name='jobId' value='").Append(WebUtility.HtmlEncode(publishJobId)).Append("'/>")
+                .Append("<input type='hidden' name='mode' value='new-after-404'/>")
+                .Append("<input type='hidden' name='filterId' value='").Append(WebUtility.HtmlEncode(publish.PriorChainId ?? string.Empty)).Append("'/>")
+                .Append("<input type='hidden' name='confirm' value='yes'/>")
+                .Append("<input type='hidden' name='confirmNewAfter404' value='true'/>")
+                .Append("<button class='btn btn-danger' type='submit' data-publish-new-after-404='true'>Publish as new chain</button>")
+                .Append("</form>");
+        }
+
         if (json is not null)
         {
             html.Append("<p class='muted mono' style='word-break:break-all'>").Append(WebUtility.HtmlEncode(json)).Append("</p>");
@@ -697,8 +816,9 @@ public sealed class AngelFinCommunityController : ControllerBase
             html.Append("<p class='muted'>result payload: ").Append(WebUtility.HtmlEncode(jsonError)).Append("</p>");
         }
 
-        html.Append("<p><a class='settings-link' href='/AngelFin'>&larr; back to dashboard</a></p>")
-            .Append("</div></div></div></body></html>");
+        html.Append("<p><a class='settings-link' href='/AngelFin'>&larr; back to dashboard</a></p>");
+
+        html.Append("</div></div></div></body></html>");
         return Content(html.ToString(), "text/html; charset=utf-8");
     }
 
@@ -707,7 +827,7 @@ public sealed class AngelFinCommunityController : ControllerBase
         var html = new StringBuilder()
             .Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Publish to Community</title>")
             .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
-            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'></head><body><div class='content'><div class='card'><div class='card-hd'><h2>Publish draft to Community</h2></div><div class='card-bd'>")
+            .Append("</head><body><div class='content'><div class='card'><div class='card-hd'><h2>Publish draft to Community</h2></div><div class='card-bd'>")
             .Append("<p>Draft from generation job <span class='mono'>").Append(WebUtility.HtmlEncode(jobId)).Append("</span>: <strong>")
             .Append(WebUtility.HtmlEncode(draftSummary)).Append("</strong></p>")
             .Append("<p class='muted'>Machine-generated submissions land <span class='status-pill warn'>PENDING_REVIEW</span> on the Community registry until a reviewer approves them. The document is published with this server's scoped registry credential.</p>")
@@ -718,7 +838,8 @@ public sealed class AngelFinCommunityController : ControllerBase
             .Append("<input type='hidden' name='confirm' value='yes'/>")
             .Append("<button class='btn btn-p' type='submit'>Approve &amp; publish</button></form> ")
             .Append("<a class='settings-link' href='/AngelFin'>Cancel</a>")
-            .Append("</div></div></div></body></html>");
+            .Append("</div></div></div>");
+        html.Append("</body></html>");
         return Content(html.ToString(), "text/html; charset=utf-8");
     }
 

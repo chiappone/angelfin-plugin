@@ -200,6 +200,23 @@ public sealed class ConnectionTestControllerTests
         Assert.NotNull(probe.SeenTarget);
     }
 
+    [Theory]
+    [InlineData("ftp://x.example.com")]
+    [InlineData("file:///etc/passwd")]
+    [InlineData("javascript:alert(1)")]
+    public async Task TestCore_NonHttpSchemes_AreRejectedBeforeProbe(string baseUrl)
+    {
+        var probe = new StubProbe();
+        var controller = new AngelFinConnectionTestController();
+
+        var result = await controller.TestCore(
+            new ConnectionTestRequest { Target = "jellyfinApi", BaseUrl = baseUrl, Credential = "k" }, probe);
+
+        Assert.False(result.Ok);
+        Assert.Contains("absolute http(s)", result.Detail);
+        Assert.Null(probe.SeenBaseUrl); // probe never called
+    }
+
     [Fact]
     public async Task TestCore_UnknownTarget_ReturnsFailureResult()
     {

@@ -15,6 +15,8 @@ using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Tasks;
 using Jellyfin.Data.Enums;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,6 +46,7 @@ namespace AngelFin.Plugin.Api;
 /// </para>
 /// </summary>
 [Route("AngelFin")]
+[Authorize(Policy = Policies.RequiresElevation)]
 public sealed class AngelFinGenerationJobsController : ControllerBase
 {
     /// <summary>Canonical generation category order (spec §6.4 category scope).</summary>

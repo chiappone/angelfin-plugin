@@ -433,9 +433,8 @@ public sealed class AngelFinGenerationJobsControllerTests : IDisposable
             Assert.Contains("gen-search-input", html);
             Assert.Contains("gen-search-btn", html);
             Assert.Contains("gen-search-results", html);
-            Assert.Contains("generation-search", html);
-            Assert.Contains("generation-jobs", html);
-            Assert.Contains("<script>", html);
+            Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
+            // Picker/search endpoints live in the settings JS module now.
             // Stale PLG-110 auto-queue copy must be gone.
             Assert.DoesNotContain("queued automatically", html);
         }

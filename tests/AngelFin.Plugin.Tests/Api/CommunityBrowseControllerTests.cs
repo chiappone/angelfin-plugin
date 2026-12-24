@@ -151,16 +151,15 @@ public sealed class CommunityBrowseControllerTests : IDisposable
             Assert.Contains("id='afBrowseQ'", html);
             Assert.Contains("id='afBrowseGo'", html);
             Assert.Contains("id='afBrowseResults'", html);
-            Assert.Contains("/AngelFin/community/browse", html);
-            Assert.Contains("afBrowseInstall", html); // per-row install form id pattern
             Assert.Contains("action='/AngelFin/community/fetch'", html);
-            // Install-by-ID paste row: a real form posting filterId, so the
-            // standalone page works natively and the settings embed routes it
-            // through its form interceptor with zero custom JS.
+            // Browse behavior is wired by the settings JS module (search proxy
+            // and install buttons are not inline-scripted in the server HTML).
             Assert.Contains("af-browse-paste", html);
             Assert.Contains("id='afBrowsePasteId'", html);
             Assert.Contains("name='filterId'", html);
-            Assert.DoesNotContain("Token", html, StringComparison.OrdinalIgnoreCase); // no credentials echoed
+            Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("DeviceToken", html);
+            Assert.DoesNotContain("JellyfinApiKey", html); // no credentials echoed
         }
         finally
         {

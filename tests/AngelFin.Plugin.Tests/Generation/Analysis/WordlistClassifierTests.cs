@@ -63,14 +63,14 @@ public sealed class WordlistClassifierTests
     }
 
     [Fact]
-    public void MultiSeverityCue_TakesLowestSeverityWord()
+    public void MultiSeverityCue_TakesHighestSeverityWord()
     {
-        // JS quirk: severity keys enumerate 2,3,4,5 and the classifier breaks
-        // after the first hit — "damn" (sev 2) beats "fuck" (sev 5).
+        // Review 3 item 3: the highest matching severity in the cue wins, so
+        // "damn" (sev 2) + "fuck" (sev 5) records severity 5.
         var entries = WordlistClassifier.Classify([Cue(0, 1000, "damn it, fuck off")]);
 
         var entry = Assert.Single(entries);
-        Assert.Equal(2, entry.Severity);
+        Assert.Equal(5, entry.Severity);
         Assert.Equal("damn it, fuck off", entry.Label);
     }
 

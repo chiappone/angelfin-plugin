@@ -251,18 +251,25 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     }
 
     [Fact]
-    public async Task Draft_WithTrickplay_ClaimsVisionAndStages()
+    public async Task Draft_WithTrickplay_ClaimsOnlyVisionStagesThatActuallyScanned()
     {
         WriteTrickplay();
         var store = NewLlmConfigStore();
-        var pipeline = NewLlmPipeline(store, Dir, new FakeSubtitleAcquisition(TestSrt));
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepEmptyHitsHandler());
 
         var doc = await RunAllStages(pipeline, store);
 
         var method = Assert.IsType<FilterMethod>(doc.Meta!.Method);
         Assert.True(method.Vision);
-        Assert.True(method.VisionConfirm);
+        // Confirm had no [REVIEW] window to scan (LLM returned no candidates) —
+        // scanned nothing means it did not run. Sweep analyzed one sheet.
+        Assert.False(method.VisionConfirm);
         Assert.True(method.VisionSweep);
+        Assert.False(doc.Meta.Analysis!.Vision!.ConfirmRan);
+        Assert.True(doc.Meta.Analysis.Vision.SweepRan);
+        Assert.True(doc.Meta.Analysis.Vision.SheetsAvailable);
+        Assert.Equal(64, doc.Meta.Analysis.Vision.FramesScanned);
         Assert.DoesNotContain("no vision analysis", doc.Meta.Description);
     }
 

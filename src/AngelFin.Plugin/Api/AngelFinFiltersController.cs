@@ -2,6 +2,8 @@ using System;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Filters;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
@@ -18,11 +20,14 @@ namespace AngelFin.Plugin.Api;
 ///   publication (if any) is untouched, and generation jobs/batches/publication
 ///   records/bindings are left alone.
 ///
-/// No auth attribute: follows the plugin's existing /AngelFin/* convention
-/// (see AngelFinBindingsController / AngelFinCommunityController).
+/// Requires the Jellyfin administrator (<see cref="Policies.RequiresElevation"/>)
+/// policy; like every /AngelFin/* route (the anonymous allow list is empty).
+/// Browser callers must send the web client's Authorization header through
+/// scripted requests (never a token in a URL).
 /// </summary>
 [ApiController]
 [Route("AngelFin/filters")]
+[Authorize(Policy = Policies.RequiresElevation)]
 public sealed class AngelFinFiltersController : ControllerBase
 {
     public sealed record DeleteFilterRequest(string? FilterId);

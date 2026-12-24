@@ -236,14 +236,22 @@ public sealed class JellyfinCommunityRegistryClient : IRegistryClient
         var statusCode = (int)response.StatusCode;
         var reason = response.ReasonPhrase;
         response.Dispose();
-        throw new RegistryClientException($"registry returned {statusCode} {reason}".Trim());
+        throw new RegistryClientException($"registry returned {statusCode} {reason}".Trim(), statusCode);
     }
 }
 
 /// <summary>Non-success registry response surfaced as a typed exception.</summary>
 public sealed class RegistryClientException : Exception
 {
-    public RegistryClientException(string message) : base(message)
+    /// <summary>Actual HTTP status code from the registry, when the exception came from an HTTP response.</summary>
+    public int? StatusCode { get; }
+
+    /// <summary>Registry error code (e.g. edition-identity-violation) when the error body carried one.</summary>
+    public string? ErrorCode { get; }
+
+    public RegistryClientException(string message, int? statusCode = null, string? errorCode = null) : base(message)
     {
+        StatusCode = statusCode;
+        ErrorCode = string.IsNullOrWhiteSpace(errorCode) ? null : errorCode.Trim();
     }
 }

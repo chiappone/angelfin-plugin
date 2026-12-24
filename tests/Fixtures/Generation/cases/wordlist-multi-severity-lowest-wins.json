@@ -24,5 +24,7 @@
         "reviewed": false
       }
     }
-  ]
+  ],
+  "xfail": true,
+  "xfailReason": "C# intentionally takes the HIGHEST matching severity per review 2026-12-24 (a cue with damn+fuck records 5, not legacy TS lowest 2); expected block stays the legacy TS output."
 }

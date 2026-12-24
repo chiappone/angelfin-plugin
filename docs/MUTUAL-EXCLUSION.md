@@ -21,9 +21,18 @@ below makes the plugin the owner whenever it is actively enforcing.
 
   ```
   GET /AngelFin/claims
+  Authorization: MediaBrowser Token="<Jellyfin API key or administrator token>"
   → { "plugin": "AngelFin", "claimSessions": true,
       "sessions": [ { "sessionId": "...", "claimedAtUtc": "..." } ] }
   ```
+
+  The endpoint requires Jellyfin's `RequiresElevation` (administrator) policy.
+  A Jellyfin API key satisfies it: in Jellyfin 12.4 API-key auth sets
+  `IsApiKey=true` and `CustomAuthenticationHandler` maps that to
+  `ClaimTypes.Role = Administrator`, which is exactly what the policy requires.
+  No app change is needed because the watcher already sends its configured
+  Jellyfin API-key Authorization header; it must NOT use a normal user token
+  (403 → fail-open "no claims known").
 
 - The claim is released on session teardown (stop/session end/plugin unload).
 - The claim is published only when the plugin config `ClaimSessions = true`
@@ -34,7 +43,10 @@ below makes the plugin the owner whenever it is actively enforcing.
 **Watcher side (stand-down):**
 
 - Before acting on any session, the watcher probes `GET /AngelFin/claims`
-  (1.5 s timeout, result cached 2 s).
+  (1.5 s timeout, result cached 2 s) with
+  `Authorization: MediaBrowser Token="<its Jellyfin API key>"` (already sent by
+  `getClaimedSessions`; the watcher talks to Jellyfin directly over Tailscale,
+  not through the public hostname).
 - If the session id appears in `sessions`, the watcher sends **no** Mute,
   Unmute, or Seek for it. If the watcher had issued a mute before the claim
   appeared, it releases it once and then stands down.
@@ -62,8 +74,9 @@ below makes the plugin the owner whenever it is actively enforcing.
    "PLG-061: while we own (enforce) this session, the Node mute-watcher must
    stand down"). Report-only matches never claim.
 3. `AngelFinClaimsController` serves `GET /AngelFin/claims` from
-   `SessionClaimRegistry.Shared` (no auth required; read-only session ids +
-   timestamps). Claims are also mirrored to `<Jellyfin data>/angelfin/claims.json`.
+   `SessionClaimRegistry.Shared` under the `RequiresElevation` administrator
+   policy (read-only session ids + timestamps; no longer anonymous). Claims are
+   also mirrored to `<Jellyfin data>/angelfin/claims.json`.
 4. The app watcher (AngelFinApp `src/lib/mute-watcher.ts`, `getClaimedSessions`,
    app commit 38c0c87) probes the endpoint every poll cycle (1.5 s timeout,
    2 s cache), builds a `Set<string>` of `sessions[].sessionId`, and skips all
@@ -74,11 +87,18 @@ below makes the plugin the owner whenever it is actively enforcing.
    watcher resumes enforcement for that session if it still qualifies.
 
 **Probe failure / rollback semantics (fail-open):** if the claims endpoint
-returns non-200 (404 on an older plugin build), times out, or is unreachable,
+returns non-200 (404 on an older plugin build, or 401/403 when the watcher's
+Jellyfin API key is missing/revoked/not admin), times out, or is unreachable,
 the watcher treats it as "no claims known" and behaves exactly as before
 PLG-061. Consequences:
 
 - Deploy order is safe in both directions (plugin first or watcher first).
+- **Credential requirement:** after the security hardening, the watcher MUST
+  use a valid Jellyfin API key (or administrator token) whose header is
+  `Authorization: MediaBrowser Token="<key>"`; a normal user token gets 403 and
+  degrades to fail-open double-enforcement. Verify with the header before
+  enabling the watcher (which is currently disabled). The key comes from the
+  app's existing Jellyfin API-key setting, over Tailscale direct to Jellyfin.
 - **Rollback path:** disabling the plugin's enforcement (or the
   `ClaimSessions=false` config) empties `sessions` and sets `claimSessions:
   false`; the watcher automatically re-enables itself with no app change.
@@ -93,7 +113,7 @@ PLG-061. Consequences:
 Steps to retire the app watcher once the plugin is proven on the live server:
 
 1. **Preconditions:** plugin deployed and enforcing on live Jellyfin;
-   `curl http://<jellyfin>:8096/AngelFin/claims` returns 200 from the app host;
+   `curl -s -H 'Authorization: MediaBrowser Token="<key>"' http://<jellyfin>:8096/AngelFin/claims` returns 200 from the app host (without the header it must return 401);
    single-execution verified (see below).
 2. **Cutover:** stop the watcher on the app host (systemd service / process
    supervisor for AngelFinApp) — do not change the plugin config. The plugin
@@ -132,6 +152,6 @@ been observed on the live server yet:
 
 - Plugin unit tests: `CoordinatorEditionMatchTests` (claim on enforce, release
   on teardown, no claim on report-only), `SessionClaimRegistryTests`.
-- Live: `curl http://<jellyfin>/AngelFin/claims` shows claimed sessions during
-  playback of a confirmed-match item; the watcher logs
+- Live: `curl -H 'Authorization: MediaBrowser Token="<key>"' http://<jellyfin>/AngelFin/claims` shows claimed sessions during
+  playback of a confirmed-match item; without credentials/authorization the same URL returns 401; the watcher logs
   `plugin claims N session(s) — standing down (PLG-061)`.

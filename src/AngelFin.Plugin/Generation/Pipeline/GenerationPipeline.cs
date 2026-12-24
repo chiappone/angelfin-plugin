@@ -158,7 +158,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         if (!result.HasText)
         {
             return new GenerationStageOutcome(false,
-                "No subtitles available (embedded extraction and fallback both failed); cannot generate.");
+                "No subtitles available (embedded extraction and fallback both failed); cannot generate. " +
+                "Rejected tracks: " + FormatRejections(result.Rejections));
         }
 
         var cues = SubtitleParser.Parse(result.SubtitleText!);
@@ -168,9 +169,29 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 "Subtitle text acquired but no cues could be parsed.");
         }
 
+        // Truthful scan evidence: use the acquisition service's own shared-gate
+        // assessment when present; otherwise (custom/legacy service fakes)
+        // evaluate the same shared gate here. Either way never claim checks
+        // passed unless the gate actually passed.
+        var englishPreferred = SubtitlecatClient.LangMatches(request.PreferredLanguage, "english");
+        var assessment = SubtitleQualityGate.Evaluate(result.SubtitleText, item.RuntimeMs, englishPreferred);
+        var sourceLabel = result.Source switch
+        {
+            SubtitleAcquisitionSource.Subtitlecat => "subtitlecat",
+            _ => "embedded"
+        };
+        var analysis = result.Analysis ?? assessment.ToAnalysis(sourceLabel, null);
         WriteArtifact(context.WorkingDirectory, "cues.json", cues);
+        WriteArtifact(context.WorkingDirectory, "subtitle-analysis.json", analysis);
+
+        var trackLabel = result.Source == SubtitleAcquisitionSource.Embedded
+            ? result.EmbeddedTrackIndex is int trackIndex ? $"track {trackIndex}" : "track unknown"
+            : "subtitlecat download";
+        var checksLabel = analysis.ChecksPassed
+            ? "checks passed"
+            : $"checks not passed: {assessment.ChecksNotPassedReason ?? "not verified"}";
         return new GenerationStageOutcome(true,
-            $"Acquired {cues.Count} cue(s) via {result.Source}.");
+            $"Acquired {cues.Count} cue(s) via {sourceLabel}, {trackLabel}; {checksLabel}; rejected tracks: {FormatRejections(result.Rejections)}.");
     }
 
     // ---- stage 2: wordlist (CPU-only, §6.1) -------------------------------
@@ -208,18 +229,67 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 ? "no LLM categories requested"
                 : "no LLM endpoint configured — wordlist-only draft (§6.1)";
             WriteArtifact(context.WorkingDirectory, "llm.json", Array.Empty<FilterEntry>());
+            WriteArtifact(context.WorkingDirectory, "llm-stage.json",
+                new LlmStageEvidence(false, 0, 0, 0, 0, 0, config.LlmModel, config.LlmProvider,
+                    config.LlmEndpointUrl, LlmConfigFingerprint(config)));
             return new GenerationStageOutcome(true, $"LLM classification skipped: {why}.");
         }
 
         var cues = RequireArtifact<SubtitleCue[]>(context.WorkingDirectory, "cues.json");
 
-        var entries = await LlmClassifier.ClassifyAsync(
+        var classification = await LlmClassifier.ClassifyWithStatsAsync(
             _llm, config.LlmEndpointUrl, config.LlmModel, cues, llmCategories, ct,
             config.LlmApiKey, config.LlmProvider)
             .ConfigureAwait(false);
 
-        WriteArtifact(context.WorkingDirectory, "llm.json", entries);
-        return new GenerationStageOutcome(true, $"{entries.Count} entry(ies) from LLM classification.");
+        var fullySucceeded = classification.FailedChunks == 0 &&
+                             classification.UnparseableChunks == 0 &&
+                             classification.SucceededChunks == classification.TotalChunks;
+        if (!fullySucceeded)
+        {
+            // Review 3 item 1: an LLM outage or unparseable reply must FAIL the
+            // stage so nothing is assembled or published. Never leave an
+            // llm.json that a resume would treat as a finished stage.
+            TryDeleteArtifact(context.WorkingDirectory, "llm.json");
+            WriteArtifact(context.WorkingDirectory, "llm-stage.json",
+                new LlmStageEvidence(
+                    Ran: false,
+                    classification.TotalChunks,
+                    classification.SucceededChunks,
+                    classification.FailedChunks,
+                    classification.UnparseableChunks,
+                    classification.Entries.Count,
+                    config.LlmModel,
+                    config.LlmProvider,
+                    config.LlmEndpointUrl,
+                    LlmConfigFingerprint(config),
+                    classification.TotalAttempts));
+            return new GenerationStageOutcome(false,
+                $"LLM classification failed: {classification.SucceededChunks}/{classification.TotalChunks} chunk(s) succeeded, " +
+                $"{classification.FailedChunks} failed, {classification.UnparseableChunks} unparseable " +
+                $"after up to {LlmClassifier.MaxChunkAttempts} attempt(s) each ({classification.TotalAttempts} total attempts); " +
+                "nothing was assembled or published — retry/resume will re-run this stage.");
+        }
+
+        WriteArtifact(context.WorkingDirectory, "llm.json", classification.Entries);
+        WriteArtifact(context.WorkingDirectory, "llm-stage.json",
+            new LlmStageEvidence(
+                Ran: classification.SucceededChunks > 0,
+                classification.TotalChunks,
+                classification.SucceededChunks,
+                classification.FailedChunks,
+                classification.UnparseableChunks,
+                classification.Entries.Count,
+                config.LlmModel,
+                config.LlmProvider,
+                config.LlmEndpointUrl,
+                LlmConfigFingerprint(config),
+                classification.TotalAttempts));
+        return new GenerationStageOutcome(true,
+            $"{classification.Entries.Count} entry(ies) from LLM classification " +
+            $"({classification.SucceededChunks}/{classification.TotalChunks} chunk(s) succeeded, " +
+            $"{classification.FailedChunks} failed, {classification.UnparseableChunks} unparseable, " +
+            $"{classification.TotalAttempts} attempt(s)).");
     }
 
     // ---- stage 4: vision confirmation -------------------------------------
@@ -331,22 +401,34 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
     private FilterMeta BuildDraftMeta(
         GenerationConfig config, CoverageGateDecision? decision, List<FilterEntry> entries,
-        bool hasTrickplay, VisionDisclosureState visionDisclosure)
+        FilterAnalysis analysis, bool subtitlesRan, bool llmRan, bool confirmRan, bool sweepRan,
+        VisionDisclosureState visionDisclosure)
     {
-        // §3.4 method disclosure: which analyzers actually ran. Vision is the
-        // headline fact — a subtitles-only draft misses what isn't spoken.
-        // A configured path is not the same as a path that ran: the vision
-        // stages short-circuit to "done" when the item has no trickplay
-        // sheets, so an item without trickplay must not claim vision.
-        var visionAvailable = CanRunVision(config, out _) && hasTrickplay;
-        var visionConfirm = visionAvailable && config.VisionConfirmEnabled;
-        var visionSweep = visionAvailable && config.VisionSweepEnabled;
-        var vision = visionConfirm || visionSweep;
-        var llm = config.LlmGenerationReady;
+        // §3.4 method disclosure: which analyzers ACTUALLY ran, not what was
+        // configured. A stage that was skipped, had no trickplay sheets,
+        // scanned nothing or failed did not run.
+        var vision = confirmRan || sweepRan;
 
-        var methodBits = new List<string> { "subtitles" };
-        if (llm) methodBits.Add("LLM");
-        if (vision) methodBits.Add("vision");
+        var methodBits = new List<string>();
+        if (subtitlesRan)
+        {
+            methodBits.Add("subtitles");
+        }
+
+        if (llmRan)
+        {
+            methodBits.Add("LLM");
+        }
+
+        if (vision)
+        {
+            methodBits.Add("vision");
+        }
+
+        if (methodBits.Count == 0)
+        {
+            methodBits.Add("no analysis");
+        }
 
         return new FilterMeta
         {
@@ -357,10 +439,10 @@ public sealed class GenerationPipeline : IGenerationPipeline
             Method = new FilterMethod
             {
                 Vision = vision,
-                Subtitles = true,
-                Llm = llm,
-                VisionConfirm = visionConfirm,
-                VisionSweep = visionSweep,
+                Subtitles = subtitlesRan,
+                Llm = llmRan,
+                VisionConfirm = confirmRan,
+                VisionSweep = sweepRan,
                 Model = config.LlmModel
             },
             Counts = new MetaCounts
@@ -368,6 +450,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 Mute = entries.Count(e => string.Equals(e.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase)),
                 Skip = entries.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase))
             },
+            Analysis = analysis,
             FilteredContentSummary = FilteredContentSummaryBuilder.Build(entries, visionDisclosure)
         };
     }
@@ -375,7 +458,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
     private GenerationStageOutcome ExecuteAssembleDraft(GenerationStageContext context)
     {
         var item = RequireItem(context);
-        var entries = LoadPostVisionEntries(context.WorkingDirectory);
+        var entries = DedupeLanguageEntries(LoadPostVisionEntries(context.WorkingDirectory));
 
         // Normalize: sort by startMs, guarantee schema-valid spans (0 <=
         // startMs < endMs, entries clamped to the edition runtime) and split
@@ -398,6 +481,20 @@ public sealed class GenerationPipeline : IGenerationPipeline
         }
 
         var config = context.Config;
+        var trickplaySet = _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId);
+        var sheetsAvailable = trickplaySet is not null && trickplaySet.SheetPaths.Count > 0;
+
+        var subtitleEvidence = LoadSubtitleEvidence(context, item);
+        var subtitleAnalysis = subtitleEvidence.Analysis;
+        var visionAnalysis = BuildVisionAnalysis(context, sheetsAvailable, trickplaySet);
+        var llmEvidence = ReadArtifact<LlmStageEvidence>(context.WorkingDirectory, "llm-stage.json");
+        var llmRan = LlmEvidenceClaimsRun(llmEvidence, config);
+        var llmCoverageSatisfied =
+            !LlmStageRequired(config, context.Job.RequestedCategories) ||
+            LlmEvidenceFullySucceeded(llmEvidence, config);
+        var subtitlesRan = subtitleEvidence.CueCount > 0;
+        var analysis = ToFilterAnalysis(subtitleAnalysis, visionAnalysis);
+
         var doc = new FilterDocument
         {
             SchemaVersion = 1,
@@ -409,10 +506,12 @@ public sealed class GenerationPipeline : IGenerationPipeline
             },
             Edition = new EditionInfo { RuntimeMs = runtimeMs },
             Entries = normalized,
-            Coverage = BuildCoverage(context, decision),
+            Coverage = BuildCoverage(
+                context, subtitleAnalysis, llmRan, visionAnalysis.ConfirmRan, visionAnalysis.SweepRan,
+                llmCoverageSatisfied),
             Meta = BuildDraftMeta(
-                config, decision, normalized,
-                hasTrickplay: _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId) is not null,
+                config, decision, normalized, analysis, subtitlesRan, llmRan,
+                visionAnalysis.ConfirmRan, visionAnalysis.SweepRan,
                 visionDisclosure: DetermineVisionDisclosure(context.WorkingDirectory, normalized))
         };
 
@@ -424,16 +523,21 @@ public sealed class GenerationPipeline : IGenerationPipeline
         // uploads them to the Community revision after publishing (reviewer-only,
         // deleted when the reviewer approves/corrects/rejects).
         var evidenceFrames = VisionEvidenceBuilder.WriteFrames(
-            context.WorkingDirectory, normalized, _trickplay.Locate(_jellyfinDataPath, context.Job.ItemId));
+            context.WorkingDirectory, normalized, trickplaySet);
         var evidenceNote = evidenceFrames.Count > 0
             ? $"; {evidenceFrames.Count} evidence frame(s)"
             : string.Empty;
+        var subtitleNote = subtitleEvidence.LegacyArtifacts
+            ? "; subtitle checks not verified (legacy acquisition artifact)"
+            : subtitleAnalysis?.ChecksPassed == true
+                ? "; subtitle checks passed"
+                : "; subtitle checks not passed";
 
         var detail = decision is null
-            ? $"Draft written with {normalized.Count} entry(ies); runtime unknown — coverage gates not evaluated{evidenceNote}."
+            ? $"Draft written with {normalized.Count} entry(ies); runtime unknown — coverage gates not evaluated{subtitleNote}{evidenceNote}."
             : decision.ExceedsWarning
-                ? $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0} (warning threshold){evidenceNote}."
-                : $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0}{evidenceNote}.";
+                ? $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0} (warning threshold){subtitleNote}{evidenceNote}."
+                : $"Draft written with {normalized.Count} entry(ies); skip coverage {decision.SkipCoverage:P0}{subtitleNote}{evidenceNote}.";
 
         return new GenerationStageOutcome(true, detail, draftPath);
     }
@@ -581,26 +685,376 @@ public sealed class GenerationPipeline : IGenerationPipeline
         return LoadPreVisionEntries(workDir);
     }
 
-    private static CoverageInfo BuildCoverage(GenerationStageContext context, CoverageGateDecision? decision)
+    private sealed record LoadedSubtitleEvidence(
+        SubtitleAnalysis? Analysis, bool LegacyArtifacts, int CueCount);
+
+    private static string FormatRejections(IReadOnlyList<string>? rejections) =>
+        rejections is { Count: > 0 }
+            ? string.Join("; ", rejections.Take(6)) +
+              (rejections.Count > 6 ? $"; (+{rejections.Count - 6} more)" : string.Empty)
+            : "none";
+
+    /// <summary>
+    /// Loads the contract subtitle evidence block written by acquire-subtitles.
+    /// Resumed legacy artifacts lack <c>subtitle-analysis.json</c>: when the old
+    /// acquire-stage detail names the source, reconstruct the block from cues
+    /// with <c>checksPassed=false</c>; when the source is UNKNOWN, omit the
+    /// subtitles block entirely instead of guessing (vision evidence still
+    /// stands and language coverage stays <c>partial</c>).
+    /// </summary>
+    private static LoadedSubtitleEvidence LoadSubtitleEvidence(
+        GenerationStageContext context, GenerationItemInfo item)
+    {
+        var persisted = ReadArtifact<SubtitleAnalysis>(context.WorkingDirectory, "subtitle-analysis.json");
+        if (persisted is not null && !string.IsNullOrWhiteSpace(persisted.Source))
+        {
+            return new LoadedSubtitleEvidence(persisted, LegacyArtifacts: false, persisted.CueCount);
+        }
+
+        var cues = ReadArtifact<SubtitleCue[]>(context.WorkingDirectory, "cues.json")
+                   ?? Array.Empty<SubtitleCue>();
+        var source = InferLegacySource(context);
+        if (source is null)
+        {
+            return new LoadedSubtitleEvidence(null, LegacyArtifacts: true, cues.Length);
+        }
+
+        return new LoadedSubtitleEvidence(
+            SubtitleQualityGate.FromCues(cues, item.RuntimeMs, source, null),
+            LegacyArtifacts: true,
+            cues.Length);
+    }
+
+    /// <summary>Returns null when old artifacts do not prove the subtitle source.</summary>
+    private static string? InferLegacySource(GenerationStageContext context)
+    {
+        if (context.CompletedStages.TryGetValue("acquire-subtitles", out var state) &&
+            state.Detail is { Length: > 0 } detail)
+        {
+            if (detail.Contains("via Subtitlecat", StringComparison.OrdinalIgnoreCase))
+            {
+                return "subtitlecat";
+            }
+
+            if (detail.Contains("via Embedded", StringComparison.OrdinalIgnoreCase))
+            {
+                return "embedded";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Truthful vision evidence: a stage "ran" only when it was enabled, an LLM
+    /// endpoint was available, trickplay sheets existed AND it actually scanned
+    /// something. Skipped stages, missing sheets, zero analyzed windows/sheets
+    /// and fully failed scans all report false.
+    /// </summary>
+    private FilterVisionAnalysis BuildVisionAnalysis(
+        GenerationStageContext context, bool sheetsAvailable, TrickplaySheetSet? set)
+    {
+        var config = context.Config;
+        var canRun = CanRunVision(config, out _);
+        var confirm = ReadArtifact<VisionConfirmResult>(context.WorkingDirectory, "vision-confirm.json");
+        var sweepStats = ReadArtifact<VisionSweepStats>(context.WorkingDirectory, "vision-sweep-stats.json");
+
+        var confirmRan = false;
+        if (canRun && config.VisionConfirmEnabled && sheetsAvailable && confirm is not null)
+        {
+            confirmRan = confirm.WindowsAnalyzed is int windows
+                ? windows > 0
+                : confirm.Confirmed > 0 || confirm.Dropped > 0; // legacy checkpoint evidence
+        }
+
+        var sweepRan = false;
+        if (canRun && config.VisionSweepEnabled && sheetsAvailable)
+        {
+            if (sweepStats is not null)
+            {
+                sweepRan = sweepStats.SheetsAnalyzed > 0;
+            }
+            else
+            {
+                // Legacy checkpoint without stats: only persisted vision output proves a scan happened.
+                var legacySweep = ReadArtifact<FilterEntry[]>(context.WorkingDirectory, "vision-sweep.json");
+                var legacyHits = ReadArtifact<VisionSweepHit[]>(
+                    context.WorkingDirectory, VisionEvidenceBuilder.SweepHitsArtifact);
+                sweepRan = (legacySweep is not null &&
+                            legacySweep.Any(e => e is not null && IsVisionDerivedProvenance(e))) ||
+                           legacyHits is { Length: > 0 };
+            }
+        }
+
+        int? framesScanned = null;
+        if (confirmRan || sweepRan)
+        {
+            var tilesPerSheet = sheetsAvailable && set is not null ? set.TileWidth * set.TileHeight : 0;
+            var sheets = (sweepRan ? sweepStats?.SheetsAnalyzed ?? 0 : 0) +
+                         (confirmRan ? confirm?.SheetsScanned ?? 0 : 0);
+            if (tilesPerSheet > 0 && sheets > 0)
+            {
+                framesScanned = tilesPerSheet * sheets;
+            }
+        }
+
+        return new FilterVisionAnalysis
+        {
+            ConfirmRan = confirmRan,
+            SweepRan = sweepRan,
+            SheetsAvailable = sheetsAvailable,
+            FramesScanned = framesScanned
+        };
+    }
+
+    /// <summary>LLM configuration identity recorded in llm-stage.json so a resumed job whose config changed cannot claim the old run.</summary>
+    internal static string LlmConfigFingerprint(GenerationConfig config) =>
+        $"{(config.LlmGenerationReady ? "ready" : "not-ready")}|" +
+        $"{(config.LlmProvider ?? string.Empty).Trim().ToLowerInvariant()}|" +
+        $"{(config.LlmModel ?? string.Empty).Trim()}|" +
+        $"{(config.LlmEndpointUrl ?? string.Empty).Trim()}";
+
+    /// <summary>
+    /// True only when the LLM stage's OWN recorded evidence proves successful
+    /// chunks ran under the CURRENT configuration. Missing legacy evidence,
+    /// all-failed/all-unparseable chunks and config changes all yield false.
+    /// </summary>
+    private static bool LlmEvidenceClaimsRun(LlmStageEvidence? evidence, GenerationConfig config) =>
+        config.LlmGenerationReady &&
+        evidence is { Ran: true, SucceededChunks: > 0 } &&
+        string.Equals(evidence.ConfigFingerprint, LlmConfigFingerprint(config), StringComparison.Ordinal);
+
+    /// <summary>True when the LLM stage is deliberately required (configured AND non-language categories requested).</summary>
+    private static bool LlmStageRequired(GenerationConfig config, IReadOnlyList<string> requestedCategories) =>
+        config.LlmGenerationReady &&
+        requestedCategories.Any(c => !string.Equals(c, CategoryActions.Language, StringComparison.Ordinal));
+
+    /// <summary>
+    /// Coverage-complete LLM evidence (review 3 item 2): every chunk succeeded
+    /// under the current configuration. Missing/mismatched/partial evidence is
+    /// not complete, even if the subtitle gate itself passed.
+    /// </summary>
+    private static bool LlmEvidenceFullySucceeded(LlmStageEvidence? evidence, GenerationConfig config) =>
+        LlmEvidenceClaimsRun(evidence, config) &&
+        evidence is { TotalChunks: > 0, FailedChunks: 0, UnparseableChunks: 0 } &&
+        evidence.SucceededChunks == evidence.TotalChunks;
+
+    private static FilterAnalysis ToFilterAnalysis(
+        SubtitleAnalysis? subtitles, FilterVisionAnalysis vision) => new()
+    {
+        Subtitles = subtitles is null
+            ? null
+            : new FilterSubtitlesAnalysis
+            {
+                Source = subtitles.Source,
+                Language = subtitles.Language,
+                CueCount = subtitles.CueCount,
+                DialogueWordCount = subtitles.DialogueWordCount,
+                FirstCueMs = subtitles.FirstCueMs,
+                LastCueMs = subtitles.LastCueMs,
+                RuntimeRatio = subtitles.RuntimeRatio,
+                ChecksPassed = subtitles.ChecksPassed
+            },
+        Vision = vision
+    };
+
+    /// <summary>
+    /// Coverage tells the truth about what was analyzed:
+    /// - language: <c>complete</c> ONLY when the shared subtitle gate passed,
+    ///   otherwise <c>partial</c> (requested) or <c>notAnalyzed</c> (not requested);
+    /// - a visual category: <c>partial</c> only when a subtitle LLM pass or a
+    ///   vision stage that covers it really ran, otherwise <c>notAnalyzed</c>.
+    ///   Vision confirm/sweep cover sexNudity and violence (their prompts only
+    ///   classify sexual/nudity/violence); substances and misc are subtitle-LLM only.
+    /// </summary>
+    private static CoverageInfo BuildCoverage(
+        GenerationStageContext context,
+        SubtitleAnalysis? subtitles,
+        bool llmRan,
+        bool confirmRan,
+        bool sweepRan,
+        bool llmCoverageSatisfied)
     {
         var categories = context.Job.RequestedCategories;
 
-        string CoverageFor(string category)
+        var language = !categories.Contains(CategoryActions.Language)
+            ? "notAnalyzed"
+            : subtitles?.ChecksPassed == true && llmCoverageSatisfied
+                ? "complete"
+                : "partial";
+
+        string VisualCoverageFor(string category)
         {
-            if (!categories.Contains(category)) return "notAnalyzed";
-            return category == CategoryActions.Language
-                ? "complete" // wordlist path is a complete pass over all cues
-                : "partial"; // subtitle-based; visual evidence may be missing (§3.4)
+            if (!categories.Contains(category))
+            {
+                return "notAnalyzed";
+            }
+
+            var visionCovers = category is CategoryActions.SexNudity or CategoryActions.Violence &&
+                               (confirmRan || sweepRan);
+            return llmRan || visionCovers ? "partial" : "notAnalyzed";
         }
 
         return new CoverageInfo
         {
-            Language = CoverageFor(CategoryActions.Language),
-            SexNudity = CoverageFor(CategoryActions.SexNudity),
-            Violence = CoverageFor(CategoryActions.Violence),
-            Substances = CoverageFor(CategoryActions.Substances),
-            Misc = CoverageFor(CategoryActions.Misc)
+            Language = language,
+            SexNudity = VisualCoverageFor(CategoryActions.SexNudity),
+            Violence = VisualCoverageFor(CategoryActions.Violence),
+            Substances = VisualCoverageFor(CategoryActions.Substances),
+            Misc = VisualCoverageFor(CategoryActions.Misc)
         };
+    }
+
+    /// <summary>
+    /// Review 3 item 4 correction: when the word list and the LLM flag the
+    /// same cue, merge ONE language mute ONLY when the union of both spans is
+    /// at most 1.5x the word-list cue span. The merged entry gets the higher
+    /// severity and the union span; the LLM entry is dropped only if the
+    /// resulting merged entries fully cover its span (otherwise it is kept
+    /// unchanged with its own timing/severity). When the union exceeds 1.5x
+    /// the word-list cue, BOTH entries are kept unchanged — overlapping mutes
+    /// are harmless, and nothing either source muted is un-muted. This also
+    /// guarantees every millisecond muted before dedupe stays muted after it
+    /// with at least the same maximum severity.
+    /// </summary>
+    internal static List<FilterEntry> DedupeLanguageEntries(IReadOnlyList<FilterEntry> entries)
+    {
+        var indexed = entries
+            .Select((entry, index) => (Entry: entry, Index: index))
+            .Where(x => x.Entry is not null)
+            .ToList();
+
+        var wordlistByIndex = new Dictionary<int, FilterEntry>();
+        var llmByIndex = new Dictionary<int, FilterEntry>();
+        var otherByIndex = new Dictionary<int, FilterEntry>();
+        foreach (var (entry, index) in indexed)
+        {
+            if (!IsLanguageMute(entry))
+            {
+                otherByIndex[index] = entry;
+                continue;
+            }
+
+            if (IsSource(entry, "wordlist"))
+            {
+                wordlistByIndex[index] = entry;
+            }
+            else if (IsSource(entry, "llm"))
+            {
+                llmByIndex[index] = entry;
+            }
+            else
+            {
+                otherByIndex[index] = entry;
+            }
+        }
+
+        var mergedWordlist = wordlistByIndex
+            .ToDictionary(kv => kv.Key, kv => CloneEntry(kv.Value, kv.Value.StartMs, kv.Value.EndMs));
+        var droppedLlmIndices = new HashSet<int>();
+        foreach (var (llmIndex, llm) in llmByIndex)
+        {
+            var mergedEntries = new List<FilterEntry>();
+            foreach (var (wordlistIndex, baseWordlist) in wordlistByIndex)
+            {
+                if (!OverlapsAtLeastHalf(baseWordlist, llm))
+                {
+                    continue;
+                }
+
+                var current = mergedWordlist[wordlistIndex];
+                var wordlistDuration = Math.Max(0, baseWordlist.EndMs - baseWordlist.StartMs);
+                var unionStart = Math.Min(current.StartMs, llm.StartMs);
+                var unionEnd = Math.Max(current.EndMs, llm.EndMs);
+                var unionDuration = Math.Max(0, unionEnd - unionStart);
+                if (wordlistDuration <= 0 || unionDuration > wordlistDuration * 1.5)
+                {
+                    // Too long to merge: keep BOTH entries unchanged for this pair.
+                    continue;
+                }
+
+                var merged = CloneEntry(current, unionStart, unionEnd);
+                merged.Severity = Math.Max(current.Severity, llm.Severity);
+                mergedWordlist[wordlistIndex] = merged;
+                mergedEntries.Add(merged);
+            }
+
+            if (mergedEntries.Count > 0 && CoversSpan(mergedEntries, llm.StartMs, llm.EndMs))
+            {
+                droppedLlmIndices.Add(llmIndex);
+            }
+        }
+
+        var result = new List<FilterEntry>(entries.Count);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (entries[i] is null)
+            {
+                continue;
+            }
+
+            if (wordlistByIndex.ContainsKey(i))
+            {
+                result.Add(mergedWordlist[i]);
+            }
+            else if (llmByIndex.ContainsKey(i))
+            {
+                if (!droppedLlmIndices.Contains(i))
+                {
+                    result.Add(CloneEntry(entries[i], entries[i].StartMs, entries[i].EndMs));
+                }
+            }
+            else if (otherByIndex.ContainsKey(i))
+            {
+                result.Add(entries[i]);
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsSource(FilterEntry entry, string source) =>
+        string.Equals(entry.Provenance?.Source, source, StringComparison.OrdinalIgnoreCase);
+
+    private static bool CoversSpan(IReadOnlyList<FilterEntry> entries, long startMs, long endMs)
+    {
+        var cursor = startMs;
+        foreach (var entry in entries.OrderBy(e => e.StartMs).ThenBy(e => e.EndMs))
+        {
+            if (entry.EndMs <= cursor)
+            {
+                continue;
+            }
+
+            if (entry.StartMs > cursor)
+            {
+                return false;
+            }
+
+            cursor = Math.Max(cursor, entry.EndMs);
+            if (cursor >= endMs)
+            {
+                return true;
+            }
+        }
+
+        return cursor >= endMs;
+    }
+
+    private static bool IsLanguageMute(FilterEntry entry) =>
+        string.Equals(entry.Category, CategoryActions.Language, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(entry.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase);
+
+    private static bool OverlapsAtLeastHalf(FilterEntry a, FilterEntry b)
+    {
+        var overlap = Math.Min(a.EndMs, b.EndMs) - Math.Max(a.StartMs, b.StartMs);
+        if (overlap <= 0)
+        {
+            return false;
+        }
+
+        var minDuration = Math.Min(a.EndMs - a.StartMs, b.EndMs - b.StartMs);
+        return minDuration > 0 && overlap / (double)minDuration >= 0.5;
     }
 
     private static FilterEntry CloneEntry(FilterEntry e, long startMs, long endMs) => new()
@@ -679,5 +1133,21 @@ public sealed class GenerationPipeline : IGenerationPipeline
     private static void WriteArtifact<T>(string dir, string name, T value)
     {
         File.WriteAllText(Path.Combine(dir, name), JsonSerializer.Serialize(value, ArtifactJson));
+    }
+
+    private static void TryDeleteArtifact(string dir, string name)
+    {
+        try
+        {
+            var path = Path.Combine(dir, name);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // best effort — failure to remove a stale artifact must not mask the stage failure
+        }
     }
 }

@@ -6,7 +6,9 @@ public sealed record SubtitleMediaStream(
     string? Language,
     string? Title,
     bool IsTextSubtitleStream,
-    string? DeliveryUrl);
+    string? DeliveryUrl,
+    bool IsForced = false,
+    bool IsHearingImpaired = false);
 
 /// <summary>Where an acquired subtitle text came from.</summary>
 public enum SubtitleAcquisitionSource
@@ -16,8 +18,33 @@ public enum SubtitleAcquisitionSource
     Subtitlecat
 }
 
-/// <summary>Result of an embedded (Jellyfin) extraction attempt.</summary>
-public sealed record EmbeddedSubtitleExtraction(string Text, int? TrackIndex);
+/// <summary>
+/// Result of one embedded (Jellyfin) track extraction attempt. Carries the
+/// track metadata needed to describe the chosen track truthfully and to apply
+/// the shared quality gate before accepting it.
+/// </summary>
+public sealed record EmbeddedSubtitleExtraction(
+    string Text,
+    int? TrackIndex,
+    string? Language = null,
+    string? Title = null,
+    bool IsForced = false);
+
+/// <summary>
+/// Evidence block contract for one subtitle acquisition (mirrored on movie
+/// documents at <c>meta.analysis.subtitles</c> and on schema-v3 episode blocks
+/// at <c>episodes[i].analysis.subtitles</c>). Field names are a cross-repo
+/// contract with the Community registry — do not rename.
+/// </summary>
+public sealed record SubtitleAnalysis(
+    string Source,
+    string? Language,
+    int CueCount,
+    int DialogueWordCount,
+    long FirstCueMs,
+    long LastCueMs,
+    double? RuntimeRatio,
+    bool ChecksPassed);
 
 /// <summary>Input for <see cref="ISubtitleAcquisitionService"/>.</summary>
 public sealed record SubtitleAcquisitionRequest(
@@ -34,7 +61,9 @@ public sealed record SubtitleAcquisitionResult(
     string? SubtitleText,
     SubtitleAcquisitionSource Source,
     int? EmbeddedTrackIndex = null,
-    string? SubtitlecatDetailUrl = null)
+    string? SubtitlecatDetailUrl = null,
+    SubtitleAnalysis? Analysis = null,
+    IReadOnlyList<string>? Rejections = null)
 {
     public static readonly SubtitleAcquisitionResult Empty = new(null, SubtitleAcquisitionSource.None);
 
@@ -75,4 +104,31 @@ public sealed class SubtitleAcquisitionOptions
 public interface ISubtitleAcquisitionService
 {
     Task<SubtitleAcquisitionResult> AcquireAsync(SubtitleAcquisitionRequest request, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Single-track legacy embedded extraction contract (kept for existing fakes and
+/// callers). Implement <see cref="IMultiTrackEmbeddedSubtitleProvider"/> to expose
+/// every eligible track so acquisition can try the next candidate when one fails
+/// the shared quality gate.
+/// </summary>
+public interface IEmbeddedSubtitleProvider
+{
+    Task<EmbeddedSubtitleExtraction?> ExtractAsync(
+        string title, CancellationToken cancellationToken = default, string? itemId = null);
+}
+
+/// <summary>
+/// Multi-track embedded extraction: yields eligible text tracks in preference
+/// order (full English SDH/CC, then full English), never forced or
+/// signs-and-songs tracks, lazily so the caller's extraction timeout covers the
+/// whole walk and a failing candidate falls through to the next.
+/// </summary>
+public interface IMultiTrackEmbeddedSubtitleProvider : IEmbeddedSubtitleProvider
+{
+    IAsyncEnumerable<EmbeddedSubtitleExtraction> ExtractCandidatesAsync(
+        string title,
+        string preferredLanguage,
+        CancellationToken cancellationToken = default,
+        string? itemId = null);
 }

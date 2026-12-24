@@ -865,15 +865,21 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             return;
         }
 
+        string? priorChainId = null;
         try
         {
+            // Regenerated movie: target the existing Community chain as a
+            // revision (same item AND work). First-time movies stay new-chain.
+            priorChainId = CommunityRevisionTarget.FindPriorMovieChainId(_queue.Jobs, job, documentJson);
+
             // The registry's schema-v1 validator requires fields the assembled
             // draft intentionally lacks (filterId placeholder, work.tmdbId,
             // mediaType movie, edition.name) — map them from the item facts
             // (found live 2026-12-11: raw draft publish was rejected 400).
             var item = _itemProvisioner?.Resolve(job.ItemId);
             if (!CommunityIngestMapper.TryBuildIngestDocument(
-                    documentJson, item, out var publishJson, out var mapError))
+                    documentJson, item, out var publishJson, out var mapError,
+                    filterIdOverride: priorChainId))
             {
                 UpdateJob(job.JobId, j => j with { CommunityIngestError = mapError });
                 _logger.LogWarning(
@@ -882,18 +888,22 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 return;
             }
 
-            var result = await client.PublishFilterAsync(publishJson, cancellationToken).ConfigureAwait(false);
+            AngelFin.Plugin.Registry.CommunityPublishResult result = priorChainId is not null
+                ? await client.PublishRevisionAsync(priorChainId, publishJson, cancellationToken).ConfigureAwait(false)
+                : await client.PublishFilterAsync(publishJson, cancellationToken).ConfigureAwait(false);
+
+            var publishedFilterId = result.FilterId ?? priorChainId;
 
             // PLG-053: persist the publication identity (filterId, revision,
             // etag, status) so it shows in the dashboard Filters section and
             // survives restarts — same record the manual publish action writes.
             // A persistence failure never fails the publish itself.
-            if (!string.IsNullOrWhiteSpace(result.FilterId) || !string.IsNullOrWhiteSpace(result.RevisionId))
+            if (!string.IsNullOrWhiteSpace(publishedFilterId) || !string.IsNullOrWhiteSpace(result.RevisionId))
             {
                 try
                 {
                     _publicationStore?.Record(new CommunityPublication(
-                        result.FilterId ?? string.Empty,
+                        publishedFilterId ?? string.Empty,
                         result.RevisionId,
                         result.Revision,
                         result.ETag,
@@ -911,7 +921,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
 
             UpdateJob(job.JobId, j => j with
             {
-                CommunityFilterId = result.FilterId,
+                CommunityFilterId = publishedFilterId,
                 CommunityRevisionId = result.RevisionId,
                 CommunityRevision = result.Revision,
                 CommunityStatus = result.Status,
@@ -921,7 +931,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             _logger.LogInformation(
                 "AngelFin generation job {Job}: draft published to Community (filterId={FilterId}, revisionId={RevisionId}, status={Status}).",
                 job.JobId,
-                result.FilterId,
+                publishedFilterId,
                 result.RevisionId,
                 result.Status);
 
@@ -935,7 +945,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             {
                 var workDir = Path.GetDirectoryName(draftPath);
                 var (uploaded, evidenceError) = await CommunityEvidenceUploader
-                    .TryUploadAsync(client, result.FilterId, result.RevisionId, workDir, cancellationToken)
+                    .TryUploadAsync(client, publishedFilterId, result.RevisionId, workDir, cancellationToken)
                     .ConfigureAwait(false);
                 if (evidenceError is not null)
                 {
@@ -955,6 +965,16 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                         result.RevisionId);
                 }
             }
+        }
+        catch (RegistryClientException ex) when (priorChainId is not null)
+        {
+            var detail = CommunityRevisionTarget.DescribeRevisionFailure(priorChainId, ex.StatusCode, ex.Message, ex.ErrorCode);
+            UpdateJob(job.JobId, j => j with { CommunityIngestError = detail });
+            _logger.LogWarning(
+                ex,
+                "AngelFin generation job {Job}: Community revision publish failed ({Detail}); job stays completed and the draft remains on disk.",
+                job.JobId,
+                detail);
         }
         catch (Exception ex) when (ex is RegistryClientException or HttpRequestException or InvalidOperationException or JsonException)
         {

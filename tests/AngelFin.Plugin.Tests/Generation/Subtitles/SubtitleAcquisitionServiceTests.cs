@@ -148,7 +148,7 @@ public sealed class SubtitleAcquisitionServiceTests
         var client = Builder().Build();
         var service = new SubtitleAcquisitionService(new StubEmbeddedProvider(GoodEnglishSrt), client);
 
-        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie"));
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("Movie", RuntimeMs: 8000));
 
         Assert.Equal(SubtitleAcquisitionSource.Embedded, result.Source);
         Assert.Equal(3, result.EmbeddedTrackIndex);
@@ -274,7 +274,7 @@ public sealed class SubtitleAcquisitionServiceTests
             .Build();
 
         var result = await new SubtitleAcquisitionService(null, client)
-            .AcquireAsync(new SubtitleAcquisitionRequest("Movie", Year: 1999));
+            .AcquireAsync(new SubtitleAcquisitionRequest("Movie", Year: 1999, RuntimeMs: 8000));
 
         Assert.Equal(["Movie 1999"], client.SearchedTitles);
         Assert.Equal(GoodEnglishSrt, result.SubtitleText);
@@ -318,7 +318,7 @@ public sealed class SubtitleAcquisitionServiceTests
             .Build();
         var service = new SubtitleAcquisitionService(null, client);
 
-        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026));
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026, RuntimeMs: 8000));
 
         Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
         Assert.Equal(detailUrl, result.SubtitlecatDetailUrl);
@@ -352,7 +352,7 @@ public sealed class SubtitleAcquisitionServiceTests
             .Build();
         var service = new SubtitleAcquisitionService(null, client);
 
-        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026));
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026, RuntimeMs: 8000));
 
         Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
         Assert.Equal(GoodEnglishSrt, result.SubtitleText);
@@ -384,7 +384,7 @@ public sealed class SubtitleAcquisitionServiceTests
             .Build();
         var service = new SubtitleAcquisitionService(null, client);
 
-        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026));
+        var result = await service.AcquireAsync(new SubtitleAcquisitionRequest("The AI Doc", Year: 2026, RuntimeMs: 8000));
 
         Assert.Equal(SubtitleAcquisitionSource.Subtitlecat, result.Source);
         Assert.Equal(GoodEnglishSrt, result.SubtitleText);
@@ -539,11 +539,21 @@ public sealed class SubtitleAcquisitionServiceTests
         };
         Assert.Equal(2, Select(noSdh)!.Index);
 
-        var onlyText = new[]
+        // A non-English track must NOT be accepted when English is wanted
+        // (truthful-subtitles contract): only forced/signs/non-English tracks
+        // yield no eligible candidate.
+        var onlyForeign = new[]
         {
             new SubtitleMediaStream(1, "fr", "French", IsTextSubtitleStream: true, DeliveryUrl: null),
         };
-        Assert.Equal(1, Select(onlyText)!.Index);
+        Assert.Null(Select(onlyForeign));
+
+        // Forced and signs-and-songs English tracks are never preferred.
+        var onlyForced = new[]
+        {
+            new SubtitleMediaStream(1, "en", "English Forced", IsTextSubtitleStream: true, DeliveryUrl: null, IsForced: true),
+        };
+        Assert.Null(Select(onlyForced));
 
         Assert.Null(Select(
         [

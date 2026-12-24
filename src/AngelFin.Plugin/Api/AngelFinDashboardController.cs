@@ -11,7 +11,9 @@ using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Preferences;
 using AngelFin.Plugin.Registry;
+using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -27,11 +29,14 @@ namespace AngelFin.Plugin.Api;
 /// enforcement events from the in-memory ring buffer.
 ///
 /// Server-rendered HTML with minimal JS; no keys/tokens are displayed.
-/// Authorization follows the same convention as the plugin's other AngelFin
-/// MVC surface (claims endpoint): served inside Jellyfin's authenticated
-/// plugin API scope.
+/// Requires the Jellyfin administrator (<see cref="Policies.RequiresElevation"/>)
+/// policy: every /AngelFin/* route is admin-only (the anonymous allow list is
+/// empty). The signed-in settings page fetches the Index/Generate card HTML by
+/// scripted request carrying the web client's Authorization header; there is no
+/// standalone page outside Jellyfin (direct anonymous hits return 401).
 /// </summary>
 [Route("AngelFin")]
+[Authorize(Policy = Policies.RequiresElevation)]
 public sealed class AngelFinDashboardController : ControllerBase
 {
     private static readonly string[] Categories =
@@ -53,11 +58,11 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// PLG-111: dedicated "Generate Filters" page — the explicit movie picker
-    /// (search + Generate + the generation job queue) as its own surface,
-    /// linked from Jellyfin's main menu via the redirect config page
-    /// AngelFinGeneratePage.html. Same chrome and stylesheet as the dashboard;
-    /// only the Generation card is rendered.
+    /// PLG-111: Generate Filters card HTML (movie/series picker + generation
+    /// queue) loaded by the Jellyfin settings page's in-shell Generation tab.
+    /// It is not a standalone Jellyfin menu page (there is no
+    /// AngelFinGeneratePage.html and no standalone surface); the route is
+    /// administrator-only like every /AngelFin/* route.
     /// </summary>
     [HttpGet("generate")]
     public IActionResult Generate([FromQuery] int? jobsPage = null)
@@ -65,9 +70,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         var html = new StringBuilder();
         html.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AngelFin — Generate Filters</title>")
             .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
-            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'>")
             .Append("</head><body>");
-
         var documents = LoadDocuments();
         var filteringOn = (AngelFinRuntime.PreferencesStore?.ServerDefault.Mode ?? FilterMode.Enforce) == FilterMode.Enforce;
         html.Append("<div class='topbar'>")
@@ -136,8 +139,10 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// PLG-025: the dashboard stylesheet (Moonbase design tokens), served as a
-    /// static file from the plugin's embedded resources.
+    /// PLG-025: Moonbase design tokens stylesheet embedded resource. The
+    /// Jellyfin settings page carries its own inline CSS and never loads this
+    /// file, so it is protected like every other /AngelFin/* route (admin-only;
+    /// anonymous allow list is empty). Retained for compatibility only.
     /// </summary>
     [HttpGet("styles.css")]
     public IActionResult Styles()
@@ -265,9 +270,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         var html = new StringBuilder();
         html.Append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>AngelFin</title>")
             .Append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
-            .Append("<link rel='stylesheet' href='/AngelFin/styles.css'>")
             .Append("</head><body>");
-
         // Topbar: logo + status pills (enforcement mode, filters loaded).
         var documents = LoadDocuments();
         var serverMode = AngelFinRuntime.PreferencesStore?.ServerDefault.Mode;
@@ -287,7 +290,6 @@ public sealed class AngelFinDashboardController : ControllerBase
         AppendFiltersSection(html, documents, filtersPage, jobsPage, filtersQ);
         AppendBrowseSection(html);
         AppendGenerationSection(html, "/AngelFin", filtersPage, jobsPage);
-        AppendFilterDeleteScript(html);
         html.Append("</div>")
             .Append("<footer class='foot'>AngelFin plugin — community-powered content filtering</footer>")
             .Append("</body></html>");
@@ -635,47 +637,6 @@ public sealed class AngelFinDashboardController : ControllerBase
             + $"<input type='hidden' name='filterId' value='{encodedId}'/>"
             + $"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>"
             + "</form></td>";
-    }
-
-    /// <summary>
-    /// Standalone /AngelFin page inline script: confirmation handling for
-    /// confirm-protected forms (form[data-confirm]) — ask window.confirm,
-    /// POST via fetch with Accept: application/json, reload on success and
-    /// alert on failure. Inline scripts never run in the Jellyfin settings
-    /// shell (fetchDoc strips them); the settings module's bindForms hook
-    /// covers that path.
-    /// </summary>
-    private static void AppendFilterDeleteScript(StringBuilder html)
-    {
-        html.Append(@"<script>
-(function () {
-  // Confirm-protected forms (form[data-confirm]): ask before posting and
-  // reload this standalone page on success.
-  document.addEventListener('submit', function (ev) {
-    var form = ev.target;
-    if (!form || form.tagName !== 'FORM') { return; }
-    var msg = form.getAttribute('data-confirm');
-    if (!msg) { return; }
-    ev.preventDefault();
-    if (!window.confirm(msg)) { return; }
-    window.fetch(form.action, {
-      method: 'POST',
-      body: new FormData(form),
-      headers: { 'Accept': 'application/json' }
-    }).then(function (res) {
-      if (res.ok) {
-        window.location.reload();
-        return;
-      }
-      return res.text().then(function (text) {
-        window.alert('Delete failed: ' + (text || ('HTTP ' + res.status)));
-      });
-    }).catch(function (err) {
-      window.alert('Delete failed: ' + (err && err.message ? err.message : err));
-    });
-  });
-})();
-</script>");
     }
 
     /// <summary>
@@ -1168,13 +1129,9 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// PLG-111: movie picker inside the Generation card — title search box
-    /// plus a results table (title, year, filter badge, latest job pill,
-    /// Generate button per row). The Generate button POSTs JSON to
-    /// <c>/AngelFin/generation-jobs</c>; success reloads the page so the queue
-    /// table below picks the job up. Errors show inline. Inline script is
-    /// fine here: the /AngelFin dashboard is a standalone full document, not
-    /// a Jellyfin config-page fragment.
+    /// PLG-111: movie picker markup inside the Generation card. The settings
+    /// page's AngelFinSettingsPage.js wires the search/Generate behavior; no
+    /// inline script is emitted because there is no standalone /AngelFin page.
     /// </summary>
     private static void AppendGenerationPicker(StringBuilder html)
     {
@@ -1184,237 +1141,13 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("<button class='btn btn-s' id='gen-search-btn' type='button'>Search</button>")
             .Append("</div>")
             .Append("<div id='gen-search-status' class='muted' role='status'></div>")
-            .Append("<div id='gen-search-results'></div>")
-            .Append(@"<script>
-(function () {
-  var input = document.getElementById('gen-search-input');
-  var btn = document.getElementById('gen-search-btn');
-  var statusEl = document.getElementById('gen-search-status');
-  var results = document.getElementById('gen-search-results');
-  if (!input || !btn || !statusEl || !results) { return; }
-
-  function esc(s) {
-    var d = document.createElement('div');
-    d.textContent = s === null || s === undefined ? '' : String(s);
-    return d.innerHTML;
-  }
-
-  function pill(label, cls) {
-    return ""<span class='status-pill "" + cls + ""'><span class='dot'></span>"" + esc(label) + ""</span>"";
-  }
-
-  function jobCell(job) {
-    if (!job) { return ""<span class='muted'>no job</span>""; }
-    var cls = { completed: 'ok', running: 'ok', queued: 'warn', cancelled: 'err', failed: 'err' }[job.status] || 'warn';
-    return pill(job.status, cls);
-  }
-
-  function pad2(n) {
-    n = Number(n);
-    return (n < 10 ? '0' : '') + n;
-  }
-
-  function seriesBatchCell(batch) {
-    if (!batch) { return ""<span class='muted'>no job</span>""; }
-    var st = String(batch.status || '').toLowerCase();
-    var cls = { completed: 'ok', running: 'ok', queued: 'warn', partial: 'warn', failed: 'err', cancelled: 'err' }[st] || 'warn';
-    return pill(st, cls);
-  }
-
-  function submitSeries(seriesId, regenerate, panel) {
-    var seasons = [];
-    Array.prototype.forEach.call(panel.querySelectorAll('.gen-season-cb'), function (cb) {
-      if (cb.checked) { seasons.push(parseInt(cb.value, 10)); }
-    });
-    if (!seasons.length) {
-      statusEl.textContent = 'select at least one season';
-      return;
-    }
-    statusEl.textContent = 'Queueing generation…';
-    var payload = { seriesItemId: seriesId, seasons: seasons };
-    if (regenerate) { payload.regenerate = true; }
-    fetch('/AngelFin/generation-jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
-      .then(function (res) {
-        if (!res.ok || !res.body || res.body.error) {
-          statusEl.textContent = (res.body && res.body.error) || 'Queueing failed.';
-          return;
-        }
-        if (res.body.created) {
-          statusEl.textContent = 'Series generation queued — refreshing…';
-          setTimeout(function () { window.location.reload(); }, 800);
-        } else {
-          statusEl.textContent = 'Already queued/running — duplicate request, nothing new queued.';
-        }
-      })
-      .catch(function () { statusEl.textContent = 'Queueing failed.'; });
-  }
-
-  function openSeasonPanel(buttonEl, seriesId, regenerate) {
-    var row = buttonEl && buttonEl.closest ? buttonEl.closest('tr') : null;
-    Array.prototype.forEach.call(results.querySelectorAll('.gen-series-panel'), function (el) { el.remove(); });
-    statusEl.textContent = 'Loading episodes…';
-    fetch('/AngelFin/generation-episodes?seriesItemId=' + encodeURIComponent(seriesId))
-      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
-      .then(function (res) {
-        if (!res.ok || !res.body || res.body.ok === false || res.body.error) {
-          statusEl.textContent = (res.body && res.body.error) || 'Failed to load episodes.';
-          return;
-        }
-        statusEl.textContent = '';
-        var episodes = res.body.episodes || [];
-        var seasons = [];
-        episodes.forEach(function (ep) {
-          if (seasons.indexOf(ep.seasonNumber) === -1) { seasons.push(ep.seasonNumber); }
-        });
-        seasons.sort(function (a, b) { return a - b; });
-        var html = """";
-        seasons.forEach(function (season) {
-          var label = season === 0 ? 'Season 0 (Specials)' : 'Season ' + season;
-          var checked = season === 0 ? '' : ' checked';
-          html += ""<div class='gen-season'><label><input type='checkbox' class='gen-season-cb' value='"" + esc(season) + ""'"" + checked + ""/> "" + esc(label) + ""</label>"";
-          episodes.forEach(function (ep) {
-            if (ep.seasonNumber !== season) { return; }
-            html += ""<div class='gen-ep'><span class='mono'>S"" + pad2(ep.seasonNumber) + ""E"" + pad2(ep.episodeNumber) + ""</span> "" + esc(ep.title) + ""</div>"";
-          });
-          html += ""</div>"";
-        });
-        html += ""<div class='gen-series-actions'><button class='btn btn-p gen-series-confirm' type='button'>"" + (regenerate ? 'Regenerate selected' : 'Generate selected') + ""</button> <a class='gen-series-cancel' href='#'>Cancel</a></div>"";
-        var panel = document.createElement('tr');
-        panel.className = 'gen-series-panel';
-        panel.innerHTML = ""<td colspan='6'>"" + html + ""</td>"";
-        if (row && row.parentNode) { row.parentNode.insertBefore(panel, row.nextSibling); }
-        var cancel = panel.querySelector('.gen-series-cancel');
-        if (cancel) {
-          cancel.addEventListener('click', function (e) {
-            e.preventDefault();
-            panel.remove();
-            statusEl.textContent = '';
-          });
-        }
-        var confirm = panel.querySelector('.gen-series-confirm');
-        if (confirm) {
-          confirm.addEventListener('click', function () { submitSeries(seriesId, regenerate, panel); });
-        }
-      })
-      .catch(function () { statusEl.textContent = 'Failed to load episodes.'; });
-  }
-
-  function render(items) {
-    if (!items.length) {
-      results.innerHTML = ""<p class='muted'>No movies or series matched.</p>"";
-      return;
-    }
-    var html = ""<table><tr><th>Title</th><th>Year</th><th>Type</th><th>Filter</th><th>Latest job</th><th></th></tr>"";
-    items.forEach(function (it) {
-      var isSeries = String(it.kind || 'movie').toLowerCase() === 'series';
-      var actions;
-      var latestCell;
-      var typeCell;
-      if (isSeries) {
-        actions = ""<button class='btn btn-p gen-series-generate' type='button' data-series-id='"" + esc(it.itemId) + ""'>Generate series</button>"";
-        var sbStatus = it.seriesBatch ? String(it.seriesBatch.status || '').toLowerCase() : '';
-        if (it.hasFilter || sbStatus === 'completed' || sbStatus === 'partial') {
-          actions += "" <button class='btn gen-series-regenerate' type='button' data-series-id='"" + esc(it.itemId) + ""'>Regenerate series</button>"";
-        }
-        latestCell = seriesBatchCell(it.seriesBatch);
-        typeCell = pill('series', 'ok');
-      } else {
-        actions = ""<button class='btn btn-p gen-generate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Generate</button>"";
-        // Show Regenerate when a filter is already loaded OR the latest job
-        // completed: plain Generate dedupes against the completed job and
-        // would be a no-op either way.
-        if (it.hasFilter || (it.job && String(it.job.status).toLowerCase() === 'completed')) {
-          actions += "" <button class='btn gen-regenerate' type='button' data-item-id='"" + esc(it.itemId) + ""'>Regenerate</button>"";
-        }
-        latestCell = jobCell(it.job);
-        typeCell = ""<span class='muted'>movie</span>"";
-      }
-      html += ""<tr><td>"" + esc(it.name) + ""</td><td class='mono'>"" + esc(it.year === null || it.year === undefined ? '-' : it.year) + ""</td>""
-        + ""<td>"" + typeCell + ""</td>""
-        + ""<td>"" + (it.hasFilter ? pill('filter loaded', 'ok') : ""<span class='muted'>no filter</span>"") + ""</td>""
-        + ""<td>"" + latestCell + ""</td>""
-        + ""<td>"" + actions + ""</td></tr>"";
-    });
-    results.innerHTML = html + ""</table>"";
-    Array.prototype.forEach.call(results.querySelectorAll('.gen-generate'), function (b) {
-      b.addEventListener('click', function () { generate(b.getAttribute('data-item-id')); });
-    });
-    Array.prototype.forEach.call(results.querySelectorAll('.gen-regenerate'), function (b) {
-      b.addEventListener('click', function () { generate(b.getAttribute('data-item-id'), true); });
-    });
-    Array.prototype.forEach.call(results.querySelectorAll('.gen-series-generate'), function (b) {
-      b.addEventListener('click', function () { openSeasonPanel(b, b.getAttribute('data-series-id'), false); });
-    });
-    Array.prototype.forEach.call(results.querySelectorAll('.gen-series-regenerate'), function (b) {
-      b.addEventListener('click', function () { openSeasonPanel(b, b.getAttribute('data-series-id'), true); });
-    });
-  }
-
-  function search() {
-    statusEl.textContent = 'Searching…';
-    fetch('/AngelFin/generation-search?limit=20&q=' + encodeURIComponent(input.value.trim()))
-      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
-      .then(function (res) {
-        if (!res.ok) {
-          statusEl.textContent = (res.body && res.body.error) || 'Search failed.';
-          results.innerHTML = '';
-          return;
-        }
-        statusEl.textContent = '';
-        render(res.body.items || []);
-      })
-      .catch(function () { statusEl.textContent = 'Search failed.'; });
-  }
-
-  function generate(itemId, regenerate) {
-    statusEl.textContent = 'Queueing generation…';
-    fetch('/AngelFin/generation-jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(regenerate ? { itemId: itemId, regenerate: true } : { itemId: itemId })
-    })
-      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
-      .then(function (res) {
-        if (!res.ok) {
-          statusEl.textContent = (res.body && res.body.error) || 'Queueing failed.';
-          return;
-        }
-        if (res.body.created) {
-          statusEl.textContent = (regenerate ? 'Regeneration' : 'Generation') + ' job queued — refreshing…';
-          setTimeout(function () { window.location.reload(); }, 800);
-        } else {
-          statusEl.textContent = 'Already ' + (res.body.status || 'queued') + ' — duplicate request, nothing new queued.';
-        }
-      })
-      .catch(function () { statusEl.textContent = 'Queueing failed.'; });
-  }
-
-  btn.addEventListener('click', search);
-  input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); search(); }
-  });
-})();
-</script>");
+            .Append("<div id='gen-search-results'></div>");
     }
 
     /// <summary>
-    /// "Browse Community" card (dedicated inner "Browse" tab on the settings
-    /// surface): search the PUBLIC Community registry filter listing via
-    /// GET /AngelFin/community/browse and install a result with the per-row
-    /// form POSTing to the existing /AngelFin/community/fetch deploy endpoint.
-    /// A paste-install row lets an admin install a filter by its ID straight
-    /// from the Community site — a real form, so the standalone page works
-    /// natively and the settings embed routes it through its form interceptor
-    /// with zero custom JS. When the Community registry is not configured the
-    /// card degrades to a plain note (local-only mode).
-    /// Inline script is fine here: /AngelFin is a standalone full document;
-    /// the settings fragment strips scripts and re-wires this card in its JS
-    /// module (see AngelFinSettingsPage.js bindBrowse).
+    /// "Browse Community" card markup: search box, paste-install form and
+    /// results container. The settings page's bindBrowse wires the behavior;
+    /// inline scripts are not emitted because there is no standalone page.
     /// </summary>
     private static void AppendBrowseSection(StringBuilder html)
     {
@@ -1441,60 +1174,6 @@ public sealed class AngelFinDashboardController : ControllerBase
             .Append("<button class='btn btn-s' type='submit'>Install</button>")
             .Append("</form></div>")
             .Append("<div id='afBrowseResults' class='muted' role='status'></div>")
-            .Append(@"<script>
-(function () {
-  var input = document.getElementById('afBrowseQ');
-  var btn = document.getElementById('afBrowseGo');
-  var results = document.getElementById('afBrowseResults');
-  if (!input || !btn || !results) { return; }
-
-  function esc(s) {
-    var d = document.createElement('div');
-    d.textContent = s === null || s === undefined ? '' : String(s);
-    return d.innerHTML;
-  }
-
-  function render(data) {
-    var items = data.items || [];
-    if (!items.length) {
-      results.innerHTML = ""<p class='muted'>No Community filters matched.</p>"";
-      return;
-    }
-    var html = ""<p class='muted'>showing "" + items.length + "" of "" + esc(data.total === null || data.total === undefined ? '?' : data.total) + "" published filters</p>"";
-    html += ""<table><tr><th>Title</th><th>Edition</th><th>Mute</th><th>Skip</th><th></th></tr>"";
-    items.forEach(function (it, i) {
-      var title = esc(it.title || 'Unknown') + "" ("" + esc(it.year === null || it.year === undefined ? '-' : it.year) + "")"";
-      var install = ""<form class='inline' id='afBrowseInstall"" + i + ""' method='post' action='/AngelFin/community/fetch'>""
-        + ""<input type='hidden' name='filterId' value='"" + esc(it.filterId || '') + ""'/>""
-        + ""<button class='btn btn-p' type='submit'>Install</button></form>"";
-      html += ""<tr><td>"" + title + ""</td><td>"" + esc(it.editionName || '-') + ""</td>""
-        + ""<td class='mono'>"" + esc(it.muteCount === null || it.muteCount === undefined ? '-' : it.muteCount) + ""</td>""
-        + ""<td class='mono'>"" + esc(it.skipCount === null || it.skipCount === undefined ? '-' : it.skipCount) + ""</td>""
-        + ""<td>"" + install + ""</td></tr>"";
-    });
-    results.innerHTML = html + ""</table>"";
-  }
-
-  function search() {
-    results.innerHTML = ""<p class='muted'>Searching…</p>"";
-    fetch('/AngelFin/community/browse?page=1&q=' + encodeURIComponent(input.value.trim()))
-      .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
-      .then(function (res) {
-        if (!res.ok || !res.body || !res.body.ok) {
-          results.innerHTML = ""<p class='muted'>"" + esc((res.body && res.body.error) || 'Browse failed.') + ""</p>"";
-          return;
-        }
-        render(res.body);
-      })
-      .catch(function () { results.innerHTML = ""<p class='muted'>Browse failed.</p>""; });
-  }
-
-  btn.addEventListener('click', search);
-  input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); search(); }
-  });
-})();
-</script>")
             .Append("</div></div>");
     }
 

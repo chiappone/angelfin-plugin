@@ -183,6 +183,12 @@ public sealed class AngelFinDashboardLibraryFitTests : IDisposable
         var services = new ServiceCollection();
         services.AddSingleton(inventory);
         var http = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+        http.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            new[]
+            {
+                new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "admin"),
+                new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Administrator")
+            }, "test"));
         return new AngelFinDashboardController
         {
             ControllerContext = new ControllerContext { HttpContext = http }

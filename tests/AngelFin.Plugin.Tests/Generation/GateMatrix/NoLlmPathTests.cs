@@ -295,10 +295,12 @@ public sealed class NoLlmPathTests : GateMatrixHarness
         Assert.Equal(4_880, doc.Entries[1].StartMs);
         Assert.Equal(6_620, doc.Entries[1].EndMs);
 
-        // Coverage bookkeeping: wordlist is a complete language pass; the
-        // violence category was requested but subtitle-based only (§3.4).
-        Assert.Equal("complete", doc.Coverage!.Language);
-        Assert.Equal("partial", doc.Coverage.Violence);
+        // Coverage bookkeeping: the test subtitle spans only ~11 s of a
+        // 20-minute runtime, so the shared quality gate fails (runtime mismatch)
+        // and language coverage is honestly partial; violence was requested but
+        // neither LLM nor vision ran, so it is notAnalyzed.
+        Assert.Equal("partial", doc.Coverage!.Language);
+        Assert.Equal("notAnalyzed", doc.Coverage.Violence);
         Assert.Equal(2, doc.Meta!.Counts!.Mute);
         Assert.Equal(0, doc.Meta.Counts.Skip);
     }

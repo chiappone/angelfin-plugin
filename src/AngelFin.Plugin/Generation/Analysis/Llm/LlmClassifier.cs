@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Filters;
@@ -14,8 +15,25 @@ namespace AngelFin.Plugin.Generation.Analysis.Llm;
 /// transcript, parse the reply leniently, resolve actions and map to
 /// schema-v1 <see cref="FilterEntry"/>s.
 /// </summary>
-public static class LlmClassifier
+public sealed record LlmClassificationResult(
+    IReadOnlyList<FilterEntry> Entries,
+    int TotalChunks,
+    int SucceededChunks,
+    int FailedChunks,
+    int UnparseableChunks,
+    int TotalAttempts = 0);
+
+public static partial class LlmClassifier
 {
+    [GeneratedRegex(@"\[\s*\]")]
+    private static partial Regex EmptyJsonArrayMarker();
+
+    /// <summary>Maximum per-chunk attempts (initial try + bounded retries).</summary>
+    public const int MaxChunkAttempts = 3;
+
+    /// <summary>Short delay between chunk retries (cancellable).</summary>
+    public static readonly TimeSpan ChunkRetryDelay = TimeSpan.FromMilliseconds(200);
+
     /// <summary>Maximum serialized cue JSON characters per LLM request.</summary>
     internal const int MaxPromptCharsPerRequest = 48_000;
 
@@ -44,20 +62,119 @@ public static class LlmClassifier
         string? apiKey = null,
         string? provider = null)
     {
+        var result = await ClassifyWithStatsAsync(
+            client, endpointUrl, model, cues, categories, ct, apiKey, provider).ConfigureAwait(false);
+        return result.Entries;
+    }
+
+    /// <summary>
+    /// Same classification as <see cref="ClassifyAsync"/> but records per-chunk
+    /// accounting: total chunks, succeeded (parseable reply), failed (request
+    /// threw a non-cancellation error) and unparseable (reply had no usable JSON
+    /// candidates and no empty-array marker). A failed chunk does not abort the
+    /// remaining chunks.
+    /// </summary>
+    public static async Task<LlmClassificationResult> ClassifyWithStatsAsync(
+        LlmChatClient client,
+        string endpointUrl,
+        string model,
+        IReadOnlyList<SubtitleCue> cues,
+        IReadOnlyList<string> categories,
+        CancellationToken ct,
+        string? apiKey = null,
+        string? provider = null)
+    {
         var systemPrompt = CategoryPromptBuilder.BuildSystemPrompt();
         var entries = new List<FilterEntry>();
+        var chunks = ChunkCues(cues).ToList();
+        var succeeded = 0;
+        var failed = 0;
+        var unparseable = 0;
+        var totalAttempts = 0;
 
-        foreach (var chunk in ChunkCues(cues))
+        foreach (var chunk in chunks)
         {
             var userPrompt = CategoryPromptBuilder.BuildUserPrompt(chunk);
-            var reply = await client
-                .CompleteAsync(endpointUrl, model, apiKey ?? string.Empty, systemPrompt, userPrompt, ct, provider)
-                .ConfigureAwait(false);
+            var chunkSucceeded = false;
+            var lastWasFailure = false;
+            var lastWasUnparseable = false;
 
-            entries.AddRange(MapReply(reply, categories));
+            for (var attempt = 1; attempt <= MaxChunkAttempts; attempt++)
+            {
+                totalAttempts++;
+                string reply;
+                try
+                {
+                    reply = await client
+                        .CompleteAsync(endpointUrl, model, apiKey ?? string.Empty, systemPrompt, userPrompt, ct, provider)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    lastWasFailure = true;
+                    lastWasUnparseable = false;
+                    if (attempt < MaxChunkAttempts)
+                    {
+                        await Task.Delay(ChunkRetryDelay, ct).ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
+                if (!IsParseableReply(reply))
+                {
+                    lastWasFailure = false;
+                    lastWasUnparseable = true;
+                    if (attempt < MaxChunkAttempts)
+                    {
+                        await Task.Delay(ChunkRetryDelay, ct).ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
+                chunkSucceeded = true;
+                succeeded++;
+                entries.AddRange(MapReply(reply, categories));
+                break;
+            }
+
+            if (!chunkSucceeded)
+            {
+                if (lastWasFailure)
+                {
+                    failed++;
+                }
+                else if (lastWasUnparseable)
+                {
+                    unparseable++;
+                }
+            }
         }
 
-        return entries;
+        return new LlmClassificationResult(
+            entries, chunks.Count, succeeded, failed, unparseable, totalAttempts);
+    }
+
+    /// <summary>
+    /// A reply counts as parseable when it contains at least one extractable
+    /// entry candidate OR an empty-array marker (valid "nothing found" answer).
+    /// Empty/gibberish replies are counted as unparseable.
+    /// </summary>
+    public static bool IsParseableReply(string? reply)
+    {
+        var cleaned = LlmResponseParser.StripThinkBlocks(reply ?? string.Empty).Trim();
+        if (cleaned.Length == 0)
+        {
+            return false;
+        }
+
+        if (LlmResponseParser.ExtractEntryCandidates(cleaned).Count > 0)
+        {
+            return true;
+        }
+
+        return EmptyJsonArrayMarker().IsMatch(cleaned);
     }
 
     /// <summary>

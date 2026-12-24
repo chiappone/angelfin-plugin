@@ -98,8 +98,10 @@ public sealed class RestartResumeTests : GateMatrixHarness
         Assert.All(finished.Stages, s => Assert.Equal(GenerationStageStatus.Completed, s.Status));
 
         // Stage 1 state survived the restart untouched (same persisted detail).
-        Assert.Equal(
-            "Acquired 2 cue(s) via Embedded.",
-            finished.Stages.Single(s => s.StageId == "acquire-subtitles").Detail);
+        // The detail must state source, track, cue count and rejection outcome.
+        var acquireDetail = finished.Stages.Single(s => s.StageId == "acquire-subtitles").Detail!;
+        Assert.Contains("Acquired 2 cue(s) via embedded, track 0", acquireDetail);
+        Assert.Contains("checks not passed", acquireDetail);
+        Assert.Contains("rejected tracks: none", acquireDetail);
     }
 }

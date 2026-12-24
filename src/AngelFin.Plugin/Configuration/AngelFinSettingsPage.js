@@ -20,6 +20,36 @@
 
 const AngelFinSettingsConfig = { pluginUniqueId: 'b7f2c2f8-9d84-4a3e-8f6c-1e5a0d7c9b10' };
 
+// All plugin-platform /AngelFin/* requests must carry the Jellyfin
+// Authorization header from the web client's existing signed-in session.
+// Get it from the web client's own API client at request time; never put a
+// token in a URL, page markup, console log, or plugin-owned storage.
+function afAngelFinAuthHeader() {
+    try {
+        const api = window.ApiClient;
+        if (api && typeof api.getAuthorizationHeader === 'function') {
+            const header = api.getAuthorizationHeader();
+            if (header && typeof header === 'string') return header;
+        }
+        if (api && typeof api.accessToken === 'function') {
+            const token = api.accessToken();
+            if (token) return 'MediaBrowser Token="' + token + '"';
+        }
+    } catch (e) { /* no session header available */ }
+    return '';
+}
+
+const afNativeFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+
+function afAngelFinFetch(url, options) {
+    const opts = Object.assign({}, options || {});
+    const headers = new Headers(opts.headers || {});
+    const auth = afAngelFinAuthHeader();
+    if (auth) headers.set('Authorization', auth);
+    opts.headers = headers;
+    return afNativeFetch ? afNativeFetch(url, opts) : Promise.reject(new Error('fetch unavailable'));
+}
+
 // Same-origin surfaces the merged Dashboard section renders from. The
 // Dashboard section renders the /AngelFin cards into INNER TABS (lazy
 // per-tab containers, see AF_DASH_TABS); the Generation tab renders the
@@ -325,7 +355,7 @@ export default function (view, params) {
     function loadUsers() {
         const container = el('afUsersContainer');
         if (!container || !window.fetch) return;
-        window.fetch('/AngelFin/users', { headers: { 'Accept': 'application/json' } })
+        afAngelFinFetch('/AngelFin/users', { headers: { 'Accept': 'application/json' } })
             .then(function (res) { if (!res.ok) throw new Error('users list failed'); return res.json(); })
             .then(function (users) {
                 container.textContent = '';
@@ -337,7 +367,7 @@ export default function (view, params) {
                     return;
                 }
                 return Promise.all(users.map(function (user) {
-                    return window.fetch('/AngelFin/prefs/' + encodeURIComponent(user.id), { headers: { 'Accept': 'application/json' } })
+                    return afAngelFinFetch('/AngelFin/prefs/' + encodeURIComponent(user.id), { headers: { 'Accept': 'application/json' } })
                         .then(function (res) { return res.ok ? res.json() : null; })
                         .then(function (doc) {
                             return doc ? { customized: !!afUserKey(doc, 'customized', 'Customized'), preferences: afUserKey(doc, 'preferences', 'Preferences') } : {};
@@ -363,7 +393,7 @@ export default function (view, params) {
         setUserStatus('Saving user preferences…', '');
         const cards = Array.prototype.slice.call(container.querySelectorAll('details.af-user'));
         Promise.all(cards.map(function (card) {
-            return window.fetch('/AngelFin/prefs/save', { method: 'POST', body: collectUserCard(card) })
+            return afAngelFinFetch('/AngelFin/prefs/save', { method: 'POST', body: collectUserCard(card) })
                 .then(function (res) { if (!res.ok) throw new Error('save failed for ' + card.getAttribute('data-u-id')); });
         })).then(function () {
             // Refresh customization tags / effective values from the server.
@@ -421,7 +451,7 @@ export default function (view, params) {
                 const credential = credInput ? credInput.value : '';
                 btn.disabled = true;
                 setTestStatus(target, 'Testing…', '');
-                window.fetch('/AngelFin/test-connection', {
+                afAngelFinFetch('/AngelFin/test-connection', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
                     body: JSON.stringify({ target: target, baseUrl: baseUrl, credential: credential })
@@ -487,7 +517,7 @@ export default function (view, params) {
         if (!baseUrl) { applyConnectionGate(false, 'no registry URL configured'); return; }
         if (!credential.trim()) { applyConnectionGate(false, 'no device token configured'); return; }
         setConnGate('Checking connection…', '');
-        window.fetch('/AngelFin/test-connection', {
+        afAngelFinFetch('/AngelFin/test-connection', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
             body: JSON.stringify({ target: 'registry', baseUrl: baseUrl, credential: credential })
@@ -640,7 +670,7 @@ export default function (view, params) {
         const body = { baseUrl: endpoint, provider: (el('LlmProvider') || {}).value || 'openai' };
         const typedKey = el('LlmApiKey') ? el('LlmApiKey').value : '';
         if (typedKey) body.apiKey = typedKey; // otherwise the server falls back to the saved key
-        window.fetch('/AngelFin/generation-config/models', {
+        afAngelFinFetch('/AngelFin/generation-config/models', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
             body: JSON.stringify(body)
@@ -665,7 +695,7 @@ export default function (view, params) {
 
     function loadGeneration() {
         if (!window.fetch) return;
-        window.fetch('/AngelFin/generation-config', { headers: { 'Accept': 'application/json' } })
+        afAngelFinFetch('/AngelFin/generation-config', { headers: { 'Accept': 'application/json' } })
             .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
             .then(function (config) {
                 Object.keys(AF_GEN_CONFIG_KEY).forEach(function (f) {
@@ -721,7 +751,7 @@ export default function (view, params) {
         const typedKey = el('LlmApiKey') ? el('LlmApiKey').value : '';
         if (typedKey) payload.llmApiKey = typedKey;
         else if (genClearKey) payload.llmApiKeyClear = 'true';
-        window.fetch('/AngelFin/generation-config', {
+        afAngelFinFetch('/AngelFin/generation-config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
             body: JSON.stringify(payload)
@@ -780,7 +810,7 @@ export default function (view, params) {
     // the plugin MVC API endpoints (generation-search, generation-jobs,
     // prefs/save, users, community, bindings) drive the behaviors directly.
     function fetchDoc(url) {
-        return window.fetch(url, { headers: { 'Accept': 'text/html' } })
+        return afAngelFinFetch(url, { headers: { 'Accept': 'text/html' } })
             .then(function (res) {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 return res.text();
@@ -877,7 +907,7 @@ export default function (view, params) {
             statusEl.textContent = 'Queueing generation…';
             const payload = { seriesItemId: seriesId, seasons: seasons };
             if (regenerate) { payload.regenerate = true; }
-            window.fetch('/AngelFin/generation-jobs', {
+            afAngelFinFetch('/AngelFin/generation-jobs', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
@@ -904,7 +934,7 @@ export default function (view, params) {
             const row = buttonEl && buttonEl.closest ? buttonEl.closest('tr') : null;
             Array.prototype.forEach.call(results.querySelectorAll('.gen-series-panel'), function (el) { el.remove(); });
             statusEl.textContent = 'Loading episodes…';
-            window.fetch('/AngelFin/generation-episodes?seriesItemId=' + encodeURIComponent(seriesId))
+            afAngelFinFetch('/AngelFin/generation-episodes?seriesItemId=' + encodeURIComponent(seriesId))
                 .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
                 .then(function (res) {
                     if (!res.ok || !res.body || res.body.ok === false || res.body.error) {
@@ -1004,7 +1034,7 @@ export default function (view, params) {
 
         function search() {
             statusEl.textContent = 'Searching…';
-            window.fetch('/AngelFin/generation-search?limit=20&q=' + encodeURIComponent(input.value.trim()))
+            afAngelFinFetch('/AngelFin/generation-search?limit=20&q=' + encodeURIComponent(input.value.trim()))
                 .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
                 .then(function (res) {
                     if (!res.ok) {
@@ -1020,7 +1050,7 @@ export default function (view, params) {
 
         function generate(itemId, regenerate) {
             statusEl.textContent = 'Queueing generation…';
-            window.fetch('/AngelFin/generation-jobs', {
+            afAngelFinFetch('/AngelFin/generation-jobs', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(regenerate ? { itemId: itemId, regenerate: true } : { itemId: itemId })
@@ -1049,27 +1079,30 @@ export default function (view, params) {
         });
     }
 
-    // Shared POST flow for /AngelFin/* actions (form submits and browse
-    // Install buttons). Community flow endpoints (/AngelFin/community/fetch
-    // etc.) answer with a full-page HTML result document meant for native
-    // navigation. In-shell: detect the flow page via its card heading, import
-    // that card in place of the scope's content, drop the cached dashboard
-    // document and un-mark the tabs so re-entry shows updated state.
-    // Ordinary responses just call reload().
+    // Shared POST flow for /AngelFin/* actions (all native forms are
+    // converted to scripted afAngelFinFetch requests carrying the Jellyfin
+    // Authorization header; tokens are never in URLs or markup). Result
+    // documents are imported as their server-rendered card in place, so
+    // community fetch, publish confirmation, publish-as-new and result pages
+    // stay in-shell and forms inside them are caught by the delegated submit
+    // interceptor. Ordinary responses just call reload().
     function postAngelFinFlow(action, formData, scope, reload) {
         clearNote(scope);
-        return window.fetch(action, { method: 'POST', body: formData })
+        return afAngelFinFetch(action, { method: 'POST', body: formData })
             .then(function (res) {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 return res.text();
             })
             .then(function (text) {
                 const resultDoc = new DOMParser().parseFromString(text, 'text/html');
+                // Any server-rendered result/confirmation card (including the
+                // Deploy from Community, Publish draft to Community, result and
+                // publish-as-new cards) is imported in place so its form is
+                // handled by the delegated scripted-submit interceptor below.
                 const flowCard = Array.prototype.slice
                     .call(resultDoc.querySelectorAll('.card'))
                     .filter(function (card) {
-                        const h2 = card.querySelector('.card-hd h2');
-                        return h2 && h2.textContent.indexOf('Deploy from Community') === 0;
+                        return !!card.querySelector('.card-hd h2');
                     })[0];
                 if (flowCard) {
                     while (scope.firstChild) scope.removeChild(scope.firstChild);
@@ -1165,7 +1198,7 @@ export default function (view, params) {
         }
 
         results.innerHTML = "<p class='muted'>Searching…</p>";
-        window.fetch('/AngelFin/community/browse?page=1&q=' + encodeURIComponent(input.value.trim()))
+        afAngelFinFetch('/AngelFin/community/browse?page=1&q=' + encodeURIComponent(input.value.trim()))
             .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
             .then(function (res) {
                 if (!res.ok || !res.body || !res.body.ok) {
@@ -1294,11 +1327,11 @@ export default function (view, params) {
     }
 
     // ---- Filter search box (Filters tab) ----
-    // The dashboard's filter search is a plain GET form (/AngelFin?filtersQ=).
-    // Inside the settings shell a native submit would navigate away, so the
-    // submit and Clear link are intercepted in-shell and the dashboard doc is
-    // re-fetched with the query. dashFiltersQ keeps the active search across
-    // post-delete reloads (fetchDashDoc fetches dashFetchUrl).
+    // The dashboard's filter search form (/AngelFin?filtersQ=) is intercepted
+    // in-shell: a native submit would navigate away without the Jellyfin
+    // Authorization header. The query is handled by scripted afAngelFinFetch
+    // with the header and the dashboard doc is re-fetched. dashFiltersQ keeps
+    // the active search across post-delete reloads (fetchDashDoc fetches dashFetchUrl).
     let dashFiltersQ = '';
 
     function dashFetchUrl() {

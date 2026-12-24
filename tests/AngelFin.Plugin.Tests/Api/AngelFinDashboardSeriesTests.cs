@@ -154,32 +154,35 @@ public sealed class AngelFinDashboardSeriesTests : IDisposable
     // ---- 1.1 picker markers (controller inline script + settings JS) ----
 
     [Fact]
-    public void DashboardPicker_Markers_PresentInControllerHtml()
+    public void DashboardPicker_Markers_PresentInControllerHtml_AndBehaviorInSettingsJs()
     {
+        var settingsJs = ReadEmbedded("AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
         foreach (var html in new[] { IndexHtml(), GenerateHtml() })
         {
             Assert.Contains("Generate a filter for a movie or series", html);
             Assert.Contains("search movies & series by title…", html);
             Assert.Contains("aria-label='title search'", html);
-            Assert.Contains("<th>Type</th>", html);
-            Assert.Contains("gen-series-generate", html);
-            Assert.Contains("gen-series-regenerate", html);
-            Assert.Contains("Generate series", html);
-            Assert.Contains("Regenerate series", html);
-            Assert.Contains("/AngelFin/generation-episodes", html);
-            Assert.Contains("seriesItemId", html);
-            Assert.Contains("gen-season-cb", html);
-            Assert.Contains("seriesBatch", html);
-            Assert.Contains("gen-series-panel", html);
-            Assert.Contains("gen-series-confirm", html);
-            Assert.Contains("gen-series-cancel", html);
-            Assert.Contains("Season 0 (Specials)", html);
-            Assert.Contains("Generate selected", html);
-            Assert.Contains("Regenerate selected", html);
-            Assert.Contains("select at least one season", html);
-            Assert.Contains("Series generation queued — refreshing…", html);
-            Assert.Contains("Already queued/running — duplicate request, nothing new queued.", html);
-            Assert.Contains("No generation jobs yet. Search for a movie or series above and press Generate to queue a filter.", html);
+            Assert.Contains("gen-search-input", html);
+            Assert.Contains("gen-search-btn", html);
+            Assert.Contains("gen-search-results", html);
+            Assert.Contains("No generation jobs yet.", html);
+            Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The settings module carries the picker/series behavior (the server
+        // HTML is markup-only now that there is no standalone page).
+        foreach (var marker in new[]
+        {
+            "<th>Type</th>", "gen-series-generate", "gen-series-regenerate",
+            "Generate series", "Regenerate series", "/AngelFin/generation-episodes",
+            "seriesItemId", "gen-season-cb", "seriesBatch", "gen-series-panel",
+            "gen-series-confirm", "gen-series-cancel", "Season 0 (Specials)",
+            "Generate selected", "Regenerate selected", "select at least one season",
+            "Series generation queued — refreshing…",
+            "Already queued/running — duplicate request, nothing new queued."
+        })
+        {
+            Assert.Contains(marker, settingsJs);
         }
     }
 

@@ -91,3 +91,23 @@ public sealed record CoverageGateDecision(
     public const double WarningThreshold = 0.15;
     public const double HardCapThreshold = 0.50;
 }
+
+/// <summary>
+/// Evidence recorded by the llm-classify stage (<c>llm-stage.json</c>): whether
+/// the stage really ran, per-chunk outcome counts and the LLM configuration
+/// fingerprint it ran under. <c>meta.method.llm</c> is derived from this
+/// artifact — never inferred from current configuration — and a resumed job
+/// whose configuration changed no longer matches the fingerprint.
+/// </summary>
+public sealed record LlmStageEvidence(
+    bool Ran,
+    int TotalChunks,
+    int SucceededChunks,
+    int FailedChunks,
+    int UnparseableChunks,
+    int EntryCount,
+    string? Model,
+    string? Provider,
+    string? EndpointUrl,
+    string? ConfigFingerprint,
+    int TotalAttempts = 0);

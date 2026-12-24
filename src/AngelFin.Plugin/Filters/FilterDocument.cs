@@ -180,6 +180,83 @@ public sealed class FilterMeta
     [JsonPropertyName("generatedBy")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GeneratedByInfo? GeneratedBy { get; set; }
+
+    /// <summary>
+    /// Truthful scan evidence for this document: which subtitle track/source
+    /// produced the transcript and how it scored, plus which vision stages
+    /// really ran and how many trickplay frames they scanned. Optional; absent
+    /// on legacy documents (which load and enforce exactly as before).
+    /// Field names are a cross-repo contract with Community — do not rename.
+    /// </summary>
+    [JsonPropertyName("analysis")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FilterAnalysis? Analysis { get; set; }
+}
+
+/// <summary>
+/// <c>meta.analysis</c> (movie/v1) and <c>episodes[i].analysis</c> (series v3)
+/// evidence block contract. Field names are a cross-repo contract with the
+/// Community registry — do not rename.
+/// </summary>
+public sealed class FilterAnalysis
+{
+    [JsonPropertyName("subtitles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FilterSubtitlesAnalysis? Subtitles { get; set; }
+
+    [JsonPropertyName("vision")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FilterVisionAnalysis? Vision { get; set; }
+}
+
+/// <summary><c>analysis.subtitles</c> — the track actually used and its gate result.</summary>
+public sealed class FilterSubtitlesAnalysis
+{
+    /// <summary><c>"embedded"</c> or <c>"subtitlecat"</c>.</summary>
+    [JsonPropertyName("source")]
+    public string Source { get; set; } = string.Empty;
+
+    [JsonPropertyName("language")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? Language { get; set; }
+
+    [JsonPropertyName("cueCount")]
+    public int CueCount { get; set; }
+
+    [JsonPropertyName("dialogueWordCount")]
+    public int DialogueWordCount { get; set; }
+
+    [JsonPropertyName("firstCueMs")]
+    public long FirstCueMs { get; set; }
+
+    [JsonPropertyName("lastCueMs")]
+    public long LastCueMs { get; set; }
+
+    /// <summary>lastCueMs / runtimeMs, or null when runtime was unknown.</summary>
+    [JsonPropertyName("runtimeRatio")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public double? RuntimeRatio { get; set; }
+
+    [JsonPropertyName("checksPassed")]
+    public bool ChecksPassed { get; set; }
+}
+
+/// <summary><c>analysis.vision</c> — what the vision stages really did this run.</summary>
+public sealed class FilterVisionAnalysis
+{
+    [JsonPropertyName("confirmRan")]
+    public bool ConfirmRan { get; set; }
+
+    [JsonPropertyName("sweepRan")]
+    public bool SweepRan { get; set; }
+
+    [JsonPropertyName("sheetsAvailable")]
+    public bool SheetsAvailable { get; set; }
+
+    /// <summary>Trickplay thumbnail frames actually sent to the vision model; null when no vision stage ran.</summary>
+    [JsonPropertyName("framesScanned")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public int? FramesScanned { get; set; }
 }
 
 /// <summary>Generation provenance block (<c>meta.generatedBy</c>).</summary>

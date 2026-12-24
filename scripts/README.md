@@ -108,6 +108,31 @@ AngelFinPlugin: AngelFin filters loaded: 1 valid, 0 quarantined
 A warning `cumulative skip coverage 21.7 % exceeds warning threshold 15 %` is expected
 for this fixture (real 10s-sweep data, dense skips) — it is a warning, not a rejection.
 
+## Post-deploy security checks (required after the auth-hardening release)
+
+Immediately after deploying the plugin, run:
+
+```bash
+export ANGELFIN_JELLYFIN_API_KEY="$(cat ~/.config/angelfin/jellyfin-api-key)"
+export ANGELFIN_IMPORT_CHECK_FILTER_ID="<guide already installed at its current approved revision>"
+# optional: export ANGELFIN_IMPORT_CHECK_REVISION_ID="rev_..."  # assert same-installed revision
+python3 scripts/post_deploy_auth_check.py
+```
+
+Create the API key in Jellyfin Dashboard → Advanced → API Keys (API keys are
+administrators in Jellyfin 12.4). Store it in an owner-only 0600 file outside
+the repo/scripts and export it as an environment variable; never put it in a
+script, URL, log, CLI argument or page markup. The check runs **all anonymous
+GETs first** and aborts before any POST on the first non-401; anonymous POSTs
+are limited to inputs that are provably harmless even if authorization failed
+(no anonymous POST to `generation-config`; upgraded POST coverage lives in the
+disposable rehearsal). The one import call must use a guide already installed at
+its current approved revision so it writes nothing new. Any failure prints
+`ROLLBACK TRIGGER:` and exits 2 — roll back the plugin binary immediately.
+The nightly/import scripts must send the same Authorization header BEFORE the
+plugin is deployed (the old plugin ignores it; scripts keep working on
+rollback). The mute watcher must stay off until the claims check passes.
+
 ## If the server rejects the DLL (ABI/manifest error)
 
 Watch for `PluginManager` errors mentioning the plugin being marked malfunctioned

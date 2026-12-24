@@ -134,6 +134,7 @@ public sealed class VisionConfirmService
         var dropped = 0;
         var unverified = 0;
         var analyzedWindows = 0;
+        var sheetsScanned = 0;
         var droppedIdx = new HashSet<int>();
         var confirmedEntries = new List<VisionConfirmedEntry>();
 
@@ -184,6 +185,7 @@ public sealed class VisionConfirmService
             if (HasRecognizableVerdict(reply))
             {
                 analyzedWindows++;
+                sheetsScanned += dataUrls.Count;
             }
 
             var hasContent = verdict.Value.Nudity || verdict.Value.Sexual || verdict.Value.Violence;
@@ -230,7 +232,8 @@ public sealed class VisionConfirmService
             }
         }
 
-        return new VisionConfirmResult(finalEntries, confirmed, dropped, unverified, confirmedEntries, analyzedWindows);
+        return new VisionConfirmResult(
+            finalEntries, confirmed, dropped, unverified, confirmedEntries, analyzedWindows, sheetsScanned);
     }
 
     /// <summary>

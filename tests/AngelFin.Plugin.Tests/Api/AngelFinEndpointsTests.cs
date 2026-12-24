@@ -202,10 +202,13 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.DoesNotContain("<h2>Activity</h2>", html);
         Assert.DoesNotContain("bindings/accept", html);
         Assert.DoesNotContain("prefs/save", html);
-        Assert.DoesNotContain("Token", html, StringComparison.OrdinalIgnoreCase); // no keys/tokens
+        Assert.DoesNotContain("DeviceToken", html);
+        Assert.DoesNotContain("JellyfinApiKey", html); // no credential fields/values in markup
+        Assert.DoesNotContain("Authorization: Bearer", html); // header is built at request time, never embedded
 
-        // Moonbase design language: stylesheet link + token-driven classes.
-        Assert.Contains("/AngelFin/styles.css", html);
+        // Moonbase design language: topbar + token-driven classes (styles.css
+        // is admin-only and no longer linked by the settings-shell HTML).
+        Assert.DoesNotContain("/AngelFin/styles.css", html);
         Assert.Contains("topbar-logo", html);
         Assert.Contains("status-pill", html);
     }
@@ -543,7 +546,18 @@ public class AngelFinEndpointsTests : IDisposable
         {
             var controller = new AngelFinDashboardController
             {
-                ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                    {
+                        User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                            new[]
+                            {
+                                new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "admin"),
+                                new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Administrator")
+                            }, "test"))
+                    }
+                }
             };
             var result = controller.Generate();
             var ok = Assert.IsType<ContentResult>(result);

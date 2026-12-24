@@ -30,4 +30,12 @@ public sealed class FilterEpisode
 
     [JsonPropertyName("entries")]
     public List<FilterEntry> Entries { get; set; } = new();
+
+    /// <summary>
+    /// Optional per-episode scan evidence block (same shape as movie
+    /// <c>meta.analysis</c>). Absent on legacy episode blocks.
+    /// </summary>
+    [JsonPropertyName("analysis")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FilterAnalysis? Analysis { get; set; }
 }

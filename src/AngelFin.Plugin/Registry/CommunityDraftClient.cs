@@ -488,15 +488,23 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
             var statusCode = (int)response.StatusCode;
             var reason = response.ReasonPhrase;
             string detail = string.Empty;
+            string? errorCode = null;
             try
             {
                 var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                // Errors are { error: { code, message } } — surface the message.
+                // Errors are { error: { code, message } } — surface the message and keep the code.
                 using var error = JsonDocument.Parse(body);
-                if (error.RootElement.TryGetProperty("error", out var err) &&
-                    err.TryGetProperty("message", out var message))
+                if (error.RootElement.TryGetProperty("error", out var err))
                 {
-                    detail = ": " + message.GetString();
+                    if (err.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
+                    {
+                        errorCode = code.GetString();
+                    }
+
+                    if (err.TryGetProperty("message", out var message))
+                    {
+                        detail = ": " + message.GetString();
+                    }
                 }
             }
             catch (JsonException)
@@ -505,7 +513,8 @@ public sealed class JellyfinCommunityDraftClient : ICommunityDraftClient
             }
 
             response.Dispose();
-            throw new RegistryClientException($"registry returned {statusCode} {reason}{detail}".TrimEnd());
+            throw new RegistryClientException(
+                $"registry returned {statusCode} {reason}{detail}".TrimEnd(), statusCode, errorCode);
         }
 
         var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);

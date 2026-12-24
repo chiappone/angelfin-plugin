@@ -423,6 +423,7 @@ public static class SeriesDraftAssembler
                     AudioLanguage = draft.Edition?.AudioLanguage
                 },
                 Coverage = draft.Coverage,
+                Analysis = draft.Meta?.Analysis,
                 Entries = item.Entries
             });
             draftsInOrder.Add(draft);
@@ -834,6 +835,11 @@ public static class SeriesDraftAssembler
             obj["coverage"] = JsonSerializer.SerializeToNode(episode.Coverage, NodeJsonOptions);
         }
 
+        if (episode.Analysis is not null)
+        {
+            obj["analysis"] = BuildAnalysisJson(episode.Analysis);
+        }
+
         var entries = new JsonArray();
         foreach (var entry in episode.Entries ?? new List<FilterEntry>())
         {
@@ -844,6 +850,38 @@ public static class SeriesDraftAssembler
         }
 
         obj["entries"] = entries;
+        return obj;
+    }
+
+    private static JsonObject BuildAnalysisJson(FilterAnalysis analysis)
+    {
+        var obj = new JsonObject();
+        if (analysis.Subtitles is FilterSubtitlesAnalysis subtitles)
+        {
+            obj["subtitles"] = new JsonObject
+            {
+                ["source"] = subtitles.Source,
+                ["language"] = subtitles.Language,
+                ["cueCount"] = subtitles.CueCount,
+                ["dialogueWordCount"] = subtitles.DialogueWordCount,
+                ["firstCueMs"] = subtitles.FirstCueMs,
+                ["lastCueMs"] = subtitles.LastCueMs,
+                ["runtimeRatio"] = subtitles.RuntimeRatio,
+                ["checksPassed"] = subtitles.ChecksPassed
+            };
+        }
+
+        if (analysis.Vision is FilterVisionAnalysis vision)
+        {
+            obj["vision"] = new JsonObject
+            {
+                ["confirmRan"] = vision.ConfirmRan,
+                ["sweepRan"] = vision.SweepRan,
+                ["sheetsAvailable"] = vision.SheetsAvailable,
+                ["framesScanned"] = vision.FramesScanned
+            };
+        }
+
         return obj;
     }
 

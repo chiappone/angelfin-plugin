@@ -30,7 +30,7 @@ public sealed class AngelFinServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection
-            .AddControllers()
+            .AddControllers(options => options.Conventions.Add(new AngelFinAuthorizeConvention()))
             .AddApplicationPart(typeof(AngelFinClaimsController).Assembly);
 
         // PLG-044 scheduling core + PLG-043 library inventory scan task

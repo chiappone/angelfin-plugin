@@ -81,9 +81,17 @@ toolchain, no keys/tokens displayed), four sections:
    MUTE/UNMUTE/SKIP: timestamp, event type, session id, item title, position,
    executed vs report-only.
 
-Authorization follows the same convention as the plugin's existing AngelFin
-MVC surface (the claims endpoint): served within Jellyfin's plugin API scope,
-no keys/tokens in payloads or rendering.
+Authorization (security hardening — supersedes the earlier assumption): every
+`/AngelFin/*` MVC action requires Jellyfin's `RequiresElevation` administrator
+policy. The earlier statement that the surface sat "within Jellyfin's plugin
+API scope" without an `[Authorize]` attribute was wrong: no controller had an
+authorize attribute and all routes answered anonymously. The anonymous allow
+list is now empty — no standalone page exists outside Jellyfin; direct URL hits
+to `/AngelFin`, `/dashboard` and `/generate` return 401, while the signed-in
+settings page fetches the card HTML with scripted requests carrying the web
+client's Jellyfin Authorization header (obtained from `window.ApiClient` at
+request time). Native form posts are converted to scripted requests.
+No keys/tokens in payloads, markup, URLs, logs or plugin storage.
 
 ## Results (PLG-024 / PLG-025 verification — December 2026)
 
@@ -112,8 +120,11 @@ no keys/tokens in payloads or rendering.
 The following are covered by tests at the Core/handler level but need a real
 Jellyfin session (live playback) to verify end to end:
 
-- The dashboard rendering inside Jellyfin's authenticated plugin API scope
-  (authorization surface, navigation entry in the dashboard drawer).
+- The dashboard rendering and authorization surface (navigation entry in the
+  dashboard drawer). Superseded: the earlier claim that the surface sat in
+  Jellyfin's authenticated scope was wrong — no controller had an `[Authorize]`
+  attribute until the security hardening; see `docs/ARCHITECTURE-v2.md` §5.5
+  and the post-deploy live checks.
 - The coordinator actually surfacing pending candidates on real unconfirmed
   matches during playback (tests surface candidates directly through
   `PendingBindingRegistry`).

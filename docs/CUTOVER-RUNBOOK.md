@@ -16,6 +16,7 @@ claim, so a report-only plugin hands enforcement back to a running watcher.
 ## 0. Preconditions
 
 - [ ] Plugin Active: `curl -s -H 'Authorization: MediaBrowser Token="<key>"' http://localhost:8096/Plugins | jq '.[] | select(.Name=="AngelFin.Plugin")'` → Status Active, expected version.
+- [ ] Post-deploy security checks passed: `ANGELFIN_JELLYFIN_API_KEY=... ANGELFIN_IMPORT_CHECK_FILTER_ID=... ANGELFIN_IMPORT_CHECK_REVISION_ID=... python3 scripts/post_deploy_auth_check.py` → `POST-DEPLOY AUTH CHECK: PASS` (no `ROLLBACK TRIGGER`; use a guide already installed at its current approved revision).
 - [ ] Server log shows `Loaded plugin: AngelFin.Plugin <ver>`.
 - [ ] You have a known-filtered title (confirmed match) for testing.
 - [ ] `docker logs jellyfin --since 10m | grep -i angel` is clean of errors.
@@ -39,8 +40,8 @@ claim, so a report-only plugin hands enforcement back to a running watcher.
 4. Cross-check single execution: count Mute commands for the session in both
    logs — exactly one executor per interval.
 5. Stop playback; confirm the session claim is released:
-   `curl -s http://localhost:8096/AngelFin/claims` → `sessions` no longer
-   contains the session id.
+   `curl -s -H 'Authorization: MediaBrowser Token="<key>"' http://localhost:8096/AngelFin/claims` → `sessions` no longer
+   contains the session id (without the Authorization header this URL must return 401).
 
 ## 3. Rollback (watcher re-enable)
 

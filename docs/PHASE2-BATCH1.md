@@ -46,7 +46,12 @@ Implements PLG-020, PLG-021, PLG-022, PLG-031 and PLG-061 (spec
   on teardown/unload. See `docs/MUTUAL-EXCLUSION.md`.
 - The Angelfin app mute-watcher now probes the claims endpoint (2 s cache)
   and stands down — no Mute/Unmute/Seek — for claimed sessions; a failed/404
-  probe falls back to legacy behavior (safe deploy order).
+  probe falls back to legacy behavior (safe deploy order). **Security update:**
+  `GET /AngelFin/claims` now requires the administrator `RequiresElevation`
+  policy; the watcher already sends its Jellyfin API-key Authorization header
+  (API keys are administrators in Jellyfin 12.4) over Tailscale direct, so no
+  app change is needed, but a normal-user key fails open and must not be used.
+  The watcher is currently disabled.
 
 ## Tests
 Suite grew 282 → 307 (all passing, zero warnings). New coverage:

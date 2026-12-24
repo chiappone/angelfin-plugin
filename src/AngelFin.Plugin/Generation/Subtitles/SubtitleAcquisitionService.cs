@@ -1,12 +1,21 @@
-using AngelFin.Plugin.Generation.Analysis;
+using System.Runtime.CompilerServices;
 
 namespace AngelFin.Plugin.Generation.Subtitles;
 
 /// <summary>
-/// Subtitle acquisition orchestration (PLG-107, spec §6.3): embedded-SRT extraction with a
-/// short timeout, falling back to subtitlecat immediately; subtitlecat results are gated on
-/// an English-likelihood heuristic because uploads are labeled by *claimed* language and
-/// mislabels happen — a rejected candidate falls through to the next result.
+/// Subtitle acquisition orchestration (PLG-107, spec §6.3): embedded-SRT extraction
+/// with a short timeout, falling back to subtitlecat; BOTH sources go through the
+/// same <see cref="SubtitleQualityGate"/> (English likelihood, runtime match,
+/// dialogue sufficiency). Embedded tracks are tried in preference order (full
+/// English SDH/CC, full English, then unknown/"und" tracks last — accepted only
+/// on the text check; forced/signs-and-songs and known non-English tracks are
+/// rejected) and the next candidate is tried when one fails.
+///
+/// A sparse-but-usable candidate NEVER stops the search: return immediately only
+/// when <c>checksPassed</c> is true; otherwise keep the best sparse candidate,
+/// keep trying the remaining embedded tracks and downloads, and return the sparse
+/// candidate only if nothing passed. An embedded timeout never loses a candidate
+/// already found.
 /// </summary>
 public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
 {
@@ -30,30 +39,89 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
     public async Task<SubtitleAcquisitionResult> AcquireAsync(
         SubtitleAcquisitionRequest request, CancellationToken cancellationToken = default)
     {
+        var rejections = new List<string>();
+        var englishPreferred = SubtitlecatClient.LangMatches(request.PreferredLanguage, "english");
+        SubtitleAcquisitionResult? bestSparse = null;
+        SubtitleQualityAssessment? bestSparseAssessment = null;
+
+        void ConsiderSparse(SubtitleAcquisitionResult candidate, SubtitleQualityAssessment assessment)
+        {
+            if (bestSparse is null || IsBetterSparse(assessment, bestSparseAssessment!))
+            {
+                bestSparse = candidate;
+                bestSparseAssessment = assessment;
+            }
+        }
+
         // 1. Embedded extraction — cut off by the short timeout on a hanging source,
-        //    fallback triggers immediately (spec §6.3).
+        //    fallback triggers immediately (spec §6.3). Every eligible track is tried
+        //    in preference order and gated through the shared quality gate. Return
+        //    immediately only when checks pass; otherwise remember the best sparse
+        //    candidate and keep searching.
         if (_embedded is not null)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(_options.EmbeddedExtractionTimeout);
             try
             {
-                var extraction = await _embedded.ExtractAsync(request.Title, cts.Token, request.ItemId).ConfigureAwait(false);
-                if (extraction is not null && !string.IsNullOrWhiteSpace(extraction.Text))
+                await foreach (var candidate in EnumerateEmbeddedAsync(request, cts.Token).ConfigureAwait(false))
                 {
-                    return new SubtitleAcquisitionResult(
-                        extraction.Text, SubtitleAcquisitionSource.Embedded, extraction.TrackIndex);
+                    if (candidate is null || string.IsNullOrWhiteSpace(candidate.Text))
+                    {
+                        continue;
+                    }
+
+                    var label = DescribeEmbeddedCandidate(candidate);
+                    if (JellyfinEmbeddedSubtitleProvider.IsForcedOrSignsTitle(candidate.Title, candidate.IsForced))
+                    {
+                        Reject(rejections, label, "forced or signs-and-songs track");
+                        continue;
+                    }
+
+                    if (englishPreferred &&
+                        !JellyfinEmbeddedSubtitleProvider.IsUnknownLanguage(candidate.Language) &&
+                        !JellyfinEmbeddedSubtitleProvider.IsLanguageMatch(candidate.Language, request.PreferredLanguage))
+                    {
+                        Reject(rejections, label, $"language '{candidate.Language}' is not English");
+                        continue;
+                    }
+
+                    var assessment = SubtitleQualityGate.Evaluate(candidate.Text, request.RuntimeMs, englishPreferred);
+                    if (!assessment.Usable)
+                    {
+                        Reject(rejections, label, assessment.RejectionReason ?? "failed quality gate");
+                        continue;
+                    }
+
+                    var analysis = assessment.ToAnalysis("embedded", NormalizeReportedLanguage(candidate.Language));
+                    var result = new SubtitleAcquisitionResult(
+                        candidate.Text,
+                        SubtitleAcquisitionSource.Embedded,
+                        candidate.TrackIndex,
+                        Analysis: analysis,
+                        Rejections: rejections);
+                    if (analysis.ChecksPassed)
+                    {
+                        return result;
+                    }
+
+                    ConsiderSparse(result, assessment);
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 _log?.Invoke("[gen-filter] Embedded subtitle extraction timed out; falling back to subtitlecat");
+                rejections.Add("embedded extraction timed out");
+                // bestSparse (if any) is retained in the outer scope and survives the timeout.
             }
         }
 
         if (!_options.SubtitleFallbackEnabled || _subtitlecat is null)
         {
-            return SubtitleAcquisitionResult.Empty;
+            return bestSparse is not null
+                ? bestSparse with { Rejections = rejections }
+                : new SubtitleAcquisitionResult(
+                    null, SubtitleAcquisitionSource.None, Rejections: rejections.Count > 0 ? rejections : null);
         }
 
         // 2. subtitlecat fallback. Search "title year" FIRST when the item's
@@ -76,7 +144,8 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
 
         foreach (var query in queries.Distinct(StringComparer.Ordinal))
         {
-            var acquired = await AcquireFromSubtitlecatAsync(query, request, triedDetailUrls, cancellationToken)
+            var acquired = await AcquireFromSubtitlecatAsync(
+                    query, request, triedDetailUrls, rejections, ConsiderSparse, cancellationToken)
                 .ConfigureAwait(false);
             if (acquired is not null)
             {
@@ -84,19 +153,102 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             }
         }
 
+        if (bestSparse is not null)
+        {
+            return bestSparse with { Rejections = rejections };
+        }
+
         _log?.Invoke($"[subtitlecat] No subtitles found for \"{request.Title}\" in {request.PreferredLanguage}");
-        return SubtitleAcquisitionResult.Empty;
+        return new SubtitleAcquisitionResult(
+            null, SubtitleAcquisitionSource.None, Rejections: rejections.Count > 0 ? rejections : null);
     }
 
     /// <summary>
+    /// "Best" sparse candidate: more dialogue words wins; ties prefer the runtime
+    /// ratio closest to 1.0, then more parsed cues, then the earlier candidate.
+    /// </summary>
+    private static bool IsBetterSparse(SubtitleQualityAssessment candidate, SubtitleQualityAssessment current)
+    {
+        if (candidate.DialogueWordCount != current.DialogueWordCount)
+        {
+            return candidate.DialogueWordCount > current.DialogueWordCount;
+        }
+
+        var candidateDistance = candidate.RuntimeRatio is double cr ? Math.Abs(cr - 1.0) : double.MaxValue;
+        var currentDistance = current.RuntimeRatio is double cur ? Math.Abs(cur - 1.0) : double.MaxValue;
+        if (Math.Abs(candidateDistance - currentDistance) > 1e-9)
+        {
+            return candidateDistance < currentDistance;
+        }
+
+        return candidate.CueCount > current.CueCount;
+    }
+
+    private async IAsyncEnumerable<EmbeddedSubtitleExtraction> EnumerateEmbeddedAsync(
+        SubtitleAcquisitionRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (_embedded is null)
+        {
+            yield break;
+        }
+
+        if (_embedded is IMultiTrackEmbeddedSubtitleProvider multi)
+        {
+            await foreach (var candidate in multi
+                .ExtractCandidatesAsync(request.Title, request.PreferredLanguage, cancellationToken, request.ItemId)
+                .WithCancellation(cancellationToken)
+                .ConfigureAwait(false))
+            {
+                yield return candidate;
+            }
+
+            yield break;
+        }
+
+        var single = await _embedded.ExtractAsync(request.Title, cancellationToken, request.ItemId)
+            .ConfigureAwait(false);
+        if (single is not null)
+        {
+            yield return single;
+        }
+    }
+
+    private static string DescribeEmbeddedCandidate(EmbeddedSubtitleExtraction candidate)
+    {
+        var language = string.IsNullOrWhiteSpace(candidate.Language) ? "unknown" : candidate.Language.Trim();
+        var title = string.IsNullOrWhiteSpace(candidate.Title) ? string.Empty : $", \"{candidate.Title!.Trim()}\"";
+        return $"embedded track {candidate.TrackIndex?.ToString() ?? "?"} ({language}{title})";
+    }
+
+    private void Reject(List<string> rejections, string label, string reason)
+    {
+        rejections.Add($"{label}: {reason}");
+        _log?.Invoke($"[subtitle-gate] Rejected {label}: {reason} — trying next candidate");
+    }
+
+    private static string? NormalizeReportedLanguage(string? language) =>
+        string.IsNullOrWhiteSpace(language) || JellyfinEmbeddedSubtitleProvider.IsUnknownLanguage(language)
+            ? null
+            : language.Trim();
+
+    private static string? CanonicalTextLanguage(string preferredLanguage) =>
+        SubtitlecatClient.LangMatches(preferredLanguage, "english")
+            ? "en"
+            : (string.IsNullOrWhiteSpace(preferredLanguage) ? null : preferredLanguage.Trim().ToLowerInvariant());
+
+    /// <summary>
     /// One subtitlecat pass: search <paramref name="query"/>, gate and rank the
-    /// results, then fetch the first candidate that passes. Returns null when
-    /// nothing qualified (caller falls through to the next query).
+    /// results, then fetch candidates until one passes with checksPassed=true.
+    /// Sparse-but-usable downloads are handed to <paramref name="considerSparse"/>
+    /// and the search CONTINUES (same sparse-does-not-stop rule as embedded).
+    /// Returns null when nothing passed (caller falls through to the next query).
     /// </summary>
     private async Task<SubtitleAcquisitionResult?> AcquireFromSubtitlecatAsync(
         string query,
         SubtitleAcquisitionRequest request,
         ISet<string> triedDetailUrls,
+        List<string> rejections,
+        Action<SubtitleAcquisitionResult, SubtitleQualityAssessment> considerSparse,
         CancellationToken cancellationToken)
     {
         var results = await _subtitlecat!.SearchAsync(query, cancellationToken).ConfigureAwait(false);
@@ -107,8 +259,6 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
 
         // Rank by title relevance first (see TitleMatchGate.Score), then the
         // legacy heuristics: claimed source-language match, language count.
-        // Episode requests rank with the episode gate (marker must match the
-        // requested SxxEyy); movie requests keep the year-aware gate.
         var isEpisode = request.SeasonNumber is not null && request.EpisodeNumber is not null;
         var episodeSeason = request.SeasonNumber ?? 0;
         var episodeNo = request.EpisodeNumber ?? 0;
@@ -125,6 +275,7 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
         if (sorted.Count == 0)
         {
             _log?.Invoke($"[subtitlecat] No title-matching candidates for \"{query}\"");
+            rejections.Add($"subtitlecat search \"{query}\": no title-matching candidates");
             return null;
         }
 
@@ -139,6 +290,7 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             if (!TitleMatchGate.Matches(request.Title, result.Name))
             {
                 _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": title does not match \"{request.Title}\" — trying next result");
+                rejections.Add($"subtitlecat \"{result.Name}\": title does not match \"{request.Title}\"");
                 continue;
             }
 
@@ -150,12 +302,14 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
                 if (!TitleMatchGate.MatchesEpisode(result.Name, episodeSeason, episodeNo))
                 {
                     _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": episode marker does not match S{episodeSeason:00}E{episodeNo:00} — trying next result");
+                    rejections.Add($"subtitlecat \"{result.Name}\": episode marker does not match S{episodeSeason:00}E{episodeNo:00}");
                     continue;
                 }
             }
             else if (!TitleMatchGate.MatchesYear(result.Name, request.Year))
             {
                 _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": conflicting year or TV-episode name for \"{request.Title}\" ({request.Year}) — trying next result");
+                rejections.Add($"subtitlecat \"{result.Name}\": conflicting year or TV-episode name for \"{request.Title}\" ({request.Year})");
                 continue;
             }
 
@@ -165,56 +319,66 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             }
 
             _log?.Invoke($"[subtitlecat] Trying: \"{result.Name}\" (source={result.SourceLang}, langs={result.LangCount})");
-            var text = await FetchFromDetailPageAsync(result.Url, result.SourceLang, request.PreferredLanguage, cancellationToken)
+            var downloaded = await FetchFromDetailPageAsync(
+                result.Url,
+                result.SourceLang,
+                request.PreferredLanguage,
+                request.RuntimeMs,
+                rejections,
+                candidate => considerSparse(
+                    new SubtitleAcquisitionResult(
+                        candidate.Text,
+                        SubtitleAcquisitionSource.Subtitlecat,
+                        SubtitlecatDetailUrl: result.Url,
+                        Analysis: candidate.Assessment.ToAnalysis(
+                            "subtitlecat", CanonicalTextLanguage(request.PreferredLanguage)),
+                        Rejections: rejections),
+                    candidate.Assessment),
+                cancellationToken)
                 .ConfigureAwait(false);
-            if (text is null)
+            if (downloaded is null)
             {
                 continue;
             }
 
-            // Verify the text actually matches the preferred language — subtitlecat labels
-            // uploads by claimed language and mislabels happen; non-matching text produces
-            // zero classifier hits downstream, silently.
-            if (SubtitlecatClient.LangMatches(request.PreferredLanguage, "english") &&
-                !EnglishLikelihoodGate.LooksLikeEnglish(text))
-            {
-                _log?.Invoke($"[subtitlecat] Rejected \"{result.Name}\": labeled {request.PreferredLanguage} but text is not English — trying next result");
-                continue;
-            }
-
-            if (request.RuntimeMs is > 0 and var runtimeMs &&
-                !RuntimeMatches(runtimeMs, text, out var lastCueEndMs, out var runtimeRatio))
-            {
-                _log?.Invoke(
-                    $"[subtitlecat] Rejected \"{result.Name}\": last cue ends at {lastCueEndMs} ms vs runtime {runtimeMs} ms (ratio {runtimeRatio:F2}) — trying next result");
-                continue;
-            }
-
-            return new SubtitleAcquisitionResult(text, SubtitleAcquisitionSource.Subtitlecat, SubtitlecatDetailUrl: result.Url);
+            var analysis = downloaded.Assessment.ToAnalysis(
+                "subtitlecat", CanonicalTextLanguage(request.PreferredLanguage));
+            return new SubtitleAcquisitionResult(
+                downloaded.Text,
+                SubtitleAcquisitionSource.Subtitlecat,
+                SubtitlecatDetailUrl: result.Url,
+                Analysis: analysis,
+                Rejections: rejections);
         }
 
         return null;
     }
+
+    private sealed record DownloadedSubtitle(string Text, SubtitleQualityAssessment Assessment);
 
     /// <summary>
     /// Fetches one detail page and tries its candidates in priority order (URL-deduped):
     /// (a) the discovered original when the search row claims the preferred language as source,
     /// (b) exact-language-match anchors, (c) the original (uploaded source) subtitle,
     /// (d) at most the first 3 remaining anchors in page order as a bounded last-resort
-    /// fallback (detail pages can list 100+ languages). Every candidate is downloaded
-    /// eagerly in that order — a candidate whose text fails the English-likelihood gate is
-    /// rejected individually and the NEXT candidate on the same page is tried before giving up.
-    /// Returns null only when every candidate on the page failed.
+    /// fallback. Every candidate runs through the SAME shared quality gate as embedded
+    /// tracks. A sparse-but-usable candidate is reported via <paramref name="onSparse"/>
+    /// and the scan CONTINUES; returns only a candidate whose checks PASSED. Null when
+    /// no candidate on the page passed.
     /// </summary>
-    private async Task<string?> FetchFromDetailPageAsync(
+    private async Task<DownloadedSubtitle?> FetchFromDetailPageAsync(
         string detailUrl,
         string? sourceLang,
         string preferredLanguage,
+        long? runtimeMs,
+        List<string> rejections,
+        Action<DownloadedSubtitle> onSparse,
         CancellationToken cancellationToken)
     {
         var languages = await _subtitlecat!.GetLanguagesAsync(detailUrl, cancellationToken).ConfigureAwait(false);
         if (languages.Count == 0)
         {
+            rejections.Add($"subtitlecat page {detailUrl}: no downloadable subtitle candidates");
             return null;
         }
 
@@ -251,10 +415,7 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
         // c. The original uploaded subtitle (if not already placed above).
         AddCandidate(original);
 
-        // d. Remaining anchors in page order as a BOUNDED last-resort fallback. Detail pages
-        //    can list 100-149 languages; downloading every anchor would burn minutes on a
-        //    page with no passing candidate, so cap this at the first 3 distinct remaining
-        //    anchors (the legacy path tried at most 3 downloads per page).
+        // d. Remaining anchors in page order as a BOUNDED last-resort fallback.
         const int maxLastResortAnchors = 3;
         var fallbackAdded = 0;
         foreach (var anchor in anchors)
@@ -280,46 +441,30 @@ public sealed class SubtitleAcquisitionService : ISubtitleAcquisitionService
             var text = await _subtitlecat.DownloadSrtAsync(language.Url, cancellationToken).ConfigureAwait(false);
             if (text is null)
             {
+                rejections.Add($"subtitlecat {language.Lang} ({language.LangCode}) from {detailUrl}: download returned no text");
                 continue;
             }
 
-            if (englishPreferred && !EnglishLikelihoodGate.LooksLikeEnglish(text))
+            var assessment = SubtitleQualityGate.Evaluate(text, runtimeMs, englishPreferred);
+            if (!assessment.Usable)
             {
+                var reason = assessment.RejectionReason ?? "failed quality gate";
                 _log?.Invoke(
-                    $"[subtitlecat] Rejected {language.Lang} ({language.LangCode}) from {detailUrl}: text is not English — trying next candidate on the same page");
+                    $"[subtitlecat] Rejected {language.Lang} ({language.LangCode}) from {detailUrl}: {reason} — trying next candidate on the same page");
+                rejections.Add($"subtitlecat {language.Lang} ({language.LangCode}) from {detailUrl}: {reason}");
                 continue;
             }
 
-            return text;
+            var downloaded = new DownloadedSubtitle(text, assessment);
+            if (assessment.ChecksPassed)
+            {
+                return downloaded;
+            }
+
+            onSparse(downloaded);
+            // Sparse but usable: keep scanning for a candidate that passes.
         }
 
         return null;
-    }
-
-    // A subtitle belonging to a DIFFERENT show/film almost never spans the
-    // item's runtime: live finding 2026-12-19, wrong-show episodes ended at
-    // 0.80–1.24x the episode runtime while genuine episodes sat at 0.92–1.00x.
-    private const double MinRuntimeRatio = 0.85;
-    private const double MaxRuntimeRatio = 1.15;
-
-    /// <summary>
-    /// True when the subtitle's last cue ends within the runtime sanity band
-    /// of the item (0.85–1.15x runtime). Unparseable text passes here — the
-    /// pipeline's own cue check reports that failure.
-    /// </summary>
-    private static bool RuntimeMatches(
-        long runtimeMs, string subtitleText, out long lastCueEndMs, out double ratio)
-    {
-        var cues = SubtitleParser.Parse(subtitleText);
-        if (cues.Count == 0)
-        {
-            lastCueEndMs = 0;
-            ratio = 0;
-            return true;
-        }
-
-        lastCueEndMs = cues.Max(c => c.EndMs);
-        ratio = lastCueEndMs / (double)runtimeMs;
-        return ratio >= MinRuntimeRatio && ratio <= MaxRuntimeRatio;
     }
 }

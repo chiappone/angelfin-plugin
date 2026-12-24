@@ -26,7 +26,8 @@ public sealed record VisionConfirmResult(
     int Dropped,
     int Unverified,
     IReadOnlyList<VisionConfirmedEntry>? ConfirmedEntries = null,
-    int? WindowsAnalyzed = null);
+    int? WindowsAnalyzed = null,
+    int SheetsScanned = 0);
 
 /// <summary>One entry confirmed by the vision model: where the evidence frame sits and why.</summary>
 public sealed record VisionConfirmedEntry(long HitStartMs, string Type, double Confidence);

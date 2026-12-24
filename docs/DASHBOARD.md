@@ -24,8 +24,7 @@ serves the full management UI. Pages are embedded resources in the plugin DLL
 Server-rendered, styled with the Moonbase design language (tokens mirrored from
 the Moonbase plugin's theme: bg `#0f1117`, surface `#1a1d27`, border `#2a2d3a`,
 text `#e2e2e2`, dim `#8a8d9a`, accent `#00a4dc`, 6px radius, 13px system-ui).
-Stylesheet served as a static file from the plugin at `GET /AngelFin/styles.css`
-(embedded resource `Api/AngelFinDashboard.css`).
+Stylesheet embedded resource `Api/AngelFinDashboard.css` — the Jellyfin settings page embeds its own inline CSS and never loads `GET /AngelFin/styles.css`; that route is nevertheless admin-only like every `/AngelFin/*` route (anonymous allow list empty). The dashboard cards at `/AngelFin` and `/AngelFin/generate` are loaded by the settings page's scripted fetch (admin-only; direct URL hits return 401).
 
 Layout:
 
@@ -71,7 +70,8 @@ Verified against issue acceptance criteria without a live session:
   restart); all actions persist (bindings via the PLG-022 JSON store, prefs
   via the PLG-030 per-user store); no keys/tokens rendered (asserted).
 - NOT verifiable without a live user session: dashboard authorization inside
-  Jellyfin's authenticated API scope, coordinator surfacing candidates on real
-  unconfirmed matches during playback, per-user prefs taking effect at next
-  playback start, and `IUserManager` user listing (tests assert graceful
-  degradation only). See `docs/PHASE2-BATCH2.md` for the full list.
+  Jellyfin's authenticated API scope (security hardening now enforces
+  RequiresElevation; post-deploy checks cover it live), coordinator surfacing
+  candidates on real unconfirmed matches during playback, per-user prefs taking
+  effect at next playback start, and `IUserManager` user listing (tests assert
+  graceful degradation only). See `docs/PHASE2-BATCH2.md` for the full list.

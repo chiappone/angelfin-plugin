@@ -3,6 +3,8 @@ using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Generation.Config;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AngelFin.Plugin.Api;
@@ -30,6 +32,7 @@ public static class AngelFinGenerationConfigRuntime
 /// </summary>
 [ApiController]
 [Route("AngelFin")]
+[Authorize(Policy = Policies.RequiresElevation)]
 public sealed class AngelFinGenerationConfigController : ControllerBase
 {
     [HttpGet("generation-config")]
@@ -68,9 +71,12 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
 
     /// <summary>
     /// Model auto-detect probe: tests the endpoint from the CURRENT form
-    /// values (may be unsaved). An optional apiKey is used for this request
-    /// only and never persisted or echoed; when omitted, the SAVED key (if
-    /// any) is used so the probe works without re-entering it.
+    /// values (may be unsaved). Only absolute http(s) URLs are accepted. An
+    /// explicit apiKey is used for this request only and never persisted or
+    /// echoed; when omitted, the SAVED key is used ONLY when the requested
+    /// baseUrl has the same origin (scheme + host + port) as the saved
+    /// endpoint — a caller-supplied different baseUrl never receives the saved
+    /// key.
     /// </summary>
     [HttpPost("generation-config/models")]
     public async Task<IActionResult> ProbeModels()
@@ -84,13 +90,32 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
         fields.TryGetValue("baseUrl", out var baseUrl);
         fields.TryGetValue("apiKey", out var apiKey);
         fields.TryGetValue("provider", out var provider);
+        var requestedBaseUrl = baseUrl?.Trim() ?? string.Empty;
+        if (!TryParseHttpEndpoint(requestedBaseUrl, out var requestedUri))
+        {
+            return Ok(new
+            {
+                ok = false,
+                statusCode = (int?)null,
+                models = Array.Empty<string>(),
+                selectedModel = string.Empty,
+                detail = "Endpoint URL is not a valid absolute http(s) URL."
+            });
+        }
+
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            apiKey = AngelFinGenerationConfigRuntime.ConfigStore?.Get().LlmApiKey;
+            var saved = AngelFinGenerationConfigRuntime.ConfigStore?.Get();
+            if (!string.IsNullOrWhiteSpace(saved?.LlmApiKey) &&
+                TryParseHttpEndpoint(saved.LlmEndpointUrl, out var savedUri) &&
+                SameOrigin(requestedUri!, savedUri!))
+            {
+                apiKey = saved.LlmApiKey;
+            }
         }
 
         var probe = AngelFinGenerationConfigRuntime.ProbeFactory();
-        var result = await probe.ProbeAsync(baseUrl ?? string.Empty, apiKey, provider: provider).ConfigureAwait(false);
+        var result = await probe.ProbeAsync(requestedBaseUrl, apiKey, provider: provider).ConfigureAwait(false);
 
         // camelCase for the settings-page JS; the API key is never included.
         return Ok(new
@@ -102,6 +127,25 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
             detail = result.Detail
         });
     }
+
+    private static bool TryParseHttpEndpoint(string? raw, out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(raw) ||
+            !Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var parsed) ||
+            (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps))
+        {
+            return false;
+        }
+
+        uri = parsed;
+        return true;
+    }
+
+    private static bool SameOrigin(Uri first, Uri second) =>
+        string.Equals(first.Scheme, second.Scheme, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(first.IdnHost, second.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+        first.Port == second.Port;
 
     /// <summary>
     /// Core save logic shared by the action and tests. Returns false with a

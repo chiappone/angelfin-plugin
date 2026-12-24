@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AngelFin.Plugin.Api;
@@ -161,6 +163,7 @@ public sealed class HttpConnectionProbe : IConnectionProbe
 /// </summary>
 [ApiController]
 [Route("AngelFin")]
+[Authorize(Policy = Policies.RequiresElevation)]
 public sealed class AngelFinConnectionTestController : ControllerBase
 {
     [HttpPost("test-connection")]
@@ -206,6 +209,17 @@ public sealed class AngelFinConnectionTestController : ControllerBase
                 Target = target.Value.ToString(),
                 Ok = false,
                 Detail = "Base URL is empty — fill it in before testing."
+            });
+        }
+
+        if (!Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var baseUri)
+            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return Task.FromResult(new ConnectionTestResult
+            {
+                Target = target.Value.ToString(),
+                Ok = false,
+                Detail = "Base URL is not a valid absolute http(s) URL."
             });
         }
 

@@ -207,14 +207,12 @@ public sealed class AngelFinDashboardFilterDeleteTests : IDisposable
     }
 
     [Fact]
-    public void DashboardInlineScript_HandlesFormDataConfirm()
+    public void DashboardHtml_HasNoStandaloneScript_AndFormsStillCarryDataConfirm()
     {
         var html = IndexHtml();
 
-        Assert.Contains("form[data-confirm]", html);
-        Assert.Contains("window.confirm(msg)", html);
-        Assert.Contains("form.getAttribute('data-confirm')", html);
-        Assert.Contains("window.fetch(form.action", html);
-        Assert.Contains("window.location.reload()", html);
+        Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("topbar-logo", html);
+        Assert.Contains("status-pill", html);
     }
 }

@@ -216,6 +216,121 @@ public sealed class AngelFinGenerationConfigControllerTests : IDisposable
         Assert.NotNull(error);
     }
 
+    [Fact]
+    public async Task ProbeModels_SavedKey_OnlySentToSavedEndpointSameOrigin()
+    {
+        var probe = new CapturingProbe();
+        AngelFinGenerationConfigRuntime.ProbeFactory = () => probe;
+        var store = new GenerationConfigStore(_directory);
+        store.Save(new GenerationConfig
+        {
+            LlmEndpointUrl = "https://saved.example/v1",
+            LlmApiKey = "test-saved-key",
+            LlmProvider = "openai"
+        });
+        var controller = NewController(store);
+        controller.ControllerContext.HttpContext = HttpTestContext.WithForm(new Dictionary<string, string>
+        {
+            ["baseUrl"] = "https://saved.example/other-path"
+        });
+
+        await controller.ProbeModels();
+
+        Assert.Equal("https://saved.example/other-path", probe.LastBaseUrl);
+        Assert.Equal("test-saved-key", probe.LastApiKey); // same origin (scheme+host+port) may use saved key
+    }
+
+    [Theory]
+    [InlineData("https://evil.example/v1")]
+    [InlineData("http://saved.example/v1")]          // scheme differs
+    [InlineData("https://saved.example:8443/v1")]    // port differs
+    [InlineData("https://saved.example.evil.test/v1")] // host suffix attack
+    public async Task ProbeModels_SavedKey_NeverSentToDifferentOrigin(string baseUrl)
+    {
+        var probe = new CapturingProbe();
+        AngelFinGenerationConfigRuntime.ProbeFactory = () => probe;
+        var store = new GenerationConfigStore(_directory);
+        store.Save(new GenerationConfig { LlmEndpointUrl = "https://saved.example/v1", LlmApiKey = "test-saved-key" });
+        var controller = NewController(store);
+        controller.ControllerContext.HttpContext = HttpTestContext.WithForm(new Dictionary<string, string>
+        {
+            ["baseUrl"] = baseUrl
+        });
+
+        var result = Assert.IsType<OkObjectResult>(await controller.ProbeModels());
+
+        Assert.Null(probe.LastApiKey);
+        var json = JsonSerializer.Serialize(result.Value);
+        Assert.DoesNotContain("test-saved-key", json);
+    }
+
+    [Fact]
+    public async Task ProbeModels_ExplicitKey_IsUsedForCallerSuppliedOrigin()
+    {
+        var probe = new CapturingProbe();
+        AngelFinGenerationConfigRuntime.ProbeFactory = () => probe;
+        var store = new GenerationConfigStore(_directory);
+        store.Save(new GenerationConfig { LlmEndpointUrl = "https://saved.example/v1", LlmApiKey = "test-saved-key" });
+        var controller = NewController(store);
+        controller.ControllerContext.HttpContext = HttpTestContext.WithForm(new Dictionary<string, string>
+        {
+            ["baseUrl"] = "https://other.example/v1",
+            ["apiKey"] = "test-explicit"
+        });
+
+        await controller.ProbeModels();
+
+        Assert.Equal("https://other.example/v1", probe.LastBaseUrl);
+        Assert.Equal("test-explicit", probe.LastApiKey);
+    }
+
+    [Theory]
+    [InlineData("ftp://saved.example/v1")]
+    [InlineData("file:///etc/passwd")]
+    [InlineData("javascript%3Aalert(1)")]
+    [InlineData("not a url")]
+    [InlineData("")]
+    public async Task ProbeModels_RejectsNonHttpOrMissingUrl_BeforeProbeAndWithoutSavedKey(string baseUrl)
+    {
+        var probe = new CapturingProbe();
+        AngelFinGenerationConfigRuntime.ProbeFactory = () => probe;
+        var store = new GenerationConfigStore(_directory);
+        store.Save(new GenerationConfig { LlmEndpointUrl = "https://saved.example/v1", LlmApiKey = "test-saved-key" });
+        var controller = NewController(store);
+        controller.ControllerContext.HttpContext = HttpTestContext.WithForm(new Dictionary<string, string>
+        {
+            ["baseUrl"] = baseUrl
+        });
+
+        var result = Assert.IsType<OkObjectResult>(await controller.ProbeModels());
+        var json = JsonSerializer.Serialize(result.Value);
+        Assert.Contains("\"ok\":false", json);
+        Assert.Contains("http(s)", json);
+        Assert.Null(probe.LastBaseUrl);
+        Assert.Null(probe.LastApiKey);
+    }
+
+    private sealed class CapturingProbe : ILlmModelProbe
+    {
+        public string? LastBaseUrl;
+        public string? LastApiKey;
+
+        public Task<LlmModelProbeResult> ProbeAsync(
+            string baseUrl, string? apiKey = null, CancellationToken ct = default, string? provider = null)
+        {
+            LastBaseUrl = baseUrl;
+            LastApiKey = apiKey;
+            return Task.FromResult(new LlmModelProbeResult
+            {
+                Ok = true,
+                StatusCode = 200,
+                Models = new[] { "m1" },
+                SelectedModel = "m1",
+                Detail = "ok"
+            });
+        }
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public string? LastUri;
