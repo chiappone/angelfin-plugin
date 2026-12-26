@@ -117,7 +117,15 @@ public sealed class TaglineIndicatorService
                 return ItemUpdateType.None;
             }
 
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // Never block a metadata refresh behind a long reconcile pass: if a
+            // reconcile is running, skip this hook (its next pass re-checks the
+            // item anyway) and return None.
+            if (!await _gate.WaitAsync(TimeSpan.Zero, cancellationToken).ConfigureAwait(false))
+            {
+                _logger?.LogDebug("AngelFin tagline indicator refresh hook skipped: reconcile in progress");
+                return ItemUpdateType.None;
+            }
+
             try
             {
                 var described = _library.Describe(item);

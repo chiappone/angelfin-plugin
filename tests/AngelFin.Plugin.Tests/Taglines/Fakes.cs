@@ -19,6 +19,9 @@ internal sealed class FakeTaglineLibrary : ITaglineLibrary
     public bool ThrowOnDescribe { get; set; }
     public bool ThrowOnCandidates { get; set; }
 
+    /// <summary>Hook fired at the start of <see cref="UpdateTagline"/> (before mutating).</summary>
+    public Action<string>? OnUpdate { get; set; }
+
     public void AddMovie(TaglineItem movie) => _items[movie.ItemGuid] = movie;
 
     public void AddSeries(TaglineItem series, params TaglineItem[] episodes)
@@ -143,6 +146,7 @@ internal sealed class FakeTaglineLibrary : ITaglineLibrary
 
     public bool UpdateTagline(string itemGuid, string? tagline)
     {
+        OnUpdate?.Invoke(itemGuid);
         Updates.Add((itemGuid, tagline));
         if (FailUpdateGuids.Contains(itemGuid))
         {

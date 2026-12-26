@@ -341,6 +341,34 @@ public sealed class TaglineReconcilerTests : IDisposable
     }
 
     [Fact]
+    public void OriginalsArePersistedToDisk_BeforeFirstTaglineWrite()
+    {
+        var movie = TaglineTestData.Movie(tagline: "Come undone.");
+        _library.AddMovie(movie);
+        string? originalSeenAtFirstWrite = null;
+        _library.OnUpdate = guid =>
+        {
+            if (originalSeenAtFirstWrite is not null)
+            {
+                return;
+            }
+
+            // Fires at the START of UpdateTagline: the state file on disk must
+            // already hold the captured original before the tagline is written.
+            var state = _stateStore.Load();
+            if (state.Records.TryGetValue(guid, out var record))
+            {
+                originalSeenAtFirstWrite = record.OriginalTagline;
+            }
+        };
+
+        var summary = _reconciler.Reconcile(MovieDocs());
+
+        Assert.Equal(1, summary.Applied);
+        Assert.Equal("Come undone.", originalSeenAtFirstWrite);
+    }
+
+    [Fact]
     public void SummaryLine_IsLoggedWithCounts()
     {
         var movie = TaglineTestData.Movie();

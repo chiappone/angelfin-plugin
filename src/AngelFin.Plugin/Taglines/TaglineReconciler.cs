@@ -139,8 +139,11 @@ public sealed class TaglineReconciler
         var unchanged = 0;
         var skipped = 0;
 
-        // Apply: ready items get the indicator; the original tagline is recorded
-        // before the first write (an existing record's original is never overwritten).
+        // Phase 1 — capture the original taglines for every ready item that
+        // needs the indicator, WITHOUT writing any tagline yet. New records get
+        // the item's current tagline; an existing record's original is never
+        // overwritten. These originals are persisted BEFORE the first write.
+        var pendingApply = new List<(string Guid, bool Created)>();
         foreach (var pair in ready.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
         {
             var guid = pair.Key;
@@ -157,22 +160,69 @@ public sealed class TaglineReconciler
                 continue;
             }
 
-            var created = false;
-            if (!state.Records.TryGetValue(guid, out var record))
+            var created = !state.Records.ContainsKey(guid);
+            if (created)
             {
-                record = new TaglineRecord
+                state.Records[guid] = new TaglineRecord
                 {
                     OriginalTagline = live.Tagline,
                     AppliedText = TaglineIndicator.AppliedText,
                     AppliedUtc = now
                 };
-                state.Records[guid] = record;
-                created = true;
             }
 
+            pendingApply.Add((guid, created));
+        }
+
+        // Also classify records whose item is not in the ready set: restore only
+        // when the stored tagline is still exactly ours (a user-edited tagline
+        // differs from appliedText and is left alone; the record is dropped).
+        var pendingRestore = new List<(string Guid, string? OriginalTagline)>();
+        var toRemove = new List<string>();
+        var notReady = state.Records.Keys
+            .Where(guid => !ready.ContainsKey(guid))
+            .OrderBy(guid => guid, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        foreach (var guid in notReady)
+        {
+            var record = state.Records[guid];
+            var live = _library.GetItem(guid);
+            if (live is null)
+            {
+                toRemove.Add(guid);
+                skipped++;
+                continue;
+            }
+
+            var appliedText = string.IsNullOrEmpty(record.AppliedText)
+                ? TaglineIndicator.AppliedText
+                : record.AppliedText;
+            if (!string.Equals(live.Tagline, appliedText, StringComparison.Ordinal))
+            {
+                // User edited (or already restored) — leave the item alone, drop the record.
+                toRemove.Add(guid);
+                skipped++;
+                continue;
+            }
+
+            pendingRestore.Add((guid, record.OriginalTagline));
+        }
+
+        foreach (var guid in toRemove)
+        {
+            state.Records.Remove(guid);
+        }
+
+        // Persist captured originals (and dropped records) BEFORE the first
+        // tagline write so a crash mid-pass can never lose an original tagline.
+        _stateStore.Save(state);
+
+        // Phase 2 — apply the indicator to ready items.
+        foreach (var (guid, created) in pendingApply)
+        {
             if (_library.UpdateTagline(guid, TaglineIndicator.AppliedText))
             {
-                state.Records[guid] = record with
+                state.Records[guid] = state.Records[guid] with
                 {
                     AppliedText = TaglineIndicator.AppliedText,
                     AppliedUtc = now
@@ -190,36 +240,10 @@ public sealed class TaglineReconciler
             }
         }
 
-        // Restore: records whose item is not in the ready set. Only restore when
-        // the stored tagline is still exactly ours — a user-edited tagline differs
-        // from appliedText and is left alone (the record is dropped).
-        var notReady = state.Records.Keys
-            .Where(guid => !ready.ContainsKey(guid))
-            .OrderBy(guid => guid, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        foreach (var guid in notReady)
+        // Phase 3 — restore originals for items that are no longer ready.
+        foreach (var (guid, originalTagline) in pendingRestore)
         {
-            var record = state.Records[guid];
-            var live = _library.GetItem(guid);
-            if (live is null)
-            {
-                state.Records.Remove(guid);
-                skipped++;
-                continue;
-            }
-
-            var appliedText = string.IsNullOrEmpty(record.AppliedText)
-                ? TaglineIndicator.AppliedText
-                : record.AppliedText;
-            if (!string.Equals(live.Tagline, appliedText, StringComparison.Ordinal))
-            {
-                // User edited (or already restored) — leave the item alone, drop the record.
-                state.Records.Remove(guid);
-                skipped++;
-                continue;
-            }
-
-            if (_library.UpdateTagline(guid, record.OriginalTagline))
+            if (_library.UpdateTagline(guid, originalTagline))
             {
                 restored++;
                 state.Records.Remove(guid);
