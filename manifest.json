@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.4.0",
+        "changelog": "feat(tagline): AngelFin filter ready indicator on filtered items (v0.5.4.0)",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/chiappone/angelfin-plugin/releases/download/v0.5.4.0/AngelFin_0.5.4.0.zip",
+        "checksum": "9C71B9F25F9495B3BF6537F2E3131C6B",
+        "timestamp": "2026-12-26T21:51:33Z"
+      },
+      {
         "version": "0.5.3.2",
         "changelog": "Release v0.5.3.2: require administrator sign-in for all plugin routes\n\nSecurity: every /AngelFin/* plugin route now requires Jellyfin administrator\nsign-in (the RequiresElevation policy). Anonymous requests return 401, including\n/ AngelFin, /AngelFin/dashboard, /AngelFin/generate, /AngelFin/styles.css and\n/AngelFin/claims. Update to this release. The settings page and dashboard cards\ncontinue to work for signed-in administrators via scripted requests carrying the\nweb client's Authorization header.\n\nExternal scripts and the legacy mute watcher must send a Jellyfin API key in the\nAuthorization header when calling plugin routes; Jellyfin API keys carry the\nadministrator role in Jellyfin 12.4.\n\nAlso includes truthful scan evidence (subtitle quality gate, track choice,\ncoverage/method/analysis evidence), selective subtitle dedupe, revision publish\ntargeting, and release/rollback hardening.",
         "targetAbi": "12.4.0.0",
