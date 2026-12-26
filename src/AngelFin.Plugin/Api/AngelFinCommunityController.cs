@@ -301,6 +301,9 @@ public sealed class AngelFinCommunityController : ControllerBase
                 }
             }
 
+            // A freshly deployed filter can make items ready: best-effort tagline reconcile.
+            AngelFinRuntime.ReconcileTaglinesBestEffort();
+
             var fitNote = LibraryFitNote(LibraryFitEvaluator.Evaluate(doc, inventory));
             if (fitNote is not null)
             {

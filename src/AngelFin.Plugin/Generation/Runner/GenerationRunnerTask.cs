@@ -520,6 +520,9 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                         batch.BatchId,
                         deploy.FilterId,
                         deploy.FileName);
+
+                    // New series filter deployed: best-effort tagline reconcile.
+                    Api.AngelFinRuntime.ReconcileTaglinesBestEffort();
                 }
                 else
                 {
@@ -791,6 +794,9 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 job.JobId,
                 outcome.FilterId,
                 outcome.FileName);
+
+            // New filter deployed: best-effort tagline reconcile.
+            Api.AngelFinRuntime.ReconcileTaglinesBestEffort();
         }
         else
         {

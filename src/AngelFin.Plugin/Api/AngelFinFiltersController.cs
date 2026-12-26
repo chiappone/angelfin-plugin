@@ -79,6 +79,8 @@ public sealed class AngelFinFiltersController : ControllerBase
         var result = FilterRemoval.DeleteFilterFiles(directory, filterId);
         if (result.Ok)
         {
+            // The deleted filter no longer applies: best-effort tagline restore.
+            AngelFinRuntime.ReconcileTaglinesBestEffort();
             return Ok(new
             {
                 ok = true,

@@ -2,11 +2,14 @@ using System;
 using System.IO;
 using System.Linq;
 using AngelFin.Plugin.Discovery;
+using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Scheduling;
+using AngelFin.Plugin.Taglines;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -46,6 +49,42 @@ public sealed class AngelFinServiceRegistrator : IPluginServiceRegistrator
             msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
                 "AngelFin inventory: {Message}", msg)));
         serviceCollection.AddAngelFinScheduledTask<LibraryInventoryScanTask>();
+
+        // v0.5.4.0: "AngelFin filter ready" tagline indicator. One process-wide
+        // service (also exposed through AngelFinRuntime for the metadata
+        // provider and the post-action hooks) + its scheduled task (startup +
+        // 5-minute interval reconcile).
+        serviceCollection.AddSingleton(sp =>
+        {
+            if (Api.AngelFinRuntime.TaglineIndicator is { } existing)
+            {
+                return existing;
+            }
+
+            var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
+            var dataPath = sp.GetRequiredService<IServerApplicationPaths>().DataPath;
+            var filterDirectory = Path.Combine(dataPath, "angelfin", "filters");
+            var filterLoader = new FilterLoader(
+                loggerFactory.CreateLogger<FilterLoader>(),
+                new FilterLoadOptions { FilterDataDirectory = filterDirectory });
+            var stateStore = new TaglineStateStore(
+                Path.Combine(dataPath, "angelfin"),
+                message => loggerFactory.CreateLogger<AngelFinPlugin>().LogWarning(
+                    "AngelFin tagline indicator: {Message}", message));
+            var library = new JellyfinTaglineLibrary(
+                sp.GetRequiredService<ILibraryManager>(),
+                sp.GetService<LibraryInventoryService>(),
+                loggerFactory.CreateLogger<JellyfinTaglineLibrary>());
+            var service = new TaglineIndicatorService(
+                library,
+                filterLoader,
+                filterDirectory,
+                stateStore,
+                loggerFactory.CreateLogger<TaglineIndicatorService>());
+            Api.AngelFinRuntime.TaglineIndicator = service;
+            return service;
+        });
+        serviceCollection.AddAngelFinScheduledTask<TaglineReconcileTask>();
         // PLG-100: real generation pipeline FIRST (AddAngelFinGenerationRunner
         // only TryAdds its not-configured placeholder, so this wins), then the
         // PLG-106 runner shell — persisted job queue + scheduled task driving

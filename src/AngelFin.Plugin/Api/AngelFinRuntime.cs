@@ -65,4 +65,28 @@ public static class AngelFinRuntime
     /// wired (local-only mode never reaches a publish request anyway).
     /// </summary>
     public static Func<Security.DeviceToken?>? PublishTokenResolver { get; set; }
+
+    /// <summary>
+    /// "AngelFin filter ready" tagline indicator service (wired once from DI).
+    /// Null in unit tests and before the plugin's service graph resolves; every
+    /// consumer treats null as "feature idle".
+    /// </summary>
+    public static Taglines.TaglineIndicatorService? TaglineIndicator { get; set; }
+
+    /// <summary>
+    /// Best-effort reconcile after a filter-affecting action (community fetch
+    /// deploy, local filter delete, generation draft deploy). Never throws into
+    /// the caller; a null service is a no-op.
+    /// </summary>
+    public static void ReconcileTaglinesBestEffort()
+    {
+        try
+        {
+            TaglineIndicator?.Reconcile();
+        }
+        catch
+        {
+            // Tagline indicator bookkeeping is best-effort; never break the action.
+        }
+    }
 }
