@@ -91,3 +91,20 @@ footer.foot{padding:10px 14px;text-align:center;font-size:10.5px;color:var(--e-d
 /* Pager (server-rendered Prev/Next links under the Filters and Generation tables) */
 .pager{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
 .pager-info,.pager-page{color:var(--e-dim);font-size:11px}
+
+/* Filter timing synchronization panel (W1 manual timing correction) */
+.af-sync-open{display:inline-flex;margin-left:6px}
+.af-sync-panel{margin-top:8px}
+.af-sync-panel:empty{display:none}
+.af-sync-card{border:1px solid var(--e-bdr);border-radius:var(--e-r);padding:10px 12px;background:rgba(255,255,255,.02)}
+.af-sync-card h3{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--e-dim)}
+.af-sync-row{display:flex;gap:6px;align-items:center;margin:4px 0}
+.af-sync-summary{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0 0 8px}
+.af-sync-summary dt{color:var(--e-dim);font-size:11px}
+.af-sync-summary dd{margin:0;font-size:12px}
+.af-sync-actions,.af-sync-adjust{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.af-sync-preview{margin-top:8px}
+.af-sync-preview table{margin-top:2px}
+.af-sync-note{display:block;margin-top:6px}
+.af-sync-diagnostics{margin-top:8px}
+.af-sync-media{max-width:640px}

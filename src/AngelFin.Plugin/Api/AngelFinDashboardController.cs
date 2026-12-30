@@ -479,6 +479,13 @@ public sealed class AngelFinDashboardController : ControllerBase
                     : null);
         }
 
+        // Filter timing synchronization panel: empty/collapsed by default; the
+        // settings JS injects the server-rendered fragment fetched from
+        // GET /AngelFin/synchronization?filterId=... when a row's Timing
+        // button is clicked. Never a nested <form> (the settings shell wraps
+        // everything in AfCfgForm).
+        html.Append("<div id='afSyncPanel' class='af-sync-panel'></div>");
+
         html.Append("</div></div>");
     }
 
@@ -636,7 +643,9 @@ public sealed class AngelFinDashboardController : ControllerBase
         return $"<td><form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>"
             + $"<input type='hidden' name='filterId' value='{encodedId}'/>"
             + $"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>"
-            + "</form></td>";
+            + "</form>"
+            + $"<button type='button' class='btn btn-s af-sync-open' data-filter-id='{encodedId}'>Timing</button>"
+            + "</td>";
     }
 
     /// <summary>

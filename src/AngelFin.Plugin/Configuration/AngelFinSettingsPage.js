@@ -1375,6 +1375,224 @@ export default function (view, params) {
         });
     }
 
+    // ---- Filter timing synchronization panel (W1 manual timing correction) ----
+    // Markup-only server HTML: the Filters table Timing button fetches the
+    // panel fragment into #afSyncPanel; the panel's data-af-sync-action
+    // buttons post JSON to the /AngelFin/synchronization endpoints and
+    // re-render from the server. Delegated on the persistent embed scope with
+    // a data-sync-bound guard (idempotent across in-place re-renders, mirrors
+    // bindForms / bindBrowse). No nested <form> anywhere: the settings shell
+    // wraps everything in AfCfgForm and drops nested form tags.
+    function afSyncCardOf(el) {
+        return el && el.closest ? el.closest('.af-sync-card') : null;
+    }
+
+    function afSyncSetNote(scope, message) {
+        const note = scope.querySelector('#afSyncNote');
+        if (note) note.textContent = message || '';
+    }
+
+    function afSyncIdentity(card) {
+        return {
+            filterId: card.getAttribute('data-filter-id') || '',
+            itemId: card.getAttribute('data-item-id') || '',
+            mediaSourceId: card.getAttribute('data-media-source-id') || '',
+            episodeKey: card.getAttribute('data-episode-key') || '',
+            revisionId: card.getAttribute('data-revision-id') || ''
+        };
+    }
+
+    function afSyncRefreshPanel(card, scope) {
+        const filterId = card.getAttribute('data-filter-id') || '';
+        const itemId = card.getAttribute('data-item-id') || '';
+        const mediaSourceId = card.getAttribute('data-media-source-id') || '';
+        const episodeKey = card.getAttribute('data-episode-key') || '';
+        let url = '/AngelFin/synchronization?filterId=' + encodeURIComponent(filterId);
+        if (itemId) {
+            url += '&itemId=' + encodeURIComponent(itemId)
+                + '&mediaSourceId=' + encodeURIComponent(mediaSourceId)
+                + '&episodeKey=' + encodeURIComponent(episodeKey);
+        }
+        return afAngelFinFetch(url)
+            .then(function (r) { return r.text(); })
+            .then(function (html) {
+                const panel = scope.querySelector('#afSyncPanel') || card.parentNode;
+                if (panel) panel.innerHTML = html;
+            })
+            .catch(function (err) {
+                afSyncSetNote(scope, 'Failed to load synchronization panel: ' + (err && err.message ? err.message : err));
+            });
+    }
+
+    function afSyncJsonPost(url, payload) {
+        return afAngelFinFetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify(payload)
+        }).then(function (res) {
+            return res.json().then(function (body) { return { ok: res.ok, status: res.status, body: body }; });
+        });
+    }
+
+    function afSyncRenderPreview(scope, data) {
+        const target = scope.querySelector('#afSyncPreview');
+        if (!target) return;
+        const rows = data.sample || [];
+        if (!rows.length) {
+            target.innerHTML = "<p class='muted'>No entries to preview.</p>";
+            return;
+        }
+        function esc(s) {
+            const d = document.createElement('div');
+            d.textContent = s === null || s === undefined ? '' : String(s);
+            return d.innerHTML;
+        }
+        let html = "<p class='muted'>Preview: " + esc(data.offsetMs) + " ms, speed " + esc(data.scaleFactor) + "</p>";
+        html += "<table><tr><th>#</th><th>Original start</th><th>Adjusted start</th><th>Original end</th><th>Adjusted end</th><th>Category</th><th>Subcategory</th></tr>";
+        rows.forEach(function (r) {
+            html += "<tr><td class='mono'>" + esc(r.index) + "</td>"
+                + "<td class='mono'>" + esc(r.originalStartMs) + "</td>"
+                + "<td class='mono'>" + esc(r.adjustedStartMs) + "</td>"
+                + "<td class='mono'>" + esc(r.originalEndMs) + "</td>"
+                + "<td class='mono'>" + esc(r.adjustedEndMs) + "</td>"
+                + "<td>" + esc(r.category) + "</td>"
+                + "<td>" + esc(r.subcategory || '-') + "</td></tr>";
+        });
+        target.innerHTML = html + "</table>";
+    }
+
+    function afSyncHandleAction(btn, scope, reload) {
+        const card = afSyncCardOf(btn);
+        if (!card) return;
+        const action = btn.getAttribute('data-af-sync-action') || '';
+        const identity = afSyncIdentity(card);
+        const input = scope.querySelector('#afSyncOffset');
+        const current = input ? parseInt(input.value, 10) : parseInt(card.getAttribute('data-offset-ms') || '0', 10);
+        const base = isFinite(current) ? current : 0;
+
+        if (action === 'preview') {
+            const url = '/AngelFin/synchronization/preview?filterId=' + encodeURIComponent(identity.filterId)
+                + '&itemId=' + encodeURIComponent(identity.itemId)
+                + '&mediaSourceId=' + encodeURIComponent(identity.mediaSourceId)
+                + '&episodeKey=' + encodeURIComponent(identity.episodeKey)
+                + '&offsetMs=' + encodeURIComponent(base);
+            afAngelFinFetch(url, { headers: { 'Accept': 'application/json' } })
+                .then(function (r) { return r.json(); })
+                .then(function (body) {
+                    if (!body || !body.ok) {
+                        afSyncSetNote(scope, (body && body.error) || 'Preview failed.');
+                        return;
+                    }
+                    afSyncSetNote(scope, '');
+                    afSyncRenderPreview(scope, body);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Preview failed: ' + (err && err.message ? err.message : err)); });
+            return;
+        }
+
+        if (action === 'adjust') {
+            const delta = parseInt(btn.getAttribute('data-delta-ms') || '0', 10);
+            const next = base + (isFinite(delta) ? delta : 0);
+            if (input) input.value = String(next);
+            afSyncJsonPost('/AngelFin/synchronization/manual', Object.assign({}, identity, { offsetMs: next }))
+                .then(function (res) {
+                    if (!res.ok || !res.body || !res.body.ok) {
+                        afSyncSetNote(scope, (res.body && res.body.error) || 'Adjust failed.');
+                        return;
+                    }
+                    afSyncSetNote(scope, 'Timing adjustment saved.');
+                    afSyncRefreshPanel(card, scope);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Adjust failed: ' + (err && err.message ? err.message : err)); });
+            return;
+        }
+
+        if (action === 'apply') {
+            afSyncJsonPost('/AngelFin/synchronization/manual', Object.assign({}, identity, { offsetMs: base }))
+                .then(function (res) {
+                    if (!res.ok || !res.body || !res.body.ok) {
+                        afSyncSetNote(scope, (res.body && res.body.error) || 'Apply failed.');
+                        return;
+                    }
+                    afSyncSetNote(scope, 'Timing adjustment saved.');
+                    afSyncRefreshPanel(card, scope);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Apply failed: ' + (err && err.message ? err.message : err)); });
+            return;
+        }
+
+        if (action === 'reset') {
+            afSyncJsonPost('/AngelFin/synchronization/manual/reset', identity)
+                .then(function (res) {
+                    if (!res.ok || !res.body || !res.body.ok) {
+                        afSyncSetNote(scope, (res.body && res.body.error) || 'Reset failed.');
+                        return;
+                    }
+                    afSyncSetNote(scope, res.body.removed ? 'Correction removed.' : 'No correction to reset.');
+                    afSyncRefreshPanel(card, scope);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Reset failed: ' + (err && err.message ? err.message : err)); });
+            return;
+        }
+
+        if (action === 'toggle-disable') {
+            const disabled = card.getAttribute('data-disabled') !== 'true';
+            afSyncJsonPost('/AngelFin/synchronization/disable', Object.assign({}, identity, { disabled: disabled }))
+                .then(function (res) {
+                    if (!res.ok || !res.body || !res.body.ok) {
+                        afSyncSetNote(scope, (res.body && res.body.error) || 'Update failed.');
+                        return;
+                    }
+                    afSyncSetNote(scope, disabled ? 'Synchronization disabled for this record.' : 'Synchronization enabled.');
+                    afSyncRefreshPanel(card, scope);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Update failed: ' + (err && err.message ? err.message : err)); });
+        }
+    }
+
+    function bindSync(scope, reload) {
+        if (!scope || scope.getAttribute('data-sync-bound') === '1') return;
+        scope.setAttribute('data-sync-bound', '1');
+        scope.addEventListener('click', function (ev) {
+            const open = ev.target && ev.target.closest ? ev.target.closest('.af-sync-open') : null;
+            if (open && scope.contains(open)) {
+                ev.preventDefault();
+                const filterId = open.getAttribute('data-filter-id') || '';
+                const panel = scope.querySelector('#afSyncPanel');
+                if (!panel) return;
+                panel.classList.add('open');
+                panel.innerHTML = "<p class='muted'>Loading synchronization…</p>";
+                afAngelFinFetch('/AngelFin/synchronization?filterId=' + encodeURIComponent(filterId))
+                    .then(function (res) { return res.text(); })
+                    .then(function (html) {
+                        panel.innerHTML = html;
+                        if (panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    })
+                    .catch(function (err) {
+                        panel.innerHTML = "<p class='muted'>Failed to load synchronization: " + (err && err.message ? err.message : err) + "</p>";
+                    });
+                return;
+            }
+            const action = ev.target && ev.target.closest ? ev.target.closest('[data-af-sync-action]') : null;
+            if (action && scope.contains(action)) {
+                ev.preventDefault();
+                afSyncHandleAction(action, scope, reload);
+            }
+        });
+        scope.addEventListener('change', function (ev) {
+            const sel = ev.target && ev.target.classList && ev.target.classList.contains('af-sync-media')
+                ? ev.target
+                : null;
+            if (!sel) return;
+            const card = afSyncCardOf(sel);
+            if (!card) return;
+            const parts = (sel.value || '').split('|');
+            card.setAttribute('data-item-id', parts[0] || '');
+            card.setAttribute('data-media-source-id', parts[1] || '');
+            card.setAttribute('data-episode-key', parts[2] || '');
+        });
+    }
+
     // ---- Dashboard inner tabs (lazy-loaded sub-pages) ----
     // One stripped /AngelFin document per session; each tab renders its own
     // cards on FIRST activation and shows the cached nodes afterwards.
@@ -1432,6 +1650,7 @@ export default function (view, params) {
         bindForms(content, function () { reloadDashTabs(tab); });
         bindPager(content, tab);
         bindFilterSearch(content, tab);
+        bindSync(content, function () { reloadDashTabs(tab); });
     }
 
     function renderDashTab(tab) {

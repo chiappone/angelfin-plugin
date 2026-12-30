@@ -11,6 +11,7 @@ using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Preferences;
 using FilterPreferences = AngelFin.Plugin.Planning.FilterPreferences;
 using AngelFin.Plugin.Session;
+using AngelFin.Plugin.Synchronization;
 using Microsoft.Extensions.Logging;
 
 namespace AngelFin.Plugin.Execution;
@@ -62,6 +63,9 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     /// <summary>Per-item JCF sidecar fallback (null disables sidecar matching).</summary>
     private readonly IJcfSidecarProvider? _jcfSidecarProvider;
 
+    /// <summary>Filter timing synchronization (null = feature off, no correction applied).</summary>
+    private readonly IFilterSynchronizationService? _synchronization;
+
     /// <summary>Stop within this window after a plugin seek, followed by a restart from ~0, is the Fire TV seek-failure signature (BUG 2).</summary>
     private static readonly TimeSpan SeekFailureWindow = TimeSpan.FromSeconds(15);
 
@@ -79,7 +83,8 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         IBindingStore? bindingStore = null,
         SessionClaimRegistry? claimRegistry = null,
         IUserPreferencesStore? userPreferencesStore = null,
-        IJcfSidecarProvider? jcfSidecarProvider = null)
+        IJcfSidecarProvider? jcfSidecarProvider = null,
+        IFilterSynchronizationService? synchronization = null)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _filterLoader = filterLoader ?? throw new ArgumentNullException(nameof(filterLoader));
@@ -90,6 +95,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         _claims = claimRegistry ?? new SessionClaimRegistry();
         _userPrefs = userPreferencesStore;
         _jcfSidecarProvider = jcfSidecarProvider;
+        _synchronization = synchronization;
 
         // PLG-031 (spec §4): mode support. Mode filtering happens at the
         // adapter boundary — the engines stay pure and evaluate identically
@@ -416,6 +422,55 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             // edition-dependent behavior (plan compile, warnings, audio binding,
             // bindings, title) uses the episode's edition/entries.
             var timeline = episode is null ? document : EffectiveTimeline.ForEpisode(document, episode);
+            // Filter synchronization (W1): resolve + apply the effective timing
+            // correction to a COPY of the timeline before the plan is compiled.
+            // `timeline` stays the pre-sync timeline for bindings/title/audio;
+            // only the plan compile consumes `enforceTimeline`.
+            var enforceTimeline = timeline;
+            var syncState = SynchronizationState.NotAnalyzed;
+            if (_synchronization is not null)
+            {
+                var episodeKey = episode is not null
+                    && episode.SeasonNumber is int seasonNumber
+                    && episode.EpisodeNumber is int episodeNumber
+                    ? $"S{seasonNumber:00}E{episodeNumber:00}"
+                    : string.Empty;
+                var syncContext = new AngelFin.Plugin.Synchronization.SynchronizationContext(
+                    snapshot.ItemId,
+                    snapshot.MediaSourceId ?? string.Empty,
+                    episodeKey,
+                    snapshot.RuntimeMs,
+                    snapshot.AudioStreamIndex?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    string.Empty);
+
+                SynchronizationApplication applied;
+                try
+                {
+                    applied = _synchronization.ApplyForPlayback(syncContext, timeline);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex,
+                        "AngelFin synchronization failed for session {SessionId} — degrading to identity",
+                        snapshot.SessionId);
+                    applied = SynchronizationApplication.Identity(timeline, "synchronization error");
+                }
+
+                enforceTimeline = applied.Document ?? timeline;
+                syncState = applied.State;
+                _logger.LogInformation(
+                    "AngelFin synchronization: session {SessionId} {State} method={Method} offset={OffsetMs}ms scale={ScaleFactor:0.######} applied={Applied} note={Note}",
+                    snapshot.SessionId, applied.State, applied.Method, applied.OffsetMs, applied.ScaleFactor,
+                    applied.Applied, applied.Note ?? string.Empty);
+                if (applied.RequiresReview)
+                {
+                    _logger.LogWarning(
+                        "AngelFin synchronization requires review for session {SessionId}: {State} method={Method} offset={OffsetMs}ms scale={ScaleFactor:0.000000} note={Note}",
+                        snapshot.SessionId, applied.State, applied.Method, applied.OffsetMs, applied.ScaleFactor,
+                        applied.Note ?? string.Empty);
+                }
+            }
+
             var filterTitle = episode is not null
                 ? $"{document.Work.Title} S{episode.SeasonNumber:00}E{episode.EpisodeNumber:00}"
                 : document.Work.Title ?? document.FilterId;
@@ -452,7 +507,7 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                     snapshot.SessionId, document.FilterId, decision.Reason);
             }
 
-            var plan = CompilePlan(timeline, snapshot, prefs);
+            var plan = CompilePlan(enforceTimeline, snapshot, prefs);
             if (plan.MuteIntervals.Count == 0 && plan.SkipIntervals.Count == 0)
             {
                 return null;
@@ -533,9 +588,9 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
             }
 
             _logger.LogInformation(
-                "AngelFin enforcing plan for session {SessionId}: {Title} — {Mutes} mute interval(s), {Skips} skip interval(s) ({Mode})",
+                "AngelFin enforcing plan for session {SessionId}: {Title} — {Mutes} mute interval(s), {Skips} skip interval(s) ({Mode}) sync={SyncState}",
                 snapshot.SessionId, state.FilterTitle, plan.MuteIntervals.Count, plan.SkipIntervals.Count,
-                state.ReportOnly ? "report-only" : "enforce");
+                state.ReportOnly ? "report-only" : "enforce", syncState);
             return state;
         }
     }

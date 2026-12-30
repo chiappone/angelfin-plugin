@@ -82,6 +82,21 @@ public class AngelFinPlugin :
             msg => logger.LogWarning("AngelFin community publications: {Message}", msg));
         Api.AngelFinRuntime.PublishTokenResolver = ResolvePublishToken;
 
+        // Filter timing synchronization (W1): persistent results/manual records/
+        // settings + the playback hook. Created regardless of enforcement mode
+        // so the dashboard manual-timing controls work; the playback correction
+        // only applies when the coordinator is active.
+        var synchronizationDirectory = Path.Combine(applicationPaths.DataPath, "angelfin", "synchronization");
+        var synchronizationStore = new Synchronization.JsonSynchronizationStore(
+            synchronizationDirectory,
+            msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+        var synchronizationService = new Synchronization.FilterSynchronizationService(
+            synchronizationStore,
+            settings: null,
+            warn: msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+        Api.AngelFinRuntime.SynchronizationStore = synchronizationStore;
+        Api.AngelFinRuntime.SynchronizationService = synchronizationService;
+
         logger.LogInformation(
             "AngelFin plugin initialized. registryBaseUrl={RegistryBaseUrl} deviceToken={HasToken}",
             CommunityRegistryBaseUrl,
@@ -205,7 +220,8 @@ public class AngelFinPlugin :
                 bindingStore: bindingStore,
                 claimRegistry: ConfigureClaims(logger),
                 userPreferencesStore: preferencesStore,
-                jcfSidecarProvider: jcfSidecarResolver);
+                jcfSidecarProvider: jcfSidecarResolver,
+                synchronization: synchronizationService);
 
             coordinator.Start();
             _coordinator = coordinator;

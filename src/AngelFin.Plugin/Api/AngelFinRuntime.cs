@@ -74,6 +74,19 @@ public static class AngelFinRuntime
     public static Taglines.TaglineIndicatorService? TaglineIndicator { get; set; }
 
     /// <summary>
+    /// Filter timing synchronization store (results/manual/settings under
+    /// <c>DataPath/angelfin/synchronization/</c>). Null in unit tests that do
+    /// not configure it; every consumer treats null as feature-idle.
+    /// </summary>
+    public static Synchronization.ISynchronizationStore? SynchronizationStore { get; set; }
+
+    /// <summary>
+    /// Filter timing synchronization service (playback hook + dashboard API).
+    /// Null in unit tests / before plugin init; consumers degrade safely.
+    /// </summary>
+    public static Synchronization.IFilterSynchronizationService? SynchronizationService { get; set; }
+
+    /// <summary>
     /// Best-effort reconcile after a filter-affecting action (community fetch
     /// deploy, local filter delete, generation draft deploy). Never throws into
     /// the caller; a null service is a no-op.
