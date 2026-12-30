@@ -19,6 +19,12 @@ public interface ISynchronizationStore
 
     bool RemoveManual(SynchronizationKey key);
 
+    /// <summary>
+    /// Wave 2: delete the cached RESULT for a key (manual records are untouched).
+    /// Returns true when a result file was removed.
+    /// </summary>
+    bool Invalidate(SynchronizationKey key);
+
     IReadOnlyList<SynchronizationResult> LoadResults();
 
     IReadOnlyList<ManualTimingAdjustment> LoadManual();
@@ -128,6 +134,31 @@ public sealed class JsonSynchronizationStore : ISynchronizationStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _warn?.Invoke($"synchronization store: failed to remove {path} ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
+    }
+
+    public bool Invalidate(SynchronizationKey key)
+    {
+        if (key is null)
+        {
+            return false;
+        }
+
+        var path = ResultPath(key);
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _warn?.Invoke($"synchronization store: failed to invalidate {path} ({ex.GetType().Name}: {ex.Message})");
             return false;
         }
     }

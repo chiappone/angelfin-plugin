@@ -6,6 +6,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Discovery;
 using AngelFin.Plugin.Filters;
@@ -96,6 +97,39 @@ public sealed class AngelFinSynchronizationController : ControllerBase
 
         [JsonPropertyName("settingsVersion")]
         public int? SettingsVersion { get; set; }
+
+        [JsonPropertyName("minMatchedAnchors")]
+        public int? MinMatchedAnchors { get; set; }
+
+        [JsonPropertyName("minTemporalCoverage")]
+        public double? MinTemporalCoverage { get; set; }
+
+        [JsonPropertyName("minInlierRatio")]
+        public double? MinInlierRatio { get; set; }
+
+        [JsonPropertyName("minHoldoutCoverage")]
+        public double? MinHoldoutCoverage { get; set; }
+
+        [JsonPropertyName("maxMedianResidualMs")]
+        public long? MaxMedianResidualMs { get; set; }
+
+        [JsonPropertyName("maxP95ResidualMs")]
+        public long? MaxP95ResidualMs { get; set; }
+
+        [JsonPropertyName("alreadyAlignedToleranceMs")]
+        public long? AlreadyAlignedToleranceMs { get; set; }
+
+        [JsonPropertyName("minInlierToleranceMs")]
+        public long? MinInlierToleranceMs { get; set; }
+
+        [JsonPropertyName("maxInlierToleranceMs")]
+        public long? MaxInlierToleranceMs { get; set; }
+
+        [JsonPropertyName("enableTimingOnlyMatching")]
+        public bool? EnableTimingOnlyMatching { get; set; }
+
+        [JsonPropertyName("enableSubtitlecatFallbackForSync")]
+        public bool? EnableSubtitlecatFallbackForSync { get; set; }
     }
 
     private sealed record MediaCandidate(
@@ -295,6 +329,107 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         }
     }
 
+    // ---- 5b. Wave 2: analyze / reanalyze / approve ----
+
+    [HttpPost("analyze")]
+    public async Task<IActionResult> Analyze()
+    {
+        return await AnalyzeCore(await ReadIdentityAsync(), reanalyze: false).ConfigureAwait(false);
+    }
+
+    [HttpPost("reanalyze")]
+    public async Task<IActionResult> Reanalyze()
+    {
+        return await AnalyzeCore(await ReadIdentityAsync(), reanalyze: true).ConfigureAwait(false);
+    }
+
+    [NonAction]
+    public async Task<IActionResult> AnalyzeCore(SynchronizationIdentityRequest? request, bool reanalyze)
+    {
+        try
+        {
+            if (!ValidateIdentity(request, out var key, out _, out var error))
+            {
+                return BadRequest(new { ok = false, error });
+            }
+
+            var service = Service;
+            if (service is null)
+            {
+                return StatusCode(503, new { ok = false, error = "synchronization service unavailable" });
+            }
+
+            if (FindDocument(request!.FilterId) is null)
+            {
+                return NotFound(new { ok = false, error = "filter not found" });
+            }
+
+            if (reanalyze)
+            {
+                service.Invalidate(key);
+            }
+
+            var (runtimeMs, _) = ResolveCandidateFile(request, key);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(
+                HttpContext?.RequestAborted ?? CancellationToken.None);
+            // Bounded subtitle extraction timeout for the synchronous endpoint.
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
+
+            var result = await service.AnalyzeAsync(key, key.MediaItemId, runtimeMs, timeoutCts.Token)
+                .ConfigureAwait(false);
+            if (result.Status == SynchronizationState.Failed)
+            {
+                return Ok(new { ok = false, error = result.ReviewReason ?? "analysis failed", result });
+            }
+
+            return Ok(new { ok = true, result });
+        }
+        catch (OperationCanceledException)
+        {
+            return StatusCode(503, new { ok = false, error = "analysis canceled" });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization analysis failed" });
+        }
+    }
+
+    [HttpPost("approve")]
+    public async Task<IActionResult> Approve()
+    {
+        return await ApproveCore(await ReadIdentityAsync()).ConfigureAwait(false);
+    }
+
+    [NonAction]
+    public async Task<IActionResult> ApproveCore(SynchronizationIdentityRequest? request)
+    {
+        try
+        {
+            if (!ValidateIdentity(request, out var key, out _, out var error))
+            {
+                return BadRequest(new { ok = false, error });
+            }
+
+            var service = Service;
+            if (service is null)
+            {
+                return StatusCode(503, new { ok = false, error = "synchronization service unavailable" });
+            }
+
+            var result = await service.ApproveAsync(key).ConfigureAwait(false);
+            if (result is null)
+            {
+                return NotFound(new { ok = false, error = "no stored result" });
+            }
+
+            return Ok(new { ok = true, result });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization approve failed" });
+        }
+    }
+
     // ---- 6. POST /AngelFin/synchronization/disable ----
 
     [HttpPost("disable")]
@@ -469,6 +604,17 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 if (patch.ExcessiveClippingEntryRatio is double clipping) settings.ExcessiveClippingEntryRatio = clipping;
                 if (patch.AlgorithmVersion is int algorithmVersion) settings.AlgorithmVersion = algorithmVersion;
                 if (patch.SettingsVersion is int settingsVersion) settings.SettingsVersion = settingsVersion;
+                if (patch.MinMatchedAnchors is int minMatchedAnchors) settings.MinMatchedAnchors = minMatchedAnchors;
+                if (patch.MinTemporalCoverage is double minTemporalCoverage) settings.MinTemporalCoverage = minTemporalCoverage;
+                if (patch.MinInlierRatio is double minInlierRatio) settings.MinInlierRatio = minInlierRatio;
+                if (patch.MinHoldoutCoverage is double minHoldoutCoverage) settings.MinHoldoutCoverage = minHoldoutCoverage;
+                if (patch.MaxMedianResidualMs is long maxMedianResidual) settings.MaxMedianResidualMs = maxMedianResidual;
+                if (patch.MaxP95ResidualMs is long maxP95Residual) settings.MaxP95ResidualMs = maxP95Residual;
+                if (patch.AlreadyAlignedToleranceMs is long alreadyAlignedTolerance) settings.AlreadyAlignedToleranceMs = alreadyAlignedTolerance;
+                if (patch.MinInlierToleranceMs is long minInlierTolerance) settings.MinInlierToleranceMs = minInlierTolerance;
+                if (patch.MaxInlierToleranceMs is long maxInlierTolerance) settings.MaxInlierToleranceMs = maxInlierTolerance;
+                if (patch.EnableTimingOnlyMatching is bool timingOnly) settings.EnableTimingOnlyMatching = timingOnly;
+                if (patch.EnableSubtitlecatFallbackForSync is bool subtitlecatFallback) settings.EnableSubtitlecatFallbackForSync = subtitlecatFallback;
             }
 
             settings.Clamp();
@@ -868,6 +1014,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             : SynchronizationStatusFormatter.FriendlyStatus(result, settings);
 
         var html = new StringBuilder();
+        var applyMode = result is not null && manual is null ? "approve" : "manual";
         html.Append("<div class='af-sync-card'")
             .Append($" data-filter-id='{encodedFilterId}'")
             .Append($" data-item-id='{WebUtility.HtmlEncode(targetItemId)}'")
@@ -875,6 +1022,8 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             .Append($" data-episode-key='{WebUtility.HtmlEncode(targetEpisodeKey)}'")
             .Append($" data-revision-id='{WebUtility.HtmlEncode(doc.RevisionId ?? string.Empty)}'")
             .Append($" data-offset-ms='{effectiveOffset.ToString(CultureInfo.InvariantCulture)}'")
+            .Append($" data-apply-mode='{applyMode}'")
+            .Append($" data-approved='{(result?.ApprovedForEnforcement == true ? "true" : "false")}'")
             .Append($" data-disabled='{(disabled ? "true" : "false")}'>");
 
         html.Append("<h3>Automatic Synchronization</h3>");
@@ -938,6 +1087,12 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             .Append("<dt>Median error</dt><dd class='af-sync-median'>")
             .Append(WebUtility.HtmlEncode(SynchronizationStatusFormatter.Milliseconds(result?.MedianResidualMs ?? 0)))
             .Append("</dd>")
+            .Append("<dt>Temporal coverage</dt><dd class='af-sync-coverage'>")
+            .Append((result?.TemporalCoverage ?? 0).ToString("0.####", CultureInfo.InvariantCulture))
+            .Append("</dd>")
+            .Append("<dt>Review reason</dt><dd class='af-sync-review-reason'>")
+            .Append(WebUtility.HtmlEncode(result?.ReviewReason ?? "none"))
+            .Append("</dd>")
             .Append("<dt>Edition differences</dt><dd class='af-sync-edition'>")
             .Append(WebUtility.HtmlEncode(SynchronizationStatusFormatter.EditionDifferences(result)))
             .Append("</dd>")
@@ -956,10 +1111,11 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         // everything in <form id="AfCfgForm"> and nested forms are dropped).
         html.Append("<div class='af-sync-actions'>");
         var analyzeLabel = result is not null ? "Reanalyze" : "Analyze timing";
-        html.Append("<button type='button' class='btn btn-s af-sync-analyze' data-af-sync-action='analyze' disabled title='available after timing analysis ships'>")
+        var analyzeAction = result is not null ? "reanalyze" : "analyze";
+        html.Append($"<button type='button' class='btn btn-s af-sync-analyze' data-af-sync-action='{analyzeAction}'>")
             .Append(analyzeLabel).Append("</button>");
         html.Append("<button type='button' class='btn btn-s' data-af-sync-action='preview'>Preview correction</button>");
-        html.Append("<button type='button' class='btn btn-s' data-af-sync-action='apply'>Apply correction</button>");
+        html.Append($"<button type='button' class='btn btn-s' data-af-sync-action='apply' data-apply-mode='{applyMode}'>Apply correction</button>");
         html.Append("<button type='button' class='btn btn-s' data-af-sync-action='reset'>Reset correction</button>");
         var disableLabel = disabled ? "Enable synchronization" : "Disable synchronization";
         html.Append("<button type='button' class='btn btn-s' data-af-sync-action='toggle-disable'>")
@@ -979,7 +1135,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 .Append(label).Append("</button>");
         }
 
-        html.Append("<button type='button' class='btn btn-p' data-af-sync-action='apply'>Apply</button>");
+        html.Append("<button type='button' class='btn btn-p' data-af-sync-action='apply-manual'>Apply</button>");
         html.Append("</div>");
 
         html.Append("<span id='afSyncNote' class='muted af-sync-note' role='status'></span>");
@@ -993,6 +1149,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             .Append("<dt>Temporal coverage</dt><dd>").Append((result?.TemporalCoverage ?? 0).ToString("0.####", CultureInfo.InvariantCulture)).Append("</dd>")
             .Append("<dt>Algorithm version</dt><dd>").Append((result?.AlgorithmVersion ?? settings.AlgorithmVersion).ToString(CultureInfo.InvariantCulture)).Append("</dd>")
             .Append("<dt>Analyzed at (UTC)</dt><dd>").Append(WebUtility.HtmlEncode(result is null ? "n/a" : result.AnalyzedAtUtc.ToString("O", CultureInfo.InvariantCulture))).Append("</dd>")
+            .Append("<dt>Approved for enforcement</dt><dd>").Append(result?.ApprovedForEnforcement == true ? "yes" : "no").Append("</dd>")
             .Append("<dt>Review reason</dt><dd>").Append(WebUtility.HtmlEncode(result?.ReviewReason ?? "none")).Append("</dd>");
         if (!string.IsNullOrWhiteSpace(result?.DiagnosticsJson))
         {
@@ -1145,6 +1302,17 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 patch.ExcessiveClippingEntryRatio = Double("excessiveClippingEntryRatio");
                 patch.AlgorithmVersion = Int("algorithmVersion");
                 patch.SettingsVersion = Int("settingsVersion");
+                patch.MinMatchedAnchors = Int("minMatchedAnchors");
+                patch.MinTemporalCoverage = Double("minTemporalCoverage");
+                patch.MinInlierRatio = Double("minInlierRatio");
+                patch.MinHoldoutCoverage = Double("minHoldoutCoverage");
+                patch.MaxMedianResidualMs = Long("maxMedianResidualMs");
+                patch.MaxP95ResidualMs = Long("maxP95ResidualMs");
+                patch.AlreadyAlignedToleranceMs = Long("alreadyAlignedToleranceMs");
+                patch.MinInlierToleranceMs = Long("minInlierToleranceMs");
+                patch.MaxInlierToleranceMs = Long("maxInlierToleranceMs");
+                patch.EnableTimingOnlyMatching = Bool("enableTimingOnlyMatching");
+                patch.EnableSubtitlecatFallbackForSync = Bool("enableSubtitlecatFallbackForSync");
                 return patch;
             }
 

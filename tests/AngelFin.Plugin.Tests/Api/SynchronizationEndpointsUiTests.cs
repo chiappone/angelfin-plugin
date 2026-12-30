@@ -151,6 +151,11 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("afSyncOffset", settingsJs);
         Assert.Contains("af-sync-media", settingsJs);
         Assert.Contains("scrollIntoView", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/analyze", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/reanalyze", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/approve", settingsJs);
+        Assert.Contains("apply-manual", settingsJs);
+        Assert.Contains("data-apply-mode", settingsJs);
         // Delegated buttons, not nested forms (settings shell wraps AfCfgForm).
         Assert.DoesNotContain("afSyncForm", settingsJs);
         Assert.DoesNotContain("<form class='af-sync", settingsJs);
@@ -169,6 +174,8 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.DoesNotContain("<html", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("data-af-sync-action='preview'", html);
         Assert.Contains("data-af-sync-action='toggle-disable'", html);
+        Assert.Contains("data-af-sync-action='analyze'", html);
+        Assert.DoesNotContain("disabled title='available after timing analysis ships'", html);
     }
 
     [Fact]

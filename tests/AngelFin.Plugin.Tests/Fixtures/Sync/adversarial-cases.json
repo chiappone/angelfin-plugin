@@ -1,0 +1,13 @@
+{
+  "description": "Adversarial synthetic analysis cases for the wave-2 synchronization analyzer. Each case builds a synthetic wordlist filter timeline (23 anchors over ~93% of a 120-minute runtime) and a local cue list with the described defect, then asserts the analyzer's status/confidence contract.",
+  "cases": [
+    { "name": "clean-positive-offset", "kind": "timeline", "offsetMs": 2400, "expectStatus": "ConstantOffset", "minConfidence": 0.8 },
+    { "name": "clean-negative-offset", "kind": "timeline", "offsetMs": -1800, "expectStatus": "ConstantOffset", "minConfidence": 0.8 },
+    { "name": "already-aligned", "kind": "timeline", "offsetMs": 0, "expectStatus": "AlreadyAligned", "minConfidence": 0.8 },
+    { "name": "jittered-seeded", "kind": "timeline", "offsetMs": 2400, "jitterMs": 70, "seed": 11, "expectStatus": "ConstantOffset", "minConfidence": 0.8, "maxOffsetErrorMs": 100 },
+    { "name": "missing-30pct-cues", "kind": "timeline", "offsetMs": 2400, "dropFraction": 0.30, "expectStatus": "ConstantOffset", "minConfidence": 0.8 },
+    { "name": "shuffled-labels-adversarial", "kind": "timeline", "offsetMs": 2400, "shuffle": true, "seed": 3, "expectStatusIn": [ "LowConfidence", "InsufficientEvidence" ], "maxConfidence": 0.79, "expectRequiresReview": true },
+    { "name": "low-temporal-coverage", "kind": "timeline", "offsetMs": 2400, "firstMs": 100000, "lastMs": 1500000, "expectStatus": "LowConfidence", "maxConfidence": 0.49, "expectFailedGate": "minTemporalCoverage" },
+    { "name": "generic-labels-only", "kind": "generic", "expectStatus": "InsufficientEvidence", "expectRequiresReview": true }
+  ]
+}

@@ -53,6 +53,8 @@ public sealed class FilterSynchronizationServiceTests
 
         public bool RemoveManual(SynchronizationKey key) => _manual.Remove(key);
 
+        public bool Invalidate(SynchronizationKey key) => _results.Remove(key);
+
         public IReadOnlyList<SynchronizationResult> LoadResults() => _results.Values.ToList();
 
         public IReadOnlyList<ManualTimingAdjustment> LoadManual() => _manual.Values.ToList();

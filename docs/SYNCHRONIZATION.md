@@ -1,9 +1,9 @@
-# AngelFin Filter Synchronization (Wave 1 — manual timing correction)
+# AngelFin Filter Synchronization (Waves 1–2 — manual timing + subtitle-anchor analysis)
 
-> Scope: Wave 1 (spec Priority 1) of automatic filter synchronization. Later waves
-> (W2–W5) add subtitle-anchor analysis, linear drift estimation, edition-change
-> detection, the scheduled analysis task, timing fingerprints and optional audio
-> analysis on top of the interfaces landed here.
+> Scope: Wave 1 (spec Priority 1) manual timing correction plus Wave 2 (spec Priority 2)
+> subtitle-anchor synchronization analysis. Later waves (W3–W5) add linear drift
+> estimation, edition-change detection, the scheduled analysis task, timing fingerprints
+> and optional audio analysis on top of these interfaces.
 
 ## Goals and constraints
 
@@ -36,6 +36,16 @@ Pure engines live in `src/AngelFin.Plugin/Synchronization/` and carry **no
 | `FilterSynchronizationService.cs` | `IFilterSynchronizationService` + concrete `FilterSynchronizationService` (resolution precedence, manual CRUD) |
 | `SynchronizationStatusFormatter.cs` | Pure UI label/format helpers (status, timing/speed adjustment, anchors, residuals, edition differences) |
 | `FileIdentity.cs` | Local file identity hash (`path|size|mtime`, SHA-256; empty when unavailable) |
+| `TextNormalizer.cs` | Wave 2: canonical normalization + wildcard/elongation/truncation matching |
+| `AnchorExtractor.cs` | Wave 2: filter entries -> dialogue anchor candidates (wordlist pad recovery, generic-label rejection) |
+| `SubtitleAnchorMatcher.cs` | Wave 2: anchor <-> local cue matching, ambiguity disambiguation, chronology/duplicate rules |
+| `OffsetEstimator.cs` | Wave 2: weighted median, MAD, inlier consensus, residual percentiles, holdout validation |
+| `ConfidenceModel.cs` | Wave 2: explainable confidence components, hard gates, status mapping, diagnostics JSON |
+| `TimingOnlyMatcher.cs` | Wave 2: weaker wordlist timing-pattern matcher (report-only) |
+| `SynchronizationAnalyzer.cs` | Wave 2: pure deterministic orchestrator (never throws except cancellation) |
+| `SynchronizationAnalysisModels.cs` | Wave 2: request/outcome/anchor/match/estimate/confidence records |
+| `ILocalSubtitleSource.cs` | Wave 2: pure local subtitle acquisition contract + `LocalSubtitleSet` |
+| `JellyfinLocalSubtitleSource.cs` | Wave 2: embedded tracks + sidecars + optional subtitlecat fallback adapter |
 
 Jellyfin-touching adapters live outside the Synchronization namespace:
 
@@ -240,13 +250,196 @@ plugin's global authorization convention applies too).
 - CSS lives in `AngelFinDashboard.css` and is mirrored inside the settings page's
   embedded `<style>` block scoped under `#AngelFinSettingsPage .af-embed`.
 
+## Wave 2 — subtitle-anchor analysis (spec Priority 2)
+
+Wave 2 calibrates an existing filter document against the LOCAL media copy using a
+locally acquired subtitle track. No LLM, no GPU, no external synchronization service,
+no media modification, no upload; analysis runs on the Jellyfin server and the
+analyzer is pure/deterministic (no `MediaBrowser.*` references).
+
+### Anchor extraction (`AnchorExtractor`)
+
+- Candidate entries: any entry whose `label` normalizes to a distinctive dialogue
+  string — normalized length ≥ 8 characters, ≥ 2 alphanumeric tokens, and not a
+  generic label (`profanity`, `language`, `strong language`, `dialogue`, `mute`,
+  `swearing`, `language - profanity`, `sexual references`).
+- `provenance.source == "wordlist"`: the label IS the exact cue text and the entry was
+  built as `cue.StartMs - 120 .. cue.EndMs + 120`; `WordlistClassifier.CuePadMs` (120)
+  is public and the reference cue start is `entry.StartMs + CuePadMs`. Weight =
+  `min(1.0, tokens / 6.0)` plus a small uniqueness bonus (never above 1.0).
+- Other provenance (llm, vision-sweep, imported, review, null): the label may be a
+  summary, not cue text — flagged `LowerConfidence`, weight 0.5, reference start is
+  the entry's own start (no pad assumed).
+- Anchors are ordered by reference time (deterministic tie-breaks); fewer than the
+  configured minimum still runs and records `TotalAnchors`.
+
+### Normalization (`TextNormalizer`)
+
+Canonical form: lowercase; typographic quotes/apostrophes to ASCII; strip HTML tags;
+strip fully enclosed hearing-impaired annotations `[...]` / `(...)`; strip `>>`/`<<`,
+music glyphs and leading speaker dashes; replace every non `[a-z0-9]` character with
+a space; collapse spaces; trim (empty → null / unusable). A second "match form"
+preserves `* # @ $ %` so masked profanity (`f*ck`, `sh*t`, `f**k`) matches via
+`[*#@$%]+ -> [a-z0-9]{0,3}` (symmetric; masked-vs-masked spellings compare against the
+mask-less form). Matching order: exact canonical → wildcard → elongation collapse
+(runs of ≥ 3 identical letters collapse to 1) → ellipsis truncation prefix on ≥ 2
+tokens. Wildcard/prefix matching requires ≥ 2 tokens; a single word never matches by
+loose containment. Anchor matching runs in memory — no raw cue text is persisted in
+results or diagnostics.
+
+### Matching (`SubtitleAnchorMatcher`)
+
+Exact canonical index plus a first-token prefix bucket for wildcard/elongated/ellipsis
+anchors. 0 candidates → unmatched; 1 → accepted with `offset = cue.StartMs - reference`;
+> 1 → ambiguous. Ambiguity disambiguation: preliminary weighted-median offset over the
+unambiguous matches (≥ 3 required, else ambiguous anchors are dropped); a candidate
+survives when its offset is within `min(toleranceMs, max(150 ms, 2 × preliminary MAD))`
+of that median — exactly one survivor resolves the anchor (weight × 0.6), several or
+none drop it. A cue index is used by at most one anchor (highest weight wins, tie →
+earlier reference anchor). Accepted matches must have strictly increasing local times
+in reference order; contradictions drop the later match.
+
+### Offset estimation (`OffsetEstimator`)
+
+Weighted median (sorted offsets, first where cumulative weight ≥ half), MAD (weighted
+median of absolute deviations), scaled MAD = 1.4826 × MAD. Consensus loop (≤ 5
+iterations): tolerance = `clamp(max(minInlierToleranceMs, 3 × scaledMAD),
+minInlierToleranceMs, maxInlierToleranceMs)` (defaults 150..400 ms); inliers = offsets
+within tolerance of the current weighted median; recompute median until the set
+stabilizes. Final offset = median of the final inlier set (rounded once). Residuals
+over final inliers: median and p95 (nearest-rank). `inlierRatio = inliers / all`.
+Holdout validation: deterministic every-5th split in reference order (indices 4, 9,
+14, …); fit the remaining 80 % and compute `holdoutCoverage` over held-out anchors
+within `max(300 ms, 2 × fitTolerance)`; the gate applies only when the holdout set has
+≥ 3 anchors (else vacuous with `HoldoutInsufficient`). `Estimate` never throws; empty
+input returns `EstimateResult.Insufficient`.
+
+### Confidence + gates (`ConfidenceModel`)
+
+Components (each clamped 0..1): `anchorScore = matched / max(minMatchedAnchors, 10)`,
+`inlierScore = inlierRatio`, `coverageScore = temporalCoverage / max(minTemporalCoverage, 0.01)`,
+`residualScore = 1 - medianResidual / max(maxMedianResidualMs, 1)`,
+`p95Score = 1 - p95 / max(maxP95ResidualMs, 1)`,
+`uniquenessScore = matched / max(matched + ambiguousDropped + duplicateCueDropped, 1)`,
+`holdoutScore = holdoutCoverage ?? 1.0`.
+
+`confidence = 0.20*anchorScore + 0.20*inlierScore + 0.15*coverageScore +
+0.15*residualScore + 0.10*p95Score + 0.10*uniquenessScore + 0.10*holdoutScore`
+(rounded to 4 decimals). Runtime unknown caps at 0.75; any matched anchor with
+lower-confidence provenance multiplies by 0.85.
+
+| setting | default | gate |
+|---|---|---|
+| `minMatchedAnchors` | 10 | matched anchors ≥ min |
+| `minTemporalCoverage` | 0.60 | inlier local span / runtime ≥ min |
+| `minInlierRatio` | 0.80 | inlier ratio ≥ min |
+| `maxMedianResidualMs` | 200 | median residual ≤ max |
+| `maxP95ResidualMs` | 500 | p95 residual ≤ max |
+| `minHoldoutCoverage` | 0.60 | holdout coverage ≥ min (only with ≥ 3 holdout anchors) |
+| `alreadyAlignedToleranceMs` | 50 | `|offset| ≤` ⇒ AlreadyAligned |
+| `minInlierToleranceMs` / `maxInlierToleranceMs` | 150 / 400 | consensus tolerance clamp |
+| `enableTimingOnlyMatching` | false | allow timing-only fallback |
+| `enableSubtitlecatFallbackForSync` | false | allow network fallback |
+
+Hard-gate failure halves the confidence and clamps it below 0.5; status becomes
+`InsufficientEvidence` when matched < 3, total anchors < `minMatchedAnchors`, or there
+are no local cues, otherwise `LowConfidence`. When all gates pass: `AlreadyAligned`
+when `|offset| ≤ alreadyAlignedToleranceMs`, else `ConstantOffset` (LinearDrift /
+PossibleDifferentEdition are W3). `DiagnosticsJson` is camelCase
+`{"components":{...},"gates":{...}}` containing numeric metrics + failed gate names
+only (≤ 4 KB, no cue text, no paths). Explaining rule: a high numeric score with a
+failed gate is still LowConfidence.
+
+### Analyzer orchestration (`SynchronizationAnalyzer`)
+
+Pure and deterministic; accepts an injected clock (`Func<DateTimeOffset>?`, default
+UtcNow). Pipeline: cancellation check → no cues ⇒ `InsufficientEvidence` →
+`AnchorExtractor` → `SubtitleAnchorMatcher` (0 matches and
+`enableTimingOnlyMatching` ⇒ `TimingOnlyMatcher`) → `OffsetEstimator` →
+`ConfidenceModel` → `SynchronizationResult` with `Method = SubtitleAnchors`,
+`ScaleFactor = 1.0`, analyzer settings versions and `AnalyzedAtUtc`. Never writes to
+the store (the service persists via `SaveResult`), never mutates the filter document,
+never throws except caller cancellation. `RequiresReview` is true for LowConfidence /
+InsufficientEvidence / PossibleDifferentEdition, a failed holdout gate, or when no
+wordlist anchors exist (lower-confidence provenance only); `ReviewReason` names why.
+
+### Timing-only mode (`TimingOnlyMatcher`)
+
+For wordlist-only timelines with generic labels (no usable text anchors): reference
+events are `language` entry start times; local events are the cue start times where
+`WordlistClassifier.ClassifyWithMatches` fires. Pairwise differences (local −
+reference) are histogrammed over ±600,000 ms in 100 ms bins; the peak bin is refined
+with the median of differences within ±200 ms. Accepted only with ≥ 10 aligned events,
+≥ 3 aligned reference events in each third of the runtime, and temporal coverage
+≥ 0.5; confidence is capped at 0.6 and `RequiresReview = true`. `Method =
+SubtitleTimingOnly` only applies to playback when `enableTimingOnlyMatching` is true
+AND the result is approved.
+
+### Local subtitle acquisition (`ILocalSubtitleSource` / `JellyfinLocalSubtitleSource`)
+
+Order: embedded text tracks (via `IMultiTrackEmbeddedSubtitleProvider` in its
+preference order, quality gate `SubtitleQualityGate.Evaluate(..., englishPreferred:
+true)` must report `Usable`), then external sidecars beside the media file
+(`Movie.srt`, `Movie.en.srt`, `.vtt`; deterministic order exact stem first, 4 MB
+size cap), then — only when `enableSubtitlecatFallbackForSync` is true and
+`ISubtitleAcquisitionService` is available — the subtitlecat fallback. Keys:
+`embedded:<trackIndex>:<sha256(text)[..12]>`, `sidecar:<sha256(name|mtimeTicks|length)[..12]>`,
+`subtitlecat:<sha256(text)[..12]>`. Never throws; failures log a warning and return
+null. Raw subtitle text is never logged or persisted.
+
+### Service + API wiring
+
+`FilterSynchronizationService.AnalyzeAsync(key, itemId, runtimeMs, ct)` invalidates
+the cached result, resolves the local subtitle set through `ILocalSubtitleSource`
+(media path via an injected `Func<Guid,string?>`, null safe), resolves the filter
+timeline via `AngelFinRuntime.Filters` + `EffectiveTimeline.ForEpisode`, runs the
+analyzer and persists the result. Bounded by a static semaphore gate of
+`backgroundAnalysisConcurrency` (default 1); cancellation throws
+`OperationCanceledException` without storing. `ApproveAsync(key)` sets
+`approvedForEnforcement` and persists; `Invalidate(key)` deletes only the cached
+result (manual records untouched). `ApplyForPlayback` now also applies an approved
+automatic result (bypassing the report-only opt-in gate and the review requirement,
+but not the numeric gates: status, confidence, offset, scale, drift, freshness);
+`SubtitleTimingOnly` results additionally require `enableTimingOnlyMatching`.
+
+- `POST /AngelFin/synchronization/analyze` / `reanalyze` — run analysis (400 bad
+  input, 503 service not wired / canceled, 404 unknown filter); `{ ok, result }`.
+- `POST /AngelFin/synchronization/approve` — approve the stored result (404 when none).
+- `GET /AngelFin/synchronization/settings` and the settings patch accept the new
+  analyzer/threshold settings (clamped).
+- Panel: `Analyze timing` / `Reanalyze` wired to the endpoints, `Apply correction`
+  approves an automatic result (or posts the manual offset when a manual record is
+  the active record), summary shows status (friendly labels incl. `High confidence`,
+  `Already aligned`, `Low confidence — review`, `Insufficient evidence`,
+  `Possible different edition`), method, matched anchors, median error, temporal
+  coverage, review reason and approved-for-enforcement state.
+
+### Wave 2 limitations (documented honestly)
+
+- Linear drift (23.976 ↔ 24 fps, PAL speedup) is NOT modeled yet: a pure linear drift
+  is intentionally NOT reported as a high-confidence ConstantOffset (gates fail ⇒
+  LowConfidence/InsufficientEvidence) and is never auto-applied. Drift/edition-change
+  detection is W3.
+- A single constant offset cannot sync different cuts: edition differences and
+  discontinuities are reported as not modeled in W2.
+- Subtitle-vs-audio alignment precision is ~±150 ms (mkv-offset's documented limit);
+  the 150 ms minimum consensus tolerance accounts for it.
+- A cut in the last ~12 % of a film can go unnoticed with a single offset (mkv-offset
+  limitation); anchors are held out for validation but no discontinuity detection runs.
+- Analysis is synchronous per request in W2 (bounded by a 120 s endpoint timeout);
+  the scheduled task arrives in W3.
+- Timing-only matches are capped at 0.6 confidence and report-only until approved.
+
 ## Wave 1 scope vs remaining phases
 
-- **W1 (this wave):** data model, persistence/caching-invalidation rules, immutable
+- **W1:** data model, persistence/caching-invalidation rules, immutable
   timeline transformer, playback integration, manual timing correction API + dashboard
   controls, tests, docs.
-- **W2:** subtitle-anchor analysis, robust constant-offset estimation, confidence
-  scoring, cache persistence, report-only diagnostics endpoint (wires `Analyze timing`).
+- **W2 (done):** subtitle-anchor analysis (`TextNormalizer`, `AnchorExtractor`,
+  `SubtitleAnchorMatcher`, `OffsetEstimator`, `ConfidenceModel`, `SynchronizationAnalyzer`),
+  local subtitle source adapter, robust constant-offset estimation, confidence
+  scoring, cache persistence/invalidation, report-only diagnostics, analyze/approve/
+  reanalyze endpoints, wired dashboard buttons, adversarial synthetic fixtures.
 - **W3:** linear drift estimation/model selection, edition-change detection, scheduled
   analysis task, automation settings UI, `EnableDriftCorrection` behavior.
 - **W4:** timing fingerprints in filter documents + generation pipeline + Community

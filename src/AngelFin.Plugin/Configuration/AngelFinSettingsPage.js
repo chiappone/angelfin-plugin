@@ -1470,6 +1470,25 @@ export default function (view, params) {
         const current = input ? parseInt(input.value, 10) : parseInt(card.getAttribute('data-offset-ms') || '0', 10);
         const base = isFinite(current) ? current : 0;
 
+        if (action === 'analyze' || action === 'reanalyze') {
+            afSyncSetNote(scope, 'Analyzing timing…');
+            const analyzeUrl = action === 'reanalyze'
+                ? '/AngelFin/synchronization/reanalyze'
+                : '/AngelFin/synchronization/analyze';
+            afSyncJsonPost(analyzeUrl, identity)
+                .then(function (res) {
+                    if (!res.ok || !res.body || !res.body.ok) {
+                        afSyncSetNote(scope, (res.body && res.body.error) || 'Analysis failed.');
+                        return;
+                    }
+                    const resultStatus = res.body.result && res.body.result.status;
+                    afSyncSetNote(scope, 'Analysis complete: ' + (resultStatus || 'done') + '.');
+                    afSyncRefreshPanel(card, scope);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Analysis failed: ' + (err && err.message ? err.message : err)); });
+            return;
+        }
+
         if (action === 'preview') {
             const url = '/AngelFin/synchronization/preview?filterId=' + encodeURIComponent(identity.filterId)
                 + '&itemId=' + encodeURIComponent(identity.itemId)
@@ -1507,7 +1526,21 @@ export default function (view, params) {
             return;
         }
 
-        if (action === 'apply') {
+        if (action === 'apply' && btn.getAttribute('data-apply-mode') === 'approve') {
+            afSyncJsonPost('/AngelFin/synchronization/approve', identity)
+                .then(function (res) {
+                    if (!res.ok || !res.body || !res.body.ok) {
+                        afSyncSetNote(scope, (res.body && res.body.error) || 'Apply failed.');
+                        return;
+                    }
+                    afSyncSetNote(scope, 'Correction approved for playback.');
+                    afSyncRefreshPanel(card, scope);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Apply failed: ' + (err && err.message ? err.message : err)); });
+            return;
+        }
+
+        if (action === 'apply' || action === 'apply-manual') {
             afSyncJsonPost('/AngelFin/synchronization/manual', Object.assign({}, identity, { offsetMs: base }))
                 .then(function (res) {
                     if (!res.ok || !res.body || !res.body.ok) {

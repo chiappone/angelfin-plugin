@@ -310,6 +310,14 @@ public sealed class PlaybackEnforcementCoordinatorSyncTests : IDisposable
         public IReadOnlyList<SynchronizationResult> ListResults() => Inner.ListResults();
 
         public IReadOnlyList<ManualTimingAdjustment> ListManual() => Inner.ListManual();
+
+        public Task<SynchronizationResult> AnalyzeAsync(
+            SynchronizationKey key, Guid itemId, long? runtimeMs, CancellationToken cancellationToken = default) =>
+            Inner.AnalyzeAsync(key, itemId, runtimeMs, cancellationToken);
+
+        public Task<SynchronizationResult?> ApproveAsync(SynchronizationKey key) => Inner.ApproveAsync(key);
+
+        public bool Invalidate(SynchronizationKey key) => Inner.Invalidate(key);
     }
 
     private sealed class ThrowingSyncService : IFilterSynchronizationService
@@ -334,5 +342,14 @@ public sealed class PlaybackEnforcementCoordinatorSyncTests : IDisposable
         public IReadOnlyList<SynchronizationResult> ListResults() => throw new InvalidOperationException("boom");
 
         public IReadOnlyList<ManualTimingAdjustment> ListManual() => throw new InvalidOperationException("boom");
+
+        public Task<SynchronizationResult> AnalyzeAsync(
+            SynchronizationKey key, Guid itemId, long? runtimeMs, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("boom");
+
+        public Task<SynchronizationResult?> ApproveAsync(SynchronizationKey key) =>
+            throw new InvalidOperationException("boom");
+
+        public bool Invalidate(SynchronizationKey key) => throw new InvalidOperationException("boom");
     }
 }

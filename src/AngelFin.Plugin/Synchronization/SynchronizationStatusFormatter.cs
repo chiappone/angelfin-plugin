@@ -40,13 +40,13 @@ public static class SynchronizationStatusFormatter
             SynchronizationState.Analyzing => "Analyzing",
             SynchronizationState.AlreadyAligned => "Already aligned",
             SynchronizationState.ConstantOffset or SynchronizationState.LinearDrift =>
-                requiresReview ? "Needs review"
+                requiresReview ? "Low confidence — review"
                 : confidence < minConfidence ? "Low confidence"
                 : reportOnly ? "Report-only"
                 : "High confidence",
             SynchronizationState.PossibleDifferentEdition => "Possible different edition — review",
             SynchronizationState.InsufficientEvidence => "Insufficient evidence",
-            SynchronizationState.LowConfidence => "Low confidence",
+            SynchronizationState.LowConfidence => requiresReview ? "Low confidence — review" : "Low confidence",
             SynchronizationState.ManualOverride => requiresReview ? "Manual override — review" : "Manual override",
             SynchronizationState.Failed => "Analysis failed",
             _ => state.ToString()

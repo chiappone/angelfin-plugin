@@ -32,7 +32,13 @@ public enum SynchronizationMethod
     SubtitleAnchors,
     SubtitleTimingFingerprint,
     AudioFingerprint,
-    AudioSubtitleValidation
+    AudioSubtitleValidation,
+
+    /// <summary>
+    /// Wave 2: weaker timing-pattern match (wordlist-only timelines) — report-only
+    /// until explicitly approved with timing-only matching enabled.
+    /// </summary>
+    SubtitleTimingOnly
 }
 
 /// <summary>
@@ -217,6 +223,15 @@ public sealed class SynchronizationResult
 
     [JsonPropertyName("diagnosticsJson")]
     public string? DiagnosticsJson { get; set; }
+
+    /// <summary>
+    /// Wave 2: explicit user approval of an automatic result (dashboard "Apply
+    /// correction"). An approved result bypasses the report-only opt-in gate but
+    /// still passes every numeric gate; <see cref="SynchronizationMethod.SubtitleTimingOnly"/>
+    /// results only apply when this is true and timing-only matching is enabled.
+    /// </summary>
+    [JsonPropertyName("approvedForEnforcement")]
+    public bool ApprovedForEnforcement { get; set; }
 }
 
 /// <summary>Local manual timing correction (never written into the filter document).</summary>

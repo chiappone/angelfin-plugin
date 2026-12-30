@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using AngelFin.Plugin.Api;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Synchronization;
+using AngelFin.Plugin.Tests.Synchronization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -70,6 +71,13 @@ public sealed class AngelFinSynchronizationControllerTests : IDisposable
         File.WriteAllText(Path.Combine(_filterDir, "flt_sync_movie.json"), MovieDocJson);
         File.WriteAllText(Path.Combine(_filterDir, "flt_sync_series.json"), SeriesDocJson);
         File.WriteAllText(Path.Combine(_filterDir, "flt_sync_many.json"), ManyEntriesJson());
+        File.WriteAllText(
+            Path.Combine(_filterDir, "flt_sync_analyzable.json"),
+            JsonSerializer.Serialize(SyntheticFilterAndSubs.Timeline(
+                anchorCount: 23,
+                firstMs: 120_000,
+                lastMs: 6_840_000,
+                filterId: "flt_sync_synth")));
 
         _priorFilters = AngelFinRuntime.Filters;
         _priorSyncStore = AngelFinRuntime.SynchronizationStore;
@@ -525,7 +533,8 @@ public sealed class AngelFinSynchronizationControllerTests : IDisposable
         Assert.Contains("Reset correction", html);
         Assert.Contains("Disable synchronization", html);
         Assert.Contains("Analyze timing", html);
-        Assert.Contains("available after timing analysis ships", html);
+        Assert.Contains("data-af-sync-action='analyze'", html);
+        Assert.DoesNotContain("disabled title='available after timing analysis ships'", html);
         Assert.Contains("<details", html);
         Assert.Contains("Diagnostic details", html);
         Assert.DoesNotContain("<form", html, StringComparison.OrdinalIgnoreCase);
@@ -617,5 +626,216 @@ public sealed class AngelFinSynchronizationControllerTests : IDisposable
         Assert.IsType<BadRequestObjectResult>(controller.GetMedia(" "));
         var unknown = (OkObjectResult)controller.GetMedia("flt_unknown");
         Assert.Equal("[]", JsonSerializer.Serialize(unknown.Value));
+    }
+
+    // ---- wave 2: analyze / reanalyze / approve ----
+
+    private sealed class FixedSubtitleSource : ILocalSubtitleSource
+    {
+        private readonly IReadOnlyList<AngelFin.Plugin.Generation.Pipeline.SubtitleCue> _cues;
+
+        public FixedSubtitleSource(IReadOnlyList<AngelFin.Plugin.Generation.Pipeline.SubtitleCue> cues) => _cues = cues;
+
+        public Task<LocalSubtitleSet?> GetAsync(
+            Guid itemId,
+            string? mediaPath,
+            long? runtimeMs,
+            SynchronizationSettings settings,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<LocalSubtitleSet?>(
+                new LocalSubtitleSet(_cues, "embedded:1:testkey00001", "embedded", "eng", false, null));
+    }
+
+    [Fact]
+    public async Task AnalyzeCore_RunsAnalysis_PersistsResult_AndReturnsJson()
+    {
+        var controller = NewController();
+        var prior = AngelFinRuntime.SynchronizationSubtitleSource;
+        AngelFinRuntime.SynchronizationSubtitleSource = new FixedSubtitleSource(SyntheticFilterAndSubs.Cues(2400));
+        try
+        {
+            var request = new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+                "flt_sync_synth", ItemId.ToString("D"), "", "", "rev-synth-1", null, null);
+
+            var result = await controller.AnalyzeCore(request, reanalyze: false);
+
+            var root = (JsonElement)JsonValue(result)!;
+            Assert.True(root.GetProperty("ok").GetBoolean());
+            var resultElement = root.GetProperty("result");
+            Assert.Equal("ConstantOffset", resultElement.GetProperty("status").GetString());
+            Assert.InRange(resultElement.GetProperty("offsetMs").GetInt64(), 2399, 2401);
+            Assert.Equal("SubtitleAnchors", resultElement.GetProperty("method").GetString());
+            Assert.Equal(23, resultElement.GetProperty("matchedAnchors").GetInt32());
+            Assert.False(resultElement.GetProperty("approvedForEnforcement").GetBoolean());
+            var key = new SynchronizationKey(ItemId, string.Empty, string.Empty, "flt_sync_synth", "rev-synth-1");
+            Assert.NotNull(_store.GetResult(key));
+        }
+        finally
+        {
+            AngelFinRuntime.SynchronizationSubtitleSource = prior;
+        }
+    }
+
+    [Fact]
+    public async Task AnalyzeCore_InvalidInput_UnknownFilter_UnavailableService()
+    {
+        var controller = NewController();
+
+        var blank = await controller.AnalyzeCore(
+            new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+                " ", ItemId.ToString("D"), "", "", null, null, null), false);
+        Assert.IsType<BadRequestObjectResult>(blank);
+
+        var unknown = await controller.AnalyzeCore(
+            new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+                "flt_missing", ItemId.ToString("D"), "", "", null, null, null), false);
+        Assert.IsType<NotFoundObjectResult>(unknown);
+
+        var priorService = AngelFinRuntime.SynchronizationService;
+        AngelFinRuntime.SynchronizationService = null;
+        try
+        {
+            var unavailable = await controller.AnalyzeCore(
+                new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+                    "flt_sync_synth", ItemId.ToString("D"), "", "", null, null, null), false);
+            var status = Assert.IsType<ObjectResult>(unavailable);
+            Assert.Equal(503, status.StatusCode);
+        }
+        finally
+        {
+            AngelFinRuntime.SynchronizationService = priorService;
+        }
+    }
+
+    [Fact]
+    public async Task ApproveCore_Returns404WithoutResult_AndApprovesStoredResult()
+    {
+        var controller = NewController();
+        var identity = new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+            "flt_sync_synth", ItemId.ToString("D"), "", "", "rev-synth-1", null, null);
+
+        var missing = await controller.ApproveCore(identity);
+        Assert.IsType<NotFoundObjectResult>(missing);
+
+        var key = new SynchronizationKey(ItemId, string.Empty, string.Empty, "flt_sync_synth", "rev-synth-1");
+        _store.SaveResult(new SynchronizationResult
+        {
+            MediaItemId = key.MediaItemId.ToString("D"),
+            FilterId = key.FilterId,
+            RevisionId = key.RevisionId,
+            Status = SynchronizationState.ConstantOffset,
+            Method = SynchronizationMethod.SubtitleAnchors,
+            OffsetMs = 2400,
+            Confidence = 0.95
+        });
+
+        var approved = await controller.ApproveCore(identity);
+
+        var root = (JsonElement)JsonValue(approved)!;
+        Assert.True(root.GetProperty("ok").GetBoolean());
+        Assert.True(root.GetProperty("result").GetProperty("approvedForEnforcement").GetBoolean());
+        Assert.True(_store.GetResult(key)!.ApprovedForEnforcement);
+    }
+
+    [Fact]
+    public async Task ReanalyzeCore_ClearsApproval_AndStoresFreshResult()
+    {
+        var controller = NewController();
+        var key = new SynchronizationKey(ItemId, string.Empty, string.Empty, "flt_sync_synth", "rev-synth-1");
+        _store.SaveResult(new SynchronizationResult
+        {
+            MediaItemId = key.MediaItemId.ToString("D"),
+            FilterId = key.FilterId,
+            RevisionId = key.RevisionId,
+            Status = SynchronizationState.ConstantOffset,
+            OffsetMs = 111,
+            Confidence = 0.95,
+            ApprovedForEnforcement = true
+        });
+        var prior = AngelFinRuntime.SynchronizationSubtitleSource;
+        AngelFinRuntime.SynchronizationSubtitleSource = new FixedSubtitleSource(SyntheticFilterAndSubs.Cues(-1800));
+        try
+        {
+            var request = new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+                "flt_sync_synth", ItemId.ToString("D"), "", "", "rev-synth-1", null, null);
+
+            var result = await controller.AnalyzeCore(request, reanalyze: true);
+
+            var root = (JsonElement)JsonValue(result)!;
+            Assert.True(root.GetProperty("ok").GetBoolean());
+            Assert.False(root.GetProperty("result").GetProperty("approvedForEnforcement").GetBoolean());
+            Assert.InRange(root.GetProperty("result").GetProperty("offsetMs").GetInt64(), -1801, -1799);
+        }
+        finally
+        {
+            AngelFinRuntime.SynchronizationSubtitleSource = prior;
+        }
+    }
+
+    [Fact]
+    public void SettingsPatch_AppliesAndClampsWave2Fields()
+    {
+        var controller = NewController();
+        var patch = new AngelFinSynchronizationController.SynchronizationSettingsPatch
+        {
+            MinMatchedAnchors = 25,
+            MinTemporalCoverage = 0.70,
+            MinInlierRatio = 1.5,
+            MinHoldoutCoverage = 0.55,
+            MaxMedianResidualMs = -5,
+            MaxP95ResidualMs = 600,
+            AlreadyAlignedToleranceMs = 25,
+            MinInlierToleranceMs = 150,
+            MaxInlierToleranceMs = 50,
+            EnableTimingOnlyMatching = true,
+            EnableSubtitlecatFallbackForSync = true
+        };
+
+        var result = controller.SaveSettingsCore(patch);
+
+        var root = (JsonElement)JsonValue(result)!;
+        Assert.True(root.GetProperty("ok").GetBoolean());
+        var stored = _store.LoadSettings();
+        Assert.Equal(25, stored.MinMatchedAnchors);
+        Assert.Equal(0.70, stored.MinTemporalCoverage, 3);
+        Assert.Equal(1.0, stored.MinInlierRatio, 3); // clamped to 0..1
+        Assert.Equal(0.55, stored.MinHoldoutCoverage, 3);
+        Assert.Equal(0, stored.MaxMedianResidualMs); // clamped >= 0
+        Assert.Equal(600, stored.MaxP95ResidualMs);
+        Assert.Equal(25, stored.AlreadyAlignedToleranceMs);
+        Assert.Equal(150, stored.MaxInlierToleranceMs); // clamped >= MinInlierToleranceMs
+        Assert.True(stored.EnableTimingOnlyMatching);
+        Assert.True(stored.EnableSubtitlecatFallbackForSync);
+    }
+
+    [Fact]
+    public void Panel_WithAutomaticResultOnly_WiresReanalyzeAndApprove()
+    {
+        var controller = NewController();
+        var key = new SynchronizationKey(ItemId, string.Empty, string.Empty, "flt_sync_synth", "rev-synth-1");
+        _store.SaveResult(new SynchronizationResult
+        {
+            MediaItemId = key.MediaItemId.ToString("D"),
+            FilterId = key.FilterId,
+            RevisionId = key.RevisionId,
+            Status = SynchronizationState.ConstantOffset,
+            Method = SynchronizationMethod.SubtitleAnchors,
+            OffsetMs = 2400,
+            Confidence = 0.95,
+            MatchedAnchors = 23,
+            TotalAnchors = 23,
+            MedianResidualMs = 0,
+            TemporalCoverage = 0.9333
+        });
+
+        var html = Assert.IsType<ContentResult>(
+            controller.GetPanel("flt_sync_synth", ItemId.ToString("D"), "", "")).Content ?? string.Empty;
+
+        Assert.Contains("data-af-sync-action='reanalyze'", html);
+        Assert.Contains("Reanalyze", html);
+        Assert.Contains("data-apply-mode='approve'", html);
+        Assert.Contains("Temporal coverage", html);
+        Assert.Contains("0.9333", html);
+        Assert.Contains("data-af-sync-action='apply-manual'", html);
     }
 }

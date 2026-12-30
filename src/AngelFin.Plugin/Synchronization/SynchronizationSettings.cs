@@ -50,6 +50,41 @@ public sealed class SynchronizationSettings
     [JsonPropertyName("settingsVersion")]
     public int SettingsVersion { get; set; } = 1;
 
+    // ---- Wave 2 analyzer gates / tolerances (spec §11 defaults) ----
+
+    [JsonPropertyName("minMatchedAnchors")]
+    public int MinMatchedAnchors { get; set; } = 10;
+
+    [JsonPropertyName("minTemporalCoverage")]
+    public double MinTemporalCoverage { get; set; } = 0.60;
+
+    [JsonPropertyName("minInlierRatio")]
+    public double MinInlierRatio { get; set; } = 0.80;
+
+    [JsonPropertyName("minHoldoutCoverage")]
+    public double MinHoldoutCoverage { get; set; } = 0.60;
+
+    [JsonPropertyName("maxMedianResidualMs")]
+    public long MaxMedianResidualMs { get; set; } = 200;
+
+    [JsonPropertyName("maxP95ResidualMs")]
+    public long MaxP95ResidualMs { get; set; } = 500;
+
+    [JsonPropertyName("alreadyAlignedToleranceMs")]
+    public long AlreadyAlignedToleranceMs { get; set; } = 50;
+
+    [JsonPropertyName("minInlierToleranceMs")]
+    public long MinInlierToleranceMs { get; set; } = 150;
+
+    [JsonPropertyName("maxInlierToleranceMs")]
+    public long MaxInlierToleranceMs { get; set; } = 400;
+
+    [JsonPropertyName("enableTimingOnlyMatching")]
+    public bool EnableTimingOnlyMatching { get; set; }
+
+    [JsonPropertyName("enableSubtitlecatFallbackForSync")]
+    public bool EnableSubtitlecatFallbackForSync { get; set; }
+
     /// <summary>Sanitizes ranges in place and returns this instance.</summary>
     public SynchronizationSettings Clamp()
     {
@@ -61,6 +96,15 @@ public sealed class SynchronizationSettings
         ExcessiveClippingEntryRatio = Math.Clamp(ExcessiveClippingEntryRatio, 0.0, 1.0);
         AlgorithmVersion = Math.Max(1, AlgorithmVersion);
         SettingsVersion = Math.Max(1, SettingsVersion);
+        MinMatchedAnchors = Math.Clamp(MinMatchedAnchors, 1, 1000);
+        MinTemporalCoverage = Math.Clamp(MinTemporalCoverage, 0.0, 1.0);
+        MinInlierRatio = Math.Clamp(MinInlierRatio, 0.0, 1.0);
+        MinHoldoutCoverage = Math.Clamp(MinHoldoutCoverage, 0.0, 1.0);
+        MaxMedianResidualMs = Math.Max(0, MaxMedianResidualMs);
+        MaxP95ResidualMs = Math.Max(0, MaxP95ResidualMs);
+        AlreadyAlignedToleranceMs = Math.Max(0, AlreadyAlignedToleranceMs);
+        MinInlierToleranceMs = Math.Max(0, MinInlierToleranceMs);
+        MaxInlierToleranceMs = Math.Max(MinInlierToleranceMs, MaxInlierToleranceMs);
         return this;
     }
 
@@ -80,7 +124,18 @@ public sealed class SynchronizationSettings
         ManualOffsetLimitMs = ManualOffsetLimitMs,
         ExcessiveClippingEntryRatio = ExcessiveClippingEntryRatio,
         AlgorithmVersion = AlgorithmVersion,
-        SettingsVersion = SettingsVersion
+        SettingsVersion = SettingsVersion,
+        MinMatchedAnchors = MinMatchedAnchors,
+        MinTemporalCoverage = MinTemporalCoverage,
+        MinInlierRatio = MinInlierRatio,
+        MinHoldoutCoverage = MinHoldoutCoverage,
+        MaxMedianResidualMs = MaxMedianResidualMs,
+        MaxP95ResidualMs = MaxP95ResidualMs,
+        AlreadyAlignedToleranceMs = AlreadyAlignedToleranceMs,
+        MinInlierToleranceMs = MinInlierToleranceMs,
+        MaxInlierToleranceMs = MaxInlierToleranceMs,
+        EnableTimingOnlyMatching = EnableTimingOnlyMatching,
+        EnableSubtitlecatFallbackForSync = EnableSubtitlecatFallbackForSync
     };
 }
 

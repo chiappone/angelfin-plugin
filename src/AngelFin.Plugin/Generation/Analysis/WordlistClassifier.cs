@@ -27,8 +27,12 @@ namespace AngelFin.Plugin.Generation.Analysis;
 /// </summary>
 public static class WordlistClassifier
 {
-    /// <summary>Cue window padding in ms (TS default pad = 120).</summary>
-    private const int PadMs = 120;
+    /// <summary>
+    /// Cue window padding in ms (TS default pad = 120). Made public so the
+    /// synchronization anchor extractor can recover the reference cue start
+    /// (<c>entry.StartMs + CuePadMs</c>) instead of guessing a pad.
+    /// </summary>
+    public const int CuePadMs = 120;
 
     private const string Category = "language";
     private const string Subcategory = "profanity";
@@ -185,8 +189,8 @@ public static class WordlistClassifier
 
             var entry = new FilterEntry
             {
-                StartMs = Math.Max(0, cue.StartMs - PadMs),
-                EndMs = cue.EndMs + PadMs,
+                StartMs = Math.Max(0, cue.StartMs - CuePadMs),
+                EndMs = cue.EndMs + CuePadMs,
                 RecommendedAction = CategoryActions.ResolveAction(Category, explicitAction: null),
                 Category = Category,
                 Subcategory = Subcategory,

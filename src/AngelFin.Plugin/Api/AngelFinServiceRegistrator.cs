@@ -97,6 +97,50 @@ public sealed class AngelFinServiceRegistrator : IPluginServiceRegistrator
                 var config = PluginConfig(applicationHost);
                 return (config.SeekHttpBaseUrl.TrimEnd('/'), config.JellyfinApiKey);
             });
+
+        // Wave 2: local subtitle source for synchronization analysis (embedded
+        // text tracks + sidecars + optional subtitlecat fallback). Exposed to
+        // the controller via AngelFinRuntime; the plugin entry point normally
+        // creates it first, this is the DI fallback.
+        serviceCollection.AddSingleton<Synchronization.ILocalSubtitleSource>(sp =>
+        {
+            if (Api.AngelFinRuntime.SynchronizationSubtitleSource is { } existing)
+            {
+                return existing;
+            }
+
+            var logger = sp.GetRequiredService<ILogger<AngelFinPlugin>>();
+            var warn = new Action<string>(
+                msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+            var libraryManager = sp.GetService<ILibraryManager>();
+            Func<Guid, string?> pathResolver = id =>
+            {
+                try
+                {
+                    return libraryManager?.GetItemById(id)?.Path;
+                }
+                catch
+                {
+                    return null;
+                }
+            };
+            var config = PluginConfig(applicationHost);
+            var baseUrl = config.SeekHttpBaseUrl?.TrimEnd('/') ?? string.Empty;
+            var apiKey = config.JellyfinApiKey ?? string.Empty;
+            Generation.Subtitles.IMultiTrackEmbeddedSubtitleProvider? embedded = null;
+            Generation.Subtitles.ISubtitleAcquisitionService? acquisition = null;
+            if (!string.IsNullOrWhiteSpace(baseUrl) && !string.IsNullOrWhiteSpace(apiKey))
+            {
+                var http = new System.Net.Http.HttpClient();
+                embedded = new Generation.Subtitles.JellyfinEmbeddedSubtitleProvider(http, baseUrl, apiKey, warn);
+                acquisition = sp.GetService<Generation.Subtitles.ISubtitleAcquisitionService>();
+            }
+
+            var source = new Synchronization.JellyfinLocalSubtitleSource(embedded, acquisition, pathResolver, warn);
+            Api.AngelFinRuntime.SynchronizationSubtitleSource = source;
+            return source;
+        });
+
         serviceCollection.AddAngelFinGenerationRunner(
             sp => Path.Combine(
                 sp.GetRequiredService<IServerApplicationPaths>().DataPath,

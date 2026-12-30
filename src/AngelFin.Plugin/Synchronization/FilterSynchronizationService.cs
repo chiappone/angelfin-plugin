@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
 using AngelFin.Plugin.Filters;
+using AngelFin.Plugin.Generation.Pipeline;
 
 namespace AngelFin.Plugin.Synchronization;
 
@@ -32,6 +35,28 @@ public interface IFilterSynchronizationService
     IReadOnlyList<SynchronizationResult> ListResults();
 
     IReadOnlyList<ManualTimingAdjustment> ListManual();
+
+    /// <summary>
+    /// Wave 2: run the subtitle-anchor analysis for one key (item + source +
+    /// episode + filter), persist the result and return it. Invalidates any
+    /// cached result first. Cancellation throws <see cref="OperationCanceledException"/>
+    /// without storing; bounded by <c>BackgroundAnalysisConcurrency</c>.
+    /// </summary>
+    Task<SynchronizationResult> AnalyzeAsync(
+        SynchronizationKey key,
+        Guid itemId,
+        long? runtimeMs,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Wave 2: approve the stored automatic result for playback enforcement
+    /// (sets <see cref="SynchronizationResult.ApprovedForEnforcement"/> and
+    /// persists). Returns null when no cached result exists.
+    /// </summary>
+    Task<SynchronizationResult?> ApproveAsync(SynchronizationKey key);
+
+    /// <summary>Wave 2: delete the cached automatic RESULT for a key (manual records untouched).</summary>
+    bool Invalidate(SynchronizationKey key);
 }
 
 /// <summary>
@@ -47,18 +72,30 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
 {
     private const long RuntimeStaleToleranceMs = 1500;
 
+    private static readonly object GateSync = new();
+    private static readonly Dictionary<int, SemaphoreSlim> ConcurrencyGates = new();
+
     private readonly ISynchronizationStore _store;
     private readonly SynchronizationSettings? _fixedSettings;
     private readonly Action<string>? _warn;
+    private readonly ILocalSubtitleSource? _subtitleSource;
+    private readonly Func<Guid, string?>? _pathResolver;
+    private readonly Func<DateTimeOffset>? _clock;
 
     public FilterSynchronizationService(
         ISynchronizationStore store,
         SynchronizationSettings? settings = null,
-        Action<string>? warn = null)
+        Action<string>? warn = null,
+        ILocalSubtitleSource? subtitleSource = null,
+        Func<Guid, string?>? pathResolver = null,
+        Func<DateTimeOffset>? clock = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _fixedSettings = settings;
         _warn = warn;
+        _subtitleSource = subtitleSource;
+        _pathResolver = pathResolver;
+        _clock = clock;
     }
 
     public SynchronizationSettings Settings
@@ -184,11 +221,21 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                 return SynchronizationApplication.Identity(timeline, "stale algorithm version");
             }
 
-            if (settings.ReportOnly || !settings.AutoApplyHighConfidence)
+            if (!result.ApprovedForEnforcement && (settings.ReportOnly || !settings.AutoApplyHighConfidence))
             {
                 return SynchronizationApplication.Identity(
                     timeline,
                     $"report-only: automatic correction {result.OffsetMs.ToString(CultureInfo.InvariantCulture)} ms not applied");
+            }
+
+            if (result.Method == SynchronizationMethod.SubtitleTimingOnly
+                && !(settings.EnableTimingOnlyMatching && result.ApprovedForEnforcement))
+            {
+                return SynchronizationApplication.Identity(
+                    timeline,
+                    settings.EnableTimingOnlyMatching
+                        ? "timing-only result requires approval"
+                        : "timing-only matching disabled");
             }
 
             if (result.Status is not (SynchronizationState.AlreadyAligned
@@ -200,7 +247,7 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                     $"automatic status {result.Status} is not applicable");
             }
 
-            if (result.RequiresReview)
+            if (result.RequiresReview && !result.ApprovedForEnforcement)
             {
                 return SynchronizationApplication.Identity(timeline, "automatic result requires review");
             }
@@ -429,4 +476,247 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
     private ManualTimingAdjustment? SafeGetManual(SynchronizationKey key) => GetManual(key);
 
     private SynchronizationResult? SafeGetResult(SynchronizationKey key) => GetResult(key);
+
+    // ---- Wave 2: analysis entry point, approval, invalidation ----
+
+    public async Task<SynchronizationResult> AnalyzeAsync(
+        SynchronizationKey key,
+        Guid itemId,
+        long? runtimeMs,
+        CancellationToken cancellationToken = default)
+    {
+        if (key is null)
+        {
+            throw new ArgumentNullException(nameof(key));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var settings = Settings;
+        var gate = GateFor(settings.BackgroundAnalysisConcurrency);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Invalidate any cached result first so a stale Approved flag never survives a re-run.
+            Invalidate(key);
+
+            var effectiveItemId = itemId != Guid.Empty ? itemId : key.MediaItemId;
+            var subtitleSource = _subtitleSource ?? Api.AngelFinRuntime.SynchronizationSubtitleSource;
+            if (subtitleSource is null)
+            {
+                _warn?.Invoke("synchronization analyze: no local subtitle source wired");
+                return BuildServiceFailure(key, settings, "subtitle source unavailable");
+            }
+
+            var path = ResolveMediaPath(effectiveItemId);
+            var subtitleSet = await subtitleSource.GetAsync(
+                effectiveItemId, path, runtimeMs, settings, cancellationToken).ConfigureAwait(false);
+
+            var document = FindDocument(key.FilterId);
+            if (document is null)
+            {
+                _warn?.Invoke($"synchronization analyze: filter '{key.FilterId}' is not loaded");
+                return BuildServiceFailure(key, settings, "filter not found");
+            }
+
+            var timeline = ResolveTimeline(document, key.EpisodeKey, out var timelineError);
+            if (timeline is null)
+            {
+                return BuildServiceFailure(key, settings, timelineError ?? "episode not found");
+            }
+
+            var cues = subtitleSet?.Cues ?? (IReadOnlyList<SubtitleCue>)Array.Empty<SubtitleCue>();
+            var request = new SynchronizationAnalysisRequest(
+                key,
+                timeline,
+                cues,
+                runtimeMs,
+                SubtitleKey: subtitleSet?.SubtitleKey ?? string.Empty,
+                AudioTrackKey: string.Empty,
+                FileIdentity: string.IsNullOrWhiteSpace(path) ? string.Empty : FileIdentity.Compute(path),
+                LocalRuntimeFingerprint: string.Empty);
+
+            var analyzer = new SynchronizationAnalyzer(_clock);
+            var outcome = analyzer.Analyze(request, settings, cancellationToken);
+
+            try
+            {
+                _store.SaveResult(outcome.Result);
+            }
+            catch (Exception ex)
+            {
+                _warn?.Invoke($"synchronization result save failed ({ex.GetType().Name}: {ex.Message})");
+            }
+
+            return outcome.Result;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _warn?.Invoke($"synchronization analyze failed ({ex.GetType().Name}: {ex.Message})");
+            return BuildServiceFailure(key, Settings, "analysis failed: " + ex.GetType().Name);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public Task<SynchronizationResult?> ApproveAsync(SynchronizationKey key)
+    {
+        if (key is null)
+        {
+            return Task.FromResult<SynchronizationResult?>(null);
+        }
+
+        try
+        {
+            var stored = _store.GetResult(key);
+            if (stored is null)
+            {
+                return Task.FromResult<SynchronizationResult?>(null);
+            }
+
+            stored.ApprovedForEnforcement = true;
+            _store.SaveResult(stored);
+            return Task.FromResult<SynchronizationResult?>(stored);
+        }
+        catch (Exception ex)
+        {
+            _warn?.Invoke($"synchronization approve failed ({ex.GetType().Name}: {ex.Message})");
+            return Task.FromResult<SynchronizationResult?>(null);
+        }
+    }
+
+    public bool Invalidate(SynchronizationKey key)
+    {
+        if (key is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return _store.Invalidate(key);
+        }
+        catch (Exception ex)
+        {
+            _warn?.Invoke($"synchronization invalidate failed ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
+    }
+
+    private static SemaphoreSlim GateFor(int concurrency)
+    {
+        var size = Math.Clamp(concurrency, 1, 4);
+        lock (GateSync)
+        {
+            if (!ConcurrencyGates.TryGetValue(size, out var gate))
+            {
+                gate = new SemaphoreSlim(size, size);
+                ConcurrencyGates[size] = gate;
+            }
+
+            return gate;
+        }
+    }
+
+    private string? ResolveMediaPath(Guid itemId)
+    {
+        if (_pathResolver is null || itemId == Guid.Empty)
+        {
+            return null;
+        }
+
+        try
+        {
+            return _pathResolver(itemId);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static FilterDocument? FindDocument(string? filterId)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filterId) || Api.AngelFinRuntime.Filters is null)
+            {
+                return null;
+            }
+
+            foreach (var loaded in Api.AngelFinRuntime.Filters.LoadFromDirectory().Loaded)
+            {
+                var doc = loaded.Document;
+                if (doc is not null && string.Equals(doc.FilterId, filterId, StringComparison.Ordinal))
+                {
+                    return doc;
+                }
+            }
+        }
+        catch
+        {
+            // Tolerate loader failures (treated as unknown filter).
+        }
+
+        return null;
+    }
+
+    private static FilterDocument? ResolveTimeline(FilterDocument doc, string? episodeKey, out string? error)
+    {
+        error = null;
+        if (doc.Episodes is { Count: > 0 } episodes)
+        {
+            if (string.IsNullOrWhiteSpace(episodeKey))
+            {
+                return EffectiveTimeline.ForEpisode(doc, episodes[0]);
+            }
+
+            foreach (var block in episodes)
+            {
+                if (string.Equals(
+                        SynchronizationKey.EpisodeKeyOf(block),
+                        episodeKey,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return EffectiveTimeline.ForEpisode(doc, block);
+                }
+            }
+
+            error = "episode not found";
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(episodeKey))
+        {
+            error = "episode not found";
+            return null;
+        }
+
+        return doc;
+    }
+
+    private static SynchronizationResult BuildServiceFailure(
+        SynchronizationKey key, SynchronizationSettings settings, string error) => new()
+    {
+        MediaItemId = key.MediaItemId.ToString("D"),
+        MediaSourceId = key.MediaSourceId ?? string.Empty,
+        EpisodeKey = key.EpisodeKey ?? string.Empty,
+        FilterId = key.FilterId ?? string.Empty,
+        RevisionId = key.RevisionId,
+        Status = SynchronizationState.Failed,
+        Method = SynchronizationMethod.None,
+        ScaleFactor = 1.0,
+        RequiresReview = true,
+        AlgorithmVersion = settings.AlgorithmVersion > 0 ? settings.AlgorithmVersion : 1,
+        SettingsVersion = settings.SettingsVersion > 0 ? settings.SettingsVersion : 1,
+        AnalyzedAtUtc = DateTimeOffset.UtcNow,
+        ReviewReason = error
+    };
 }

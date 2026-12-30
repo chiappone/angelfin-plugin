@@ -90,10 +90,28 @@ public class AngelFinPlugin :
         var synchronizationStore = new Synchronization.JsonSynchronizationStore(
             synchronizationDirectory,
             msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+        var synchronizationWarn = new Action<string>(
+            msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+        Func<Guid, string?> syncPathResolver = id =>
+        {
+            try
+            {
+                return libraryManager?.GetItemById(id)?.Path;
+            }
+            catch
+            {
+                return null;
+            }
+        };
+        var synchronizationSubtitleSource = BuildSynchronizationSubtitleSource(
+            Configuration, syncPathResolver, logger, synchronizationWarn);
+        Api.AngelFinRuntime.SynchronizationSubtitleSource = synchronizationSubtitleSource;
         var synchronizationService = new Synchronization.FilterSynchronizationService(
             synchronizationStore,
             settings: null,
-            warn: msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+            warn: synchronizationWarn,
+            subtitleSource: synchronizationSubtitleSource,
+            pathResolver: syncPathResolver);
         Api.AngelFinRuntime.SynchronizationStore = synchronizationStore;
         Api.AngelFinRuntime.SynchronizationService = synchronizationService;
 
@@ -342,6 +360,45 @@ public class AngelFinPlugin :
                 logger.LogWarning(
                     "AngelFin unknown SeekStrategy '{Value}' — falling back to 'auto'", value);
                 return SeekStrategy.Auto;
+        }
+    }
+
+    /// <summary>
+    /// Builds the wave-2 local subtitle source for synchronization analysis:
+    /// embedded text tracks + sidecars via <see cref="Synchronization.JellyfinLocalSubtitleSource"/>,
+    /// plus the subtitlecat acquisition fallback (used only when
+    /// <c>enableSubtitlecatFallbackForSync</c> is set). Never throws.
+    /// </summary>
+    private static Synchronization.JellyfinLocalSubtitleSource BuildSynchronizationSubtitleSource(
+        PluginConfiguration? configuration,
+        Func<Guid, string?> pathResolver,
+        ILogger logger,
+        Action<string> warn)
+    {
+        try
+        {
+            var baseUrl = configuration?.SeekHttpBaseUrl?.TrimEnd('/') ?? string.Empty;
+            var apiKey = configuration?.JellyfinApiKey ?? string.Empty;
+            Generation.Subtitles.IMultiTrackEmbeddedSubtitleProvider? embedded = null;
+            Generation.Subtitles.ISubtitleAcquisitionService? acquisition = null;
+            if (!string.IsNullOrWhiteSpace(baseUrl) && !string.IsNullOrWhiteSpace(apiKey))
+            {
+                var http = new HttpClient();
+                embedded = new Generation.Subtitles.JellyfinEmbeddedSubtitleProvider(http, baseUrl, apiKey, warn);
+                acquisition = new Generation.Subtitles.SubtitleAcquisitionService(
+                    embedded,
+                    new Generation.Subtitles.SubtitlecatClient(http, log: warn),
+                    new Generation.Subtitles.SubtitleAcquisitionOptions(),
+                    warn);
+            }
+
+            return new Synchronization.JellyfinLocalSubtitleSource(embedded, acquisition, pathResolver, warn);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "AngelFin synchronization: subtitle source init failed ({Type})", ex.GetType().Name);
+            return new Synchronization.JellyfinLocalSubtitleSource();
         }
     }
 

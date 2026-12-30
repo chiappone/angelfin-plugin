@@ -87,6 +87,13 @@ public static class AngelFinRuntime
     public static Synchronization.IFilterSynchronizationService? SynchronizationService { get; set; }
 
     /// <summary>
+    /// Wave 2: local subtitle source used by synchronization analysis
+    /// (embedded text tracks, sidecars, optional subtitlecat fallback). Null in
+    /// unit tests / before plugin init; analysis degrades to InsufficientEvidence.
+    /// </summary>
+    public static Synchronization.ILocalSubtitleSource? SynchronizationSubtitleSource { get; set; }
+
+    /// <summary>
     /// Best-effort reconcile after a filter-affecting action (community fetch
     /// deploy, local filter delete, generation draft deploy). Never throws into
     /// the caller; a null service is a no-op.
