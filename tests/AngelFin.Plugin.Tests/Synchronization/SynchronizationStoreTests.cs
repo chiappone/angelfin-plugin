@@ -233,7 +233,7 @@ public sealed class SynchronizationStoreTests : IDisposable
         Assert.False(defaults.EnableDriftCorrection);
         Assert.False(defaults.EnableAudioAnalysis);
         Assert.Equal(30_000, defaults.MaxAutomaticOffsetMs);
-        Assert.Equal(0.01, defaults.MaxAutomaticScaleDelta);
+        Assert.Equal(0.06, defaults.MaxAutomaticScaleDelta);
         Assert.Equal(0.80, defaults.MinConfidence);
         Assert.Equal(1, defaults.BackgroundAnalysisConcurrency);
         Assert.Equal(300_000, defaults.ManualOffsetLimitMs);

@@ -67,10 +67,12 @@ public sealed record DriftStudyResult(
 /// fit over the constant model: deterministic every-5th holdout split,
 /// infinite-weight linear residuals on training data, holdout median residual
 /// ≤ 0.7 × the constant model's and at least 40 ms smaller, anchors present in
-/// all three thirds of the runtime (<c>driftMinAnchorsPerThird</c> each), the
-/// inlier ratio ≥ <c>minInlierRatio</c> and <c>|scale - 1| ≤
-/// maxAutomaticScaleDelta</c>. Otherwise the constant model wins (or the
-/// analyzer falls back to the W2 confidence gates).
+/// all three thirds of the runtime (<c>driftMinAnchorsPerThird</c> each) and
+/// the inlier ratio ≥ <c>minInlierRatio</c>. <c>maxAutomaticScaleDelta</c> is
+/// an automatic-application limit in the service, NOT an analysis-validity
+/// gate, so PAL / 25→24 speed differences stay valid linear models.
+/// Otherwise the constant model wins (or the analyzer falls back to the W2
+/// confidence gates).
 /// </summary>
 public static class DriftEstimator
 {
@@ -253,11 +255,6 @@ public static class DriftEstimator
                 || trainingFit.Scale > TimelineTransformer.MaxScaleFactor)
             {
                 AddUnique(linearFailed, "scaleOutOfBounds");
-            }
-
-            if (Math.Abs(trainingFit.Scale - 1.0) > settings.MaxAutomaticScaleDelta)
-            {
-                AddUnique(linearFailed, "maxAutomaticScaleDelta");
             }
 
             // Material holdout improvement over the constant model.

@@ -7,7 +7,7 @@ namespace AngelFin.Plugin.Tests.Synchronization;
 
 public sealed class DriftEstimatorTests
 {
-    private static SynchronizationSettings Settings(double maxScaleDelta = 0.01) =>
+    private static SynchronizationSettings Settings(double maxScaleDelta = 0.06) =>
         new SynchronizationSettings { MaxAutomaticScaleDelta = maxScaleDelta }.Clamp();
 
     private static readonly double Ratio24Over23976 = 24000.0 / 1001.0 / 24.0;
@@ -35,11 +35,11 @@ public sealed class DriftEstimatorTests
         var anchors = SynchronizationWave3Fixtures.AnchorsForScale(24.0 / (24000.0 / 1001.0), 0);
 
         var study = DriftEstimator.Evaluate(
-            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings(maxScaleDelta: 0.02));
+            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings());
 
         Assert.True(study.LinearWins, string.Join(",", study.FailedGates));
         Assert.Equal("24 / (24000/1001)", study.Linear.SnappedRatioName);
-        Assert.InRange(study.Linear.Scale, 1.0008, 1.0012);
+        Assert.Equal(24.0 / (24000.0 / 1001.0), study.Linear.Scale, 9);
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public sealed class DriftEstimatorTests
         var anchors = SynchronizationWave3Fixtures.AnchorsForScale(Ratio24Over25, 0);
 
         var study = DriftEstimator.Evaluate(
-            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings(maxScaleDelta: 0.1));
+            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings());
 
         Assert.True(study.LinearWins, string.Join(",", study.FailedGates));
         Assert.Equal("24 / 25", study.Linear.SnappedRatioName);
@@ -61,7 +61,7 @@ public sealed class DriftEstimatorTests
         var anchors = SynchronizationWave3Fixtures.AnchorsForScale(Ratio25Over23976, 0);
 
         var study = DriftEstimator.Evaluate(
-            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings(maxScaleDelta: 0.1));
+            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings());
 
         Assert.True(study.LinearWins, string.Join(",", study.FailedGates));
         Assert.Equal("25 / (24000/1001)", study.Linear.SnappedRatioName);
@@ -74,7 +74,7 @@ public sealed class DriftEstimatorTests
         var anchors = SynchronizationWave3Fixtures.AnchorsForScale(Ratio23976Over25, 0);
 
         var study = DriftEstimator.Evaluate(
-            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings(maxScaleDelta: 0.1));
+            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings());
 
         Assert.True(study.LinearWins, string.Join(",", study.FailedGates));
         Assert.Equal("(24000/1001) / 25", study.Linear.SnappedRatioName);
@@ -87,7 +87,7 @@ public sealed class DriftEstimatorTests
         var anchors = SynchronizationWave3Fixtures.AnchorsForScale(Ratio25Over23976, 2400);
 
         var study = DriftEstimator.Evaluate(
-            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings(maxScaleDelta: 0.1));
+            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings());
 
         Assert.True(study.LinearWins, string.Join(",", study.FailedGates));
         Assert.Equal(Ratio25Over23976, study.Linear.Scale, 10);
@@ -196,13 +196,28 @@ public sealed class DriftEstimatorTests
     }
 
     [Fact]
-    public void ScaleDeltaGate_RejectsPalAtDefaultSetting()
+    public void PalAtDefaultSetting_IsValidLinearDrift_WithSnappedRatio()
     {
         var anchors = SynchronizationWave3Fixtures.AnchorsForScale(Ratio25Over23976, 0);
 
         var study = DriftEstimator.Evaluate(anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings());
 
-        Assert.False(study.LinearWins);
-        Assert.Contains("maxAutomaticScaleDelta", study.FailedGates);
+        // maxAutomaticScaleDelta (default 0.06) is an application limit only,
+        // not an analysis-validity gate: PAL is a valid linear model.
+        Assert.True(study.LinearWins, string.Join(",", study.FailedGates));
+        Assert.Equal("25 / (24000/1001)", study.Linear.SnappedRatioName);
+        Assert.Equal(Ratio25Over23976, study.Linear.Scale, 10);
+    }
+
+    [Fact]
+    public void MaxAutomaticScaleDelta_DoesNotGateLinearValidity()
+    {
+        var anchors = SynchronizationWave3Fixtures.AnchorsForScale(Ratio25Over23976, 0);
+
+        var study = DriftEstimator.Evaluate(
+            anchors, SynchronizationWave3Fixtures.RuntimeMs, Settings(maxScaleDelta: 0.001));
+
+        Assert.True(study.LinearWins, string.Join(",", study.FailedGates));
+        Assert.DoesNotContain("maxAutomaticScaleDelta", study.FailedGates);
     }
 }

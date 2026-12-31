@@ -173,7 +173,8 @@ move filter events **later**; precision is 1 ms.
      `report-only: automatic correction <offset> ms not applied`;
    - gates: status ∈ {AlreadyAligned, ConstantOffset, LinearDrift}, not
      `RequiresReview`, confidence ≥ `MinConfidence`, |offset| ≤
-     `MaxAutomaticOffsetMs`, |scale − 1| ≤ `MaxAutomaticScaleDelta`, scaled result
+     `MaxAutomaticOffsetMs`, |scale − 1| ≤ `MaxAutomaticScaleDelta` (automatic
+     application limit only — never an analysis-validity gate), scaled result
      requires `EnableDriftCorrection`, runtime freshness ≤ 1500 ms;
    - `AlreadyAligned` ⇒ `Applied = false` but `State = AlreadyAligned` (no copy).
 4. Else identity (`State = NotAnalyzed`).
@@ -221,7 +222,7 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 | `enableDriftCorrection` | false | allow linear scale corrections (W3) |
 | `enableAudioAnalysis` | false | optional audio provider (W5) |
 | `maxAutomaticOffsetMs` | 30000 | reject automatic offsets beyond this |
-| `maxAutomaticScaleDelta` | 0.01 | reject automatic \|scaleFactor−1\| beyond this |
+| `maxAutomaticScaleDelta` | 0.06 | automatic-application limit only: reject applying \|scaleFactor−1\| beyond this (not an analysis-validity gate) |
 | `minConfidence` | 0.80 | minimum automatic confidence to apply |
 | `backgroundAnalysisConcurrency` | 1 | scheduled analysis worker concurrency (W3) |
 | `manualOffsetLimitMs` | 300000 | sanity bound for manual numeric entry |
@@ -530,8 +531,10 @@ every-5th-anchor holdout split used by W2):
 2. Linear wins only when: training inlier ratio ≥ `minInlierRatio`; linear holdout
    median residual ≤ 0.7 × constant holdout median residual **and** at least 40 ms
    smaller; anchors cover all three runtime thirds with ≥ `driftMinAnchorsPerThird`
-   each; `|scale - 1| ≤ maxAutomaticScaleDelta`; holdout coverage gate passes when
-   ≥ 3 holdout anchors. Snapped models must pass the same gates against constant.
+   each; holdout coverage gate passes when ≥ 3 holdout anchors. Snapped models must
+   pass the same gates against constant. `maxAutomaticScaleDelta` (default 0.06) is
+   NOT an analysis-validity gate: it only limits automatic playback application, so
+   PAL 25/23.976 and 25↔24 speed differences remain valid `LinearDrift` models.
 3. Otherwise constant is selected — and if the W2 confidence gates fail, status falls
    back to `LowConfidence` / `InsufficientEvidence` with failed reasons recorded.
 4. A linear win yields `SynchronizationState.LinearDrift` with `ScaleFactor`/`OffsetMs`

@@ -30,7 +30,7 @@ public sealed class SynchronizationSettings
     public long MaxAutomaticOffsetMs { get; set; } = 30_000;
 
     [JsonPropertyName("maxAutomaticScaleDelta")]
-    public double MaxAutomaticScaleDelta { get; set; } = 0.01;
+    public double MaxAutomaticScaleDelta { get; set; } = 0.06;
 
     [JsonPropertyName("minConfidence")]
     public double MinConfidence { get; set; } = 0.80;
