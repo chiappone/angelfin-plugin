@@ -12,7 +12,10 @@ using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Security;
+using AngelFin.Plugin.Synchronization;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -304,6 +307,10 @@ public sealed class AngelFinCommunityController : ControllerBase
             // A freshly deployed filter can make items ready: best-effort tagline reconcile.
             AngelFinRuntime.ReconcileTaglinesBestEffort();
 
+            // Wave 3: auto-analyze on download (opt-in) — enqueue the deployed
+            // filter for its local media candidates, bounded and best-effort.
+            EnqueueAutoAnalyzeBestEffort(filterId!, doc, inventory);
+
             var fitNote = LibraryFitNote(LibraryFitEvaluator.Evaluate(doc, inventory));
             if (fitNote is not null)
             {
@@ -319,6 +326,63 @@ public sealed class AngelFinCommunityController : ControllerBase
             return new CommunityFetchOutcome(false,
                 $"Could not write the fetched document: {ex.Message}",
                 FilterId: filterId, RevisionId: latest.RevisionId, Status: latest.Status, ETag: latest.ETag);
+        }
+    }
+
+    private void EnqueueAutoAnalyzeBestEffort(
+        string filterId,
+        FilterDocument doc,
+        LibraryInventorySnapshot? inventory)
+    {
+        try
+        {
+            var settings = AngelFinRuntime.SynchronizationService?.Settings
+                ?? AngelFinRuntime.SynchronizationStore?.LoadSettings();
+            if (settings is null || !settings.AutoAnalyzeOnDownload)
+            {
+                return;
+            }
+
+            var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+            if (queue is null)
+            {
+                return;
+            }
+
+            var libraryManager = HttpContext?.RequestServices?.GetService(typeof(ILibraryManager)) as ILibraryManager;
+            var candidates = SynchronizationMediaCandidates.Resolve(
+                doc, inventory, libraryManager, SynchronizationMediaCandidates.MaxCandidates);
+            var enqueued = 0;
+            foreach (var candidate in candidates)
+            {
+                var key = new SynchronizationKey(
+                    candidate.ItemId,
+                    candidate.MediaSourceId ?? string.Empty,
+                    candidate.EpisodeKey ?? string.Empty,
+                    filterId,
+                    doc.RevisionId);
+                if (queue.Enqueue(key, "auto-analyze-on-download"))
+                {
+                    enqueued++;
+                }
+            }
+
+            if (enqueued > 0)
+            {
+                try
+                {
+                    var taskManager = HttpContext?.RequestServices?.GetService(typeof(ITaskManager)) as ITaskManager;
+                    taskManager?.QueueScheduledTask<Scheduling.SynchronizationAnalysisJellyfinTask>();
+                }
+                catch
+                {
+                    // Fail-open: the task interval trigger picks the queue up later.
+                }
+            }
+        }
+        catch
+        {
+            // Auto-analyze is best-effort — never fail or block a deploy.
         }
     }
 

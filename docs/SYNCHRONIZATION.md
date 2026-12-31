@@ -1,9 +1,10 @@
-# AngelFin Filter Synchronization (Waves 1–2 — manual timing + subtitle-anchor analysis)
+# AngelFin Filter Synchronization (Waves 1–3 — manual timing, subtitle-anchor analysis, drift/edition detection)
 
-> Scope: Wave 1 (spec Priority 1) manual timing correction plus Wave 2 (spec Priority 2)
-> subtitle-anchor synchronization analysis. Later waves (W3–W5) add linear drift
-> estimation, edition-change detection, the scheduled analysis task, timing fingerprints
-> and optional audio analysis on top of these interfaces.
+> Scope: Wave 1 (spec Priority 1) manual timing correction, Wave 2 (spec Priority 2)
+> subtitle-anchor synchronization analysis, and Wave 3 (spec Priority 3) linear drift
+> estimation, edition-change detection, the scheduled analysis task and automation
+> settings. Later waves (W4–W5) add timing fingerprints, optional audio analysis and
+> benchmark tooling on top of these interfaces.
 
 ## Goals and constraints
 
@@ -46,6 +47,10 @@ Pure engines live in `src/AngelFin.Plugin/Synchronization/` and carry **no
 | `SynchronizationAnalysisModels.cs` | Wave 2: request/outcome/anchor/match/estimate/confidence records |
 | `ILocalSubtitleSource.cs` | Wave 2: pure local subtitle acquisition contract + `LocalSubtitleSet` |
 | `JellyfinLocalSubtitleSource.cs` | Wave 2: embedded tracks + sidecars + optional subtitlecat fallback adapter |
+| `DriftEstimator.cs` | Wave 3: constant-vs-linear drift study, robust weighted least-squares fit, known-ratio snapping hints, deterministic holdout model selection |
+| `EditionChangeDetector.cs` | Wave 3: piecewise-constant change-point detection, jump location/delta, near-end note, piecewise holdout validation |
+| `SynchronizationAnalysisQueue.cs` | Wave 3: persistent resumable cancellable queue (`analysis-queue.json`) + stats store (`analysis-stats.json`) |
+| `SynchronizationAnalysisTask.cs` | Wave 3: Jellyfin-agnostic scheduled task `AngelFin — Analyze Filter Timing` (bounded concurrency, progress, stats) |
 
 Jellyfin-touching adapters live outside the Synchronization namespace:
 
@@ -56,7 +61,15 @@ Jellyfin-touching adapters live outside the Synchronization namespace:
   (bindings, title, audio) keeps the pre-sync timeline.
 - `src/AngelFin.Plugin/Api/AngelFinSynchronizationController.cs` — the API surface
   (panel fragment, status, media candidates, manual set/reset, disable toggle,
-  preview, settings).
+  preview, settings, queue control/scan endpoints).
+- `src/AngelFin.Plugin/Api/SynchronizationMediaCandidates.cs` — shared bounded
+  local-media candidate resolver (TMDB movie / v3 episode matching; ≤ 50 rows).
+- `src/AngelFin.Plugin/Scheduling/SynchronizationAnalysisJellyfinTask.cs` — concrete
+  `ScheduledTaskAdapter` shell registered in `AngelFinServiceRegistrator`
+  (`AddAngelFinScheduledTask<SynchronizationAnalysisTask>` + queue/stats singletons).
+- `src/AngelFin.Plugin/Api/AngelFinCommunityController.cs` — best-effort
+  `autoAnalyzeOnDownload` hook after a successful Community deploy (bounded to 50
+  candidates, never blocks or fails the fetch).
 
 ### Pipeline placement
 
@@ -84,6 +97,8 @@ Layout under `DataPath/angelfin/synchronization/`:
 settings.json                       SynchronizationSettings
 results/<storageKey>.json           one SynchronizationResult per file
 manual/<storageKey>.json            one ManualTimingAdjustment per file
+analysis-queue.json                 persistent analysis queue + paused flag
+analysis-stats.json                 cumulative + last-run summary statistics
 ```
 
 ### Lookup identity
@@ -118,8 +133,11 @@ manual/<storageKey>.json            one ManualTimingAdjustment per file
   `status`, `method`, `offsetMs`, `scaleFactor`, `confidence`, `matchedAnchors`,
   `totalAnchors`, `medianResidualMs`, `p95ResidualMs`, `temporalCoverage`,
   `requiresReview`, `manualOverrideMs`, `algorithmVersion`, `analyzedAtUtc`,
-  `settingsVersion`, `reviewReason`, `diagnosticsJson`; and the manual-record
-  fields). `status`/`method` serialize as the enum **name** strings.
+  `settingsVersion`, `reviewReason`, `diagnosticsJson`, `approvedForEnforcement`,
+  and the additive Wave-3 discontinuity fields `discontinuityReferenceMs`,
+  `discontinuityLocalMs`, `discontinuityDeltaMs`, `discontinuitySegmentCount`; and
+  the manual-record fields). `status`/`method` serialize as the enum **name**
+  strings.
 - Tolerant loading: corrupt/unreadable files are treated as absent with a warning,
   never an exception. Writes are atomic (`<file>.tmp` then overwrite move) and
   swallow IO errors with a warning.
@@ -210,9 +228,27 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 | `excessiveClippingEntryRatio` | 0.10 | fraction of clipped/dropped entries that flags review |
 | `algorithmVersion` | 1 | written into results |
 | `settingsVersion` | 1 | bump invalidates cached results |
+| `minMatchedAnchors` | 10 | W2: matched anchors gate |
+| `minTemporalCoverage` | 0.60 | W2: inlier local span / runtime gate |
+| `minInlierRatio` | 0.80 | W2: inlier ratio gate (also linear training inlier ratio gate) |
+| `maxMedianResidualMs` | 200 | W2: median residual gate |
+| `maxP95ResidualMs` | 500 | W2: p95 residual gate |
+| `minHoldoutCoverage` | 0.60 | W2/W3: held-out coverage gate |
+| `alreadyAlignedToleranceMs` | 50 | W2: `|offset| ≤` ⇒ AlreadyAligned |
+| `minInlierToleranceMs` / `maxInlierToleranceMs` | 150 / 400 | W2: consensus tolerance clamp |
+| `enableTimingOnlyMatching` | false | W2: allow timing-only fallback |
+| `enableSubtitlecatFallbackForSync` | false | W2: allow network subtitle fallback |
+| `driftMinAnchorsPerThird` | 2 | W3: minimum anchors in each runtime third for linear selection (clamp 0..100) |
+| `editionChangeMinJumpMs` | 1500 | W3: minimum segment-median jump / complexity penalty basis (clamp 100..60000) |
+| `editionChangeMinAnchorsPerSegment` | 4 | W3: minimum anchors per piecewise segment (clamp 2..100) |
+| `editionChangeMinSegments` | 2 | W3: minimum accepted segments + recursion bound (`+4`, max 10; clamp 2..10) |
+| `driftSnapTolerance` | 0.0008 | W3: ± scale tolerance for known frame-rate ratio snapping hints (clamp 0..0.01) |
+| `timingOnlyMaxConfidence` | 0.60 | W3: timing-only confidence cap (clamp 0..1) |
 
 `Clamp()` sanitizes: offsets ≥ 0, scale delta 0..0.5, confidence 0..1, concurrency
-1..4, manual limit 0..3,600,000, clipping ratio 0..1, versions ≥ 1.
+1..4, manual limit 0..3,600,000, clipping ratio 0..1, versions ≥ 1, analysis gates
+(MinMatchedAnchors 1..1000, coverage/ratios 0..1, residuals ≥ 0, tolerances ≥ 0 with
+max ≥ min), Wave-3 fields per the table above.
 
 ## API surface (`AngelFin/synchronization`, administrator-only)
 
@@ -226,6 +262,11 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 | POST | `/AngelFin/synchronization/disable` | toggle per-record disable flag (`{ ok, manual }`) |
 | GET | `/AngelFin/synchronization/preview` | summary + ≤ 12 original/adjusted sample entries |
 | GET/POST | `/AngelFin/synchronization/settings` | read / partial update + `Clamp()` |
+| GET | `/AngelFin/synchronization/queue` | JSON `{ ok, paused, autoAnalyzeOnDownload, counts {queued,running,done,failed,canceled,total}, stats }` |
+| POST | `/AngelFin/synchronization/queue/pause` | persist `paused = true` (`{ ok, paused }`) |
+| POST | `/AngelFin/synchronization/queue/resume` | persist `paused = false` (`{ ok, paused }`) |
+| POST | `/AngelFin/synchronization/queue/cancel` | clear pending Queued entries only (`{ ok, canceled }`) |
+| POST | `/AngelFin/synchronization/queue/scan` | enqueue up to `limit` (default 25, max 200) unprocessed loaded filter × local media candidates (`{ ok, enqueued }`); kicks the task when > 0 |
 
 All handlers accept form or JSON bodies where applicable, resolve services null-safely,
 swallow failures as empty/error JSON, and require `Policies.RequiresElevation` (the
@@ -246,7 +287,19 @@ plugin's global authorization convention applies too).
 - Panel content: `Automatic Synchronization` heading, summary rows (Status, Method,
   Timing adjustment, Speed adjustment, Matched anchors, Median error, Edition
   differences), `Not analyzed yet` when no analysis exists, manual controls, and an
-  expandable `Diagnostic details` block.
+  expandable `Diagnostic details` block. For `PossibleDifferentEdition` a warning
+  line renders (`warning: possible different edition — automatic correction withheld;
+  detected a 45.4 s timing change near 01:04:00`) and Edition differences reads
+  `Possible different edition (Δ 45.4 s near 01:04:00)`.
+- Panel queue block (`Background analysis`): queue counts + last-run summary line,
+  plus `Pause analysis`, `Resume analysis`, `Cancel pending` and `Analyze unprocessed
+  filters` buttons (`data-af-queue-action`, delegated in `bindSync`).
+- Timing settings section hosts the admin `Filter synchronization` block with an input
+  for every synchronization setting (`afSyncCfg-<camelCaseKey>` ids), its OWN
+  `Save synchronization settings` button posting JSON to
+  `POST /AngelFin/synchronization/settings` (no PluginConfiguration/footer involvement),
+  and a report-only helper line. No new nav section: nav order stays connection →
+  dashboard → enforcement → timing → categories → generation → users → advanced.
 - CSS lives in `AngelFinDashboard.css` and is mirrored inside the settings page's
   embedded `<style>` block scoped under `#AngelFinSettingsPage .af-embed`.
 
@@ -416,19 +469,160 @@ but not the numeric gates: status, confidence, offset, scale, drift, freshness);
 
 ### Wave 2 limitations (documented honestly)
 
-- Linear drift (23.976 ↔ 24 fps, PAL speedup) is NOT modeled yet: a pure linear drift
-  is intentionally NOT reported as a high-confidence ConstantOffset (gates fail ⇒
-  LowConfidence/InsufficientEvidence) and is never auto-applied. Drift/edition-change
-  detection is W3.
-- A single constant offset cannot sync different cuts: edition differences and
-  discontinuities are reported as not modeled in W2.
+- Linear drift and edition differences were not modeled in W2; Wave 3 below models
+  both (drift model selection under the scale-delta gate; edition changes detected
+  review-only).
 - Subtitle-vs-audio alignment precision is ~±150 ms (mkv-offset's documented limit);
   the 150 ms minimum consensus tolerance accounts for it.
-- A cut in the last ~12 % of a film can go unnoticed with a single offset (mkv-offset
-  limitation); anchors are held out for validation but no discontinuity detection runs.
+- A cut in the last ~12 % of a film can be missed by a single offset; Wave 3 detects
+  it explicitly when enough anchors fall in the final 12 % (see below).
 - Analysis is synchronous per request in W2 (bounded by a 120 s endpoint timeout);
-  the scheduled task arrives in W3.
-- Timing-only matches are capped at 0.6 confidence and report-only until approved.
+  Wave 3 adds the scheduled queue.
+- Timing-only matches are capped by `timingOnlyMaxConfidence` (default 0.6) and
+  report-only until approved.
+
+## Wave 3 — drift, edition detection, scheduled task and automation settings
+
+### Drift model and estimation (`DriftEstimator`)
+
+Model: `localMs = referenceMs * scaleFactor + offsetMs` applied to both start and end
+of every entry by `TimelineTransformer` (double arithmetic, `AwayFromZero` rounded once
+at the end). Input: ordered matched anchor pairs
+`(ReferenceAnchorMs, LocalMs, Weight)` plus runtime and settings.
+
+- **Constant hypothesis:** weighted median of `LocalMs - ReferenceAnchorMs` (the W2
+  `OffsetEstimator` path).
+- **Linear hypothesis:** weighted least-squares line through `x = ReferenceAnchorMs`,
+  `y = LocalMs - ReferenceAnchorMs = (scale - 1) * x + offset`; slope
+  `s = cov_w(x,y) / var_w(x)`, intercept `o = wmean(y) - s * wmean(x)`,
+  `scale = 1 + s`. Rejected when weighted variance `var_w(x) < 1.0`, the fitted scale
+  is outside `[TimelineTransformer.MinScaleFactor, MaxScaleFactor]`, the fit is
+  ill-conditioned (`|scale - 1| < 1e-9`), or after up-to-3 residual-trim iterations
+  fewer than 3 inliers remain (decoy anchors are trimmed using the W2 consensus
+  tolerance formula).
+- **Known frame-rate ratio hints (never evidence override):** when the fitted scale is
+  within `driftSnapTolerance` (default ±0.0008) of a rational ratio, the exact ratio
+  replaces `scale` and `offset` is recomputed as the weighted median of
+  `LocalMs - round(ReferenceAnchorMs * scale)`. The ratio name is recorded in
+  diagnostics (`drift.snappedRatio`). `timeline.Edition.FrameRate` (and runtime
+  differences) are diagnostics only.
+
+| ratio name | exact value |
+|---|---|
+| `(24000/1001) / 24` | 23.976/24 |
+| `24 / (24000/1001)` | 24/23.976 |
+| `25 / (24000/1001)` | PAL 25/23.976 |
+| `(24000/1001) / 25` | inverse PAL |
+| `25 / 24` | 25/24 |
+| `24 / 25` | 24/25 |
+| `30 / (24000/1001)` | 30/23.976 |
+| `(24000/1001) / 30` | inverse |
+| `30 / (30000/1001)` | 30/29.97 |
+| `(30000/1001) / 30` | inverse |
+| `25 / (30000/1001)` | 25/29.97 |
+| `(30000/1001) / 25` | inverse |
+
+**Model-selection decision order and gates** (fair comparison on the same deterministic
+every-5th-anchor holdout split used by W2):
+
+1. Fit constant and linear models on the training 80 %; measure the holdout median
+   residual on held-out anchors (standard median, average of middle values).
+2. Linear wins only when: training inlier ratio ≥ `minInlierRatio`; linear holdout
+   median residual ≤ 0.7 × constant holdout median residual **and** at least 40 ms
+   smaller; anchors cover all three runtime thirds with ≥ `driftMinAnchorsPerThird`
+   each; `|scale - 1| ≤ maxAutomaticScaleDelta`; holdout coverage gate passes when
+   ≥ 3 holdout anchors. Snapped models must pass the same gates against constant.
+3. Otherwise constant is selected — and if the W2 confidence gates fail, status falls
+   back to `LowConfidence` / `InsufficientEvidence` with failed reasons recorded.
+4. A linear win yields `SynchronizationState.LinearDrift` with `ScaleFactor`/`OffsetMs`
+   from the linear fit and confidence recomputed from linear residuals/coverage;
+   `enableDriftCorrection` gates playback application (see precedence), not analysis.
+
+### Edition-change detection (`EditionChangeDetector`)
+
+Run after constant/linear fitting on the ordered matched anchors with per-anchor
+offsets `d_i = LocalMs - ReferenceAnchorMs`:
+
+- **Piecewise-constant change points:** for every split with ≥
+  `editionChangeMinAnchorsPerSegment` anchors on each side, fit each segment's weighted
+  median offset and score the within-segment weighted median-absolute-residual sum plus
+  a complexity penalty of `0.5 × editionChangeMinJumpMs` per extra segment. Accept the
+  best split while improvement > penalty AND the two medians differ by ≥
+  `editionChangeMinJumpMs` (abrupt jumps: deleted/extended scenes, alternate cuts,
+  inserted content). Recurse greedily while more segments are accepted, bounded by
+  `editionChangeMinSegments + 4` (max 10).
+- **Classification order (documented in code):** linear drift first; a smooth drift's
+  piecewise approximation cannot materially beat the linear holdout residual, so
+  `LinearDrift` is preferred. A discontinuity is classified
+  `SynchronizationState.PossibleDifferentEdition` only when a piecewise model fitted on
+  the training split materially beats **both** constant and linear on the shared
+  holdout split (median residual ≤ 0.7× and ≥ 40 ms better) and at least one segment's
+  global-model median residual exceeds `maxMedianResidualMs`.
+- **Result:** `RequiresReview = true`, never auto-applied (`PossibleDifferentEdition` is
+  not in the apply status set); `ReviewReason =
+  "abrupt timing change near HH:MM:SS (Δ x.y s) — possible different edition"` (plus a
+  near-end note). Approximate location/delta are stored on the additive model fields
+  `DiscontinuityReferenceMs`, `DiscontinuityLocalMs`, `DiscontinuityDeltaMs`,
+  `DiscontinuitySegmentCount` (camelCase JSON) and in `DiagnosticsJson` as
+  `editionChange: { referenceMs, localMs, deltaMs, segmentOffsetsMs,
+  segmentAnchorCounts }` (numeric only, no text). The boundary is the midpoint between
+  the last reference anchor of the left segment and the first of the right segment.
+- **Near-end case:** splits whose second segment lies wholly after 88 % of the runtime
+  are considered (still meeting the per-segment anchor minimum) and flagged with
+  `NearEnd` + a note in `ReviewReason` ("timing change in the final 12% of the
+  runtime").
+- **Limitations:** piecewise enforcement is NOT implemented yet — the data model stores
+  the detection for future piecewise sync; a single offset cannot sync different cuts.
+  Subtitle-vs-audio precision remains ~±150 ms; cuts with fewer than
+  `editionChangeMinAnchorsPerSegment` anchors on one side are not flagged.
+
+### Scheduled task and queue (`SynchronizationAnalysisQueue`, `SynchronizationAnalysisTask`)
+
+- **Queue file:** `DataPath/angelfin/synchronization/analysis-queue.json` (atomic
+  write, tolerant load, `paused` flag). Entry fields: key fields (`mediaItemId`,
+  `mediaSourceId`, `episodeKey`, `filterId`, `revisionId`), `state` (`Queued`,
+  `Running`, `Done`, `Failed`, `Canceled`), `enqueuedAtUtc`, `startedAtUtc`,
+  `finishedAtUtc`, `attempts`, `lastError`, `reason`. No media paths or subtitle text
+  are stored.
+- **Operations:** `Enqueue(key, reason, explicitReanalyze)` dedupes by key; Failed
+  entries may be re-queued until 3 attempts, then only an explicit reanalyze re-queues
+  them; Done entries re-enqueue only on explicit reanalyze; Canceled re-enqueues;
+  `DequeueNext` claims atomically; `Complete`/`Fail`/`Requeue`; `CancelAll` cancels
+  pending Queued only; `RequireResumeAfterRestart` turns crash-left Running entries
+  back to Queued without incrementing attempts.
+- **Task:** `AngelFin — Analyze Filter Timing` (key `angelfin-sync-analyze`, category
+  `AngelFin`), interval trigger every 30 minutes (no startup enqueue; startup/resume
+  only reclaims crash-left Running entries). No-op when `enabled == false` or paused.
+  Drains with concurrency `backgroundAnalysisConcurrency` via `SemaphoreSlim`; each
+  item calls `AnalyzeAsync(key, itemId, runtimeMs: null, ct)` (the service resolves the
+  local subtitle via `ILocalSubtitleSource` and the local runtime from the library);
+  cancellation re-queues the claimed entry and stops cleanly; coarse `0..100` progress
+  is reported to Jellyfin and `PluginTaskProgressRegistry` via the adapter.
+- **Stats:** `analysis-stats.json` with `lastRunAtUtc`, cumulative `analyzedTotal`,
+  `aligned`, `constantOffset`, `linearDrift`, `needsReview`, `insufficientEvidence`,
+  `failed`, `medianResidualMs`, `p95ResidualMs`, `averageProcessingMs`,
+  `peakWorkingSetMb` (best effort, null when unavailable), and a `lastRun` per-run
+  counter block.
+- **Auto-analyze on download:** opt-in setting; after a successful Community fetch
+  deploy the affected filter's local media candidates (bounded ≤ 50, resolver shared
+  with the controller) are enqueued best-effort; never blocks or fails the fetch.
+  Generation-runner draft deploy hook is not wired in W3 (follow-up).
+- **On-demand backlog:** `POST /AngelFin/synchronization/queue/scan` enqueues up to
+  `limit` (default 25, max 200) loaded filters × local candidates lacking a current
+  result for the current algorithm/settings version and lacking a queue entry, then
+  kicks the task. Nothing is auto-enqueued at install/upgrade.
+- **Performance constraints:** no audio/video decoding; subtitles parsed once per item
+  by the analyzer; cue lists released after each item; default concurrency 1; idle
+  priority and serialization come from `ScheduledTaskAdapter`.
+
+### Wave 3 settings UI
+
+The admin `Filter synchronization` block lives inside the Timing settings section with
+its own Save button posting JSON to `POST /AngelFin/synchronization/settings`
+(fields listed in the Settings table; ids `afSyncCfg-<camelCaseKey>`). Defaults read as
+report-only; the helper line states automatic corrections are analyzed but not applied
+until report-only is disabled and high-confidence auto-apply is enabled. All values are
+clamped server-side; the dashboard panel shows the edition warning and queue controls.
 
 ## Wave 1 scope vs remaining phases
 
@@ -440,8 +634,11 @@ but not the numeric gates: status, confidence, offset, scale, drift, freshness);
   local subtitle source adapter, robust constant-offset estimation, confidence
   scoring, cache persistence/invalidation, report-only diagnostics, analyze/approve/
   reanalyze endpoints, wired dashboard buttons, adversarial synthetic fixtures.
-- **W3:** linear drift estimation/model selection, edition-change detection, scheduled
-  analysis task, automation settings UI, `EnableDriftCorrection` behavior.
+- **W3 (done):** linear drift estimation + model selection, known-ratio snapping
+  hints, edition-change detection (review-only, discontinuity fields), scheduled
+  analysis task `AngelFin — Analyze Filter Timing` with persistent resumable
+  cancellable queue + stats, auto-analyze-on-download hook, bounded queue scan action,
+  pause/resume/cancel endpoints, Wave-3 settings + admin settings UI block.
 - **W4:** timing fingerprints in filter documents + generation pipeline + Community
   contract.
 - **W5:** optional audio provider, audio-based subtitle validation, benchmark tooling,

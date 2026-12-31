@@ -141,6 +141,55 @@ public sealed class AngelFinServiceRegistrator : IPluginServiceRegistrator
             return source;
         });
 
+        serviceCollection.AddSingleton<Synchronization.SynchronizationAnalysisQueue>(sp =>
+        {
+            if (Api.AngelFinRuntime.SynchronizationAnalysisQueue is { } existing)
+            {
+                return existing;
+            }
+
+            var logger = sp.GetRequiredService<ILogger<AngelFinPlugin>>();
+            var warn = new Action<string>(
+                msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+            var directory = Path.Combine(
+                sp.GetRequiredService<IServerApplicationPaths>().DataPath,
+                "angelfin",
+                "synchronization");
+            var queue = new Synchronization.SynchronizationAnalysisQueue(directory, warn);
+            Api.AngelFinRuntime.SynchronizationAnalysisQueue = queue;
+            return queue;
+        });
+        serviceCollection.AddSingleton<Synchronization.SynchronizationAnalysisStatsStore>(sp =>
+        {
+            if (Api.AngelFinRuntime.SynchronizationAnalysisStats is { } existing)
+            {
+                return existing;
+            }
+
+            var logger = sp.GetRequiredService<ILogger<AngelFinPlugin>>();
+            var warn = new Action<string>(
+                msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+            var directory = Path.Combine(
+                sp.GetRequiredService<IServerApplicationPaths>().DataPath,
+                "angelfin",
+                "synchronization");
+            var store = new Synchronization.SynchronizationAnalysisStatsStore(directory, warn);
+            Api.AngelFinRuntime.SynchronizationAnalysisStats = store;
+            return store;
+        });
+        serviceCollection.AddSingleton<Synchronization.SynchronizationAnalysisTask>(sp =>
+        {
+            var warn = new Action<string>(
+                msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
+                    "AngelFin synchronization: {Message}", msg));
+            return new Synchronization.SynchronizationAnalysisTask(
+                sp.GetRequiredService<Synchronization.SynchronizationAnalysisQueue>(),
+                Api.AngelFinRuntime.SynchronizationService,
+                sp.GetRequiredService<Synchronization.SynchronizationAnalysisStatsStore>(),
+                warn);
+        });
+        serviceCollection.AddAngelFinScheduledTask<Synchronization.SynchronizationAnalysisTask>();
+
         serviceCollection.AddAngelFinGenerationRunner(
             sp => Path.Combine(
                 sp.GetRequiredService<IServerApplicationPaths>().DataPath,

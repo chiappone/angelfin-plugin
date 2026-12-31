@@ -94,6 +94,19 @@ public static class AngelFinRuntime
     public static Synchronization.ILocalSubtitleSource? SynchronizationSubtitleSource { get; set; }
 
     /// <summary>
+    /// Wave 3: persistent synchronization-analysis queue under
+    /// <c>DataPath/angelfin/synchronization/analysis-queue.json</c>. Null in
+    /// unit tests that do not configure it; consumers treat null as idle.
+    /// </summary>
+    public static Synchronization.SynchronizationAnalysisQueue? SynchronizationAnalysisQueue { get; set; }
+
+    /// <summary>
+    /// Wave 3: persistent summary statistics store
+    /// (<c>analysis-stats.json</c>). Null in unit tests / before plugin init.
+    /// </summary>
+    public static Synchronization.SynchronizationAnalysisStatsStore? SynchronizationAnalysisStats { get; set; }
+
+    /// <summary>
     /// Best-effort reconcile after a filter-affecting action (community fetch
     /// deploy, local filter delete, generation draft deploy). Never throws into
     /// the caller; a null service is a no-op.

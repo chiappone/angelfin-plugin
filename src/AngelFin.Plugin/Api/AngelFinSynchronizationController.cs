@@ -15,6 +15,7 @@ using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -130,19 +131,43 @@ public sealed class AngelFinSynchronizationController : ControllerBase
 
         [JsonPropertyName("enableSubtitlecatFallbackForSync")]
         public bool? EnableSubtitlecatFallbackForSync { get; set; }
-    }
 
-    private sealed record MediaCandidate(
-        Guid ItemId,
-        string MediaSourceId,
-        string EpisodeKey,
-        string Path,
-        long? RuntimeMs,
-        string Name);
+        [JsonPropertyName("driftMinAnchorsPerThird")]
+        public int? DriftMinAnchorsPerThird { get; set; }
+
+        [JsonPropertyName("editionChangeMinJumpMs")]
+        public long? EditionChangeMinJumpMs { get; set; }
+
+        [JsonPropertyName("editionChangeMinAnchorsPerSegment")]
+        public int? EditionChangeMinAnchorsPerSegment { get; set; }
+
+        [JsonPropertyName("editionChangeMinSegments")]
+        public int? EditionChangeMinSegments { get; set; }
+
+        [JsonPropertyName("driftSnapTolerance")]
+        public double? DriftSnapTolerance { get; set; }
+
+        [JsonPropertyName("timingOnlyMaxConfidence")]
+        public double? TimingOnlyMaxConfidence { get; set; }
+    }
 
     private ISynchronizationStore? Store => AngelFinRuntime.SynchronizationStore;
 
     private IFilterSynchronizationService? Service => AngelFinRuntime.SynchronizationService;
+
+    private List<SynchronizationMediaCandidate> ResolveMediaCandidates(FilterDocument doc)
+    {
+        try
+        {
+            var libraryManager = HttpContext?.RequestServices?.GetService(typeof(ILibraryManager)) as ILibraryManager;
+            var inventoryService = HttpContext?.RequestServices?.GetService(typeof(LibraryInventoryService)) as LibraryInventoryService;
+            return SynchronizationMediaCandidates.Resolve(doc, inventoryService?.Current, libraryManager, MaxMediaCandidates);
+        }
+        catch
+        {
+            return new List<SynchronizationMediaCandidate>();
+        }
+    }
 
     private SynchronizationSettings CurrentSettings()
     {
@@ -615,6 +640,12 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 if (patch.MaxInlierToleranceMs is long maxInlierTolerance) settings.MaxInlierToleranceMs = maxInlierTolerance;
                 if (patch.EnableTimingOnlyMatching is bool timingOnly) settings.EnableTimingOnlyMatching = timingOnly;
                 if (patch.EnableSubtitlecatFallbackForSync is bool subtitlecatFallback) settings.EnableSubtitlecatFallbackForSync = subtitlecatFallback;
+                if (patch.DriftMinAnchorsPerThird is int driftMinPerThird) settings.DriftMinAnchorsPerThird = driftMinPerThird;
+                if (patch.EditionChangeMinJumpMs is long editionMinJump) settings.EditionChangeMinJumpMs = editionMinJump;
+                if (patch.EditionChangeMinAnchorsPerSegment is int editionMinPerSegment) settings.EditionChangeMinAnchorsPerSegment = editionMinPerSegment;
+                if (patch.EditionChangeMinSegments is int editionMinSegments) settings.EditionChangeMinSegments = editionMinSegments;
+                if (patch.DriftSnapTolerance is double driftSnapTolerance) settings.DriftSnapTolerance = driftSnapTolerance;
+                if (patch.TimingOnlyMaxConfidence is double timingOnlyMaxConfidence) settings.TimingOnlyMaxConfidence = timingOnlyMaxConfidence;
             }
 
             settings.Clamp();
@@ -624,6 +655,263 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         catch
         {
             return Ok(new { ok = false, error = "synchronization settings update failed" });
+        }
+    }
+
+    // ---- 9. Wave 3: analysis queue endpoints ----
+
+    [HttpGet("queue")]
+    public IActionResult GetQueue()
+    {
+        try
+        {
+            var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+            var settings = CurrentSettings();
+            if (queue is null)
+            {
+                return Ok(new
+                {
+                    ok = false,
+                    error = "synchronization queue unavailable",
+                    paused = false,
+                    autoAnalyzeOnDownload = settings.AutoAnalyzeOnDownload,
+                    counts = new { queued = 0, running = 0, done = 0, failed = 0, canceled = 0, total = 0 },
+                    stats = (SynchronizationAnalysisStats?)null
+                });
+            }
+
+            var counts = queue.Counts();
+            var stats = AngelFinRuntime.SynchronizationAnalysisStats?.Load();
+            return Ok(new
+            {
+                ok = true,
+                paused = queue.Paused,
+                autoAnalyzeOnDownload = settings.AutoAnalyzeOnDownload,
+                counts = new
+                {
+                    queued = counts.Queued,
+                    running = counts.Running,
+                    done = counts.Done,
+                    failed = counts.Failed,
+                    canceled = counts.Canceled,
+                    total = counts.Total
+                },
+                stats
+            });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization queue unavailable" });
+        }
+    }
+
+    [HttpPost("queue/pause")]
+    public IActionResult PauseQueue()
+    {
+        return PauseQueueCore();
+    }
+
+    [NonAction]
+    public IActionResult PauseQueueCore()
+    {
+        try
+        {
+            var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+            if (queue is null)
+            {
+                return Ok(new { ok = false, error = "synchronization queue unavailable" });
+            }
+
+            queue.Paused = true;
+            return Ok(new { ok = true, paused = true });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization queue pause failed" });
+        }
+    }
+
+    [HttpPost("queue/resume")]
+    public IActionResult ResumeQueue()
+    {
+        return ResumeQueueCore();
+    }
+
+    [NonAction]
+    public IActionResult ResumeQueueCore()
+    {
+        try
+        {
+            var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+            if (queue is null)
+            {
+                return Ok(new { ok = false, error = "synchronization queue unavailable" });
+            }
+
+            queue.Paused = false;
+            return Ok(new { ok = true, paused = false });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization queue resume failed" });
+        }
+    }
+
+    [HttpPost("queue/cancel")]
+    public IActionResult CancelQueue()
+    {
+        return CancelQueueCore();
+    }
+
+    [NonAction]
+    public IActionResult CancelQueueCore()
+    {
+        try
+        {
+            var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+            if (queue is null)
+            {
+                return Ok(new { ok = false, error = "synchronization queue unavailable" });
+            }
+
+            var canceled = queue.CancelAll();
+            return Ok(new { ok = true, canceled });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization queue cancel failed" });
+        }
+    }
+
+    [HttpPost("queue/scan")]
+    public async Task<IActionResult> ScanQueue()
+    {
+        int? limit = null;
+        try
+        {
+            if (HttpContext is not null)
+            {
+                if (Request.HasFormContentType)
+                {
+                    var form = await Request.ReadFormAsync().ConfigureAwait(false);
+                    var raw = form["limit"].ToString();
+                    if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                    {
+                        limit = parsed;
+                    }
+                }
+                else if (Request.ContentLength is > 0 || Request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    try
+                    {
+                        var body = await Request.ReadFromJsonAsync<QueueScanRequest>().ConfigureAwait(false);
+                        limit = body?.Limit;
+                    }
+                    catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException
+                                                   or System.IO.IOException)
+                    {
+                        // No JSON body / malformed body — use defaults.
+                    }
+                }
+            }
+        }
+        catch
+        {
+            limit = null;
+        }
+
+        return ScanQueueCore(limit);
+    }
+
+    public sealed record QueueScanRequest(int? Limit);
+
+    [NonAction]
+    public IActionResult ScanQueueCore(int? limit = null)
+    {
+        try
+        {
+            var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+            if (queue is null)
+            {
+                return Ok(new { ok = false, error = "synchronization queue unavailable", enqueued = 0 });
+            }
+
+            var effectiveLimit = Math.Clamp(limit ?? 25, 1, 200);
+            var settings = CurrentSettings();
+            var store = Store;
+            var enqueued = 0;
+
+            var loadedFilters = AngelFinRuntime.Filters?.LoadFromDirectory().Loaded;
+            if (loadedFilters is null)
+            {
+                return Ok(new { ok = true, enqueued });
+            }
+
+            foreach (var loaded in loadedFilters)
+            {
+                var doc = loaded.Document;
+                if (doc is null)
+                {
+                    continue;
+                }
+
+                foreach (var candidate in ResolveMediaCandidates(doc).Take(MaxMediaCandidates))
+                {
+                    var key = new SynchronizationKey(
+                        candidate.ItemId,
+                        candidate.MediaSourceId ?? string.Empty,
+                        candidate.EpisodeKey ?? string.Empty,
+                        doc.FilterId ?? string.Empty,
+                        doc.RevisionId);
+
+                    var existing = store?.GetResult(key);
+                    if (existing is not null
+                        && existing.AlgorithmVersion == settings.AlgorithmVersion
+                        && existing.SettingsVersion == settings.SettingsVersion)
+                    {
+                        continue;
+                    }
+
+                    if (queue.HasEntry(key))
+                    {
+                        continue;
+                    }
+
+                    if (queue.Enqueue(key, "scan-unprocessed"))
+                    {
+                        enqueued++;
+                        if (enqueued >= effectiveLimit)
+                        {
+                            KickAnalysisTask();
+                            return Ok(new { ok = true, enqueued });
+                        }
+                    }
+                }
+            }
+
+            if (enqueued > 0)
+            {
+                KickAnalysisTask();
+            }
+
+            return Ok(new { ok = true, enqueued });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization queue scan failed", enqueued = 0 });
+        }
+    }
+
+    private void KickAnalysisTask()
+    {
+        try
+        {
+            var taskManager = HttpContext?.RequestServices?.GetService(typeof(ITaskManager)) as ITaskManager;
+            taskManager?.QueueScheduledTask<Scheduling.SynchronizationAnalysisJellyfinTask>();
+        }
+        catch
+        {
+            // Fail-open: the interval trigger still drains the queue.
         }
     }
 
@@ -734,151 +1022,6 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         }
     }
 
-    private List<MediaCandidate> ResolveMediaCandidates(FilterDocument doc)
-    {
-        var result = new List<MediaCandidate>();
-        try
-        {
-            var libraryManager = HttpContext?.RequestServices?.GetService(typeof(ILibraryManager)) as ILibraryManager;
-            if (libraryManager is null)
-            {
-                return result;
-            }
-
-            var inventoryService = HttpContext?.RequestServices?.GetService(typeof(LibraryInventoryService)) as LibraryInventoryService;
-            var inventory = inventoryService?.Current;
-            if (inventory?.Items is null || inventory.Items.Count == 0)
-            {
-                return result;
-            }
-
-            var tmdb = doc.Work?.TmdbId?.ToString(CultureInfo.InvariantCulture);
-            if (string.IsNullOrEmpty(tmdb))
-            {
-                return result;
-            }
-
-            if (doc.SchemaVersion == 3 || doc.Episodes is { Count: > 0 })
-            {
-                var blocks = doc.Episodes ?? new List<FilterEpisode>();
-                var episodes = inventory.Items.Values
-                    .Where(i => i is not null
-                        && string.Equals(i.SeriesTmdbId?.Trim(), tmdb, StringComparison.OrdinalIgnoreCase)
-                        && i.SeasonNumber is not null
-                        && i.EpisodeNumber is not null)
-                    .ToList();
-
-                foreach (var block in blocks)
-                {
-                    if (block.SeasonNumber is not int season || block.EpisodeNumber is not int episode)
-                    {
-                        continue;
-                    }
-
-                    var key = $"S{season:00}E{episode:00}";
-                    foreach (var item in episodes.Where(i => i.SeasonNumber == season && i.EpisodeNumber == episode))
-                    {
-                        if (!Guid.TryParse(item.ItemGuid, out var itemGuid))
-                        {
-                            continue;
-                        }
-
-                        AddCandidates(result, libraryManager, itemGuid, key, item.Title, item.RuntimeMs);
-                        if (result.Count >= MaxMediaCandidates)
-                        {
-                            return result;
-                        }
-                    }
-                }
-
-                return result;
-            }
-
-            var movies = inventory.Items.Values
-                .Where(i => i is not null && IsMovieItem(i)
-                    && string.Equals(i.TmdbId?.Trim(), tmdb, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            foreach (var item in movies)
-            {
-                if (!Guid.TryParse(item.ItemGuid, out var itemGuid))
-                {
-                    continue;
-                }
-
-                AddCandidates(result, libraryManager, itemGuid, string.Empty, item.Title, item.RuntimeMs);
-                if (result.Count >= MaxMediaCandidates)
-                {
-                    return result;
-                }
-            }
-        }
-        catch
-        {
-            // Degrade to empty list.
-        }
-
-        return result;
-    }
-
-    private static bool IsMovieItem(LibraryItemInfo item) =>
-        !string.Equals(item.MediaType, "Episode", StringComparison.OrdinalIgnoreCase)
-        && !string.Equals(item.MediaType, "Series", StringComparison.OrdinalIgnoreCase)
-        && item.SeasonNumber is null
-        && item.EpisodeNumber is null
-        && string.IsNullOrWhiteSpace(item.SeriesTmdbId);
-
-    private static void AddCandidates(
-        List<MediaCandidate> result,
-        ILibraryManager libraryManager,
-        Guid itemGuid,
-        string episodeKey,
-        string? fallbackName,
-        long? fallbackRuntimeMs)
-    {
-        try
-        {
-            var item = libraryManager.GetItemById(itemGuid);
-            if (item is null)
-            {
-                return;
-            }
-
-            var name = fallbackName ?? item.Name ?? string.Empty;
-            if (item is IHasMediaSources hasSources)
-            {
-                var sources = hasSources.GetMediaSources(false);
-                if (sources is not null)
-                {
-                    foreach (var source in sources)
-                    {
-                        if (source is null)
-                        {
-                            continue;
-                        }
-
-                        var runtime = source.RunTimeTicks is long ticks && ticks > 0
-                            ? ticks / TimeSpan.TicksPerMillisecond
-                            : fallbackRuntimeMs;
-                        var path = source.Path ?? item.Path ?? string.Empty;
-                        var mediaSourceId = string.IsNullOrWhiteSpace(source.Id)
-                            ? itemGuid.ToString("D")
-                            : source.Id;
-                        var displayName = string.IsNullOrWhiteSpace(source.Name) ? name : source.Name;
-                        result.Add(new MediaCandidate(itemGuid, mediaSourceId, episodeKey, path, runtime, displayName));
-                        if (result.Count >= MaxMediaCandidates)
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // Best-effort media source lookup.
-        }
-    }
-
     private static List<object> BuildPreviewSample(FilterDocument doc, double scale, long offset, int max)
     {
         var entries = doc.Entries ?? new List<FilterEntry>();
@@ -951,7 +1094,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             .ToList();
     }
 
-    private string BuildPanelHtml(string? filterId, string? itemId, string? mediaSourceId, string? episodeKey)
+    internal string BuildPanelHtml(string? filterId, string? itemId, string? mediaSourceId, string? episodeKey)
     {
         if (string.IsNullOrWhiteSpace(filterId))
         {
@@ -1027,6 +1170,14 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             .Append($" data-disabled='{(disabled ? "true" : "false")}'>");
 
         html.Append("<h3>Automatic Synchronization</h3>");
+
+        var editionWarning = SynchronizationStatusFormatter.EditionWarning(result);
+        if (!string.IsNullOrWhiteSpace(editionWarning))
+        {
+            html.Append("<p class='af-sync-warning' role='alert'>")
+                .Append(WebUtility.HtmlEncode(editionWarning))
+                .Append("</p>");
+        }
 
         // Media selector (local-only candidates; paths never leave the server).
         if (candidates.Count > 0)
@@ -1159,8 +1310,65 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         }
 
         html.Append("</dl></details>");
+        AppendQueueSection(html, settings);
         html.Append("</div>");
         return html.ToString();
+    }
+
+    private static void AppendQueueSection(StringBuilder html, SynchronizationSettings settings)
+    {
+        var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+        var counts = queue?.Counts();
+        var paused = queue?.Paused ?? false;
+        var stats = AngelFinRuntime.SynchronizationAnalysisStats?.Load();
+        var lastRun = stats?.LastRun;
+
+        html.Append("<div class='af-sync-queue' data-af-sync-queue='1'>");
+        html.Append("<h3>Background analysis</h3>");
+        html.Append("<p class='muted af-sync-queue-status' data-queue-status='1'>Queue: ")
+            .Append((counts?.Queued ?? 0).ToString(CultureInfo.InvariantCulture))
+            .Append(" queued, ")
+            .Append((counts?.Running ?? 0).ToString(CultureInfo.InvariantCulture))
+            .Append(" running, ")
+            .Append((counts?.Done ?? 0).ToString(CultureInfo.InvariantCulture))
+            .Append(" done, ")
+            .Append((counts?.Failed ?? 0).ToString(CultureInfo.InvariantCulture))
+            .Append(" failed, ")
+            .Append((counts?.Canceled ?? 0).ToString(CultureInfo.InvariantCulture))
+            .Append(" canceled");
+        if (paused)
+        {
+            html.Append(" (paused)");
+        }
+
+        if (lastRun is not null)
+        {
+            html.Append(" · last run: ")
+                .Append(lastRun.Analyzed.ToString(CultureInfo.InvariantCulture))
+                .Append(" analyzed, ")
+                .Append(lastRun.LinearDrift.ToString(CultureInfo.InvariantCulture))
+                .Append(" linear drift, ")
+                .Append(lastRun.NeedsReview.ToString(CultureInfo.InvariantCulture))
+                .Append(" needs review, ")
+                .Append(lastRun.Failed.ToString(CultureInfo.InvariantCulture))
+                .Append(" failed");
+        }
+        else
+        {
+            html.Append(" · no analysis runs yet");
+        }
+
+        html.Append(" · auto-analyze on download: ")
+            .Append(settings.AutoAnalyzeOnDownload ? "on" : "off")
+            .Append("</p>");
+
+        html.Append("<div class='af-sync-queue-actions'>")
+            .Append("<button type='button' class='btn btn-s' data-af-queue-action='pause'>Pause analysis</button>")
+            .Append("<button type='button' class='btn btn-s' data-af-queue-action='resume'>Resume analysis</button>")
+            .Append("<button type='button' class='btn btn-s' data-af-queue-action='cancel'>Cancel pending</button>")
+            .Append("<button type='button' class='btn btn-s' data-af-queue-action='scan'>Analyze unprocessed filters</button>")
+            .Append("</div>");
+        html.Append("</div>");
     }
 
     private static bool ScopeMatches(
@@ -1313,6 +1521,12 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 patch.MaxInlierToleranceMs = Long("maxInlierToleranceMs");
                 patch.EnableTimingOnlyMatching = Bool("enableTimingOnlyMatching");
                 patch.EnableSubtitlecatFallbackForSync = Bool("enableSubtitlecatFallbackForSync");
+                patch.DriftMinAnchorsPerThird = Int("driftMinAnchorsPerThird");
+                patch.EditionChangeMinJumpMs = Long("editionChangeMinJumpMs");
+                patch.EditionChangeMinAnchorsPerSegment = Int("editionChangeMinAnchorsPerSegment");
+                patch.EditionChangeMinSegments = Int("editionChangeMinSegments");
+                patch.DriftSnapTolerance = Double("driftSnapTolerance");
+                patch.TimingOnlyMaxConfidence = Double("timingOnlyMaxConfidence");
                 return patch;
             }
 

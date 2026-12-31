@@ -97,6 +97,9 @@ footer.foot{padding:10px 14px;text-align:center;font-size:10.5px;color:var(--e-d
 .af-sync-panel{margin-top:8px}
 .af-sync-panel:empty{display:none}
 .af-sync-card{border:1px solid var(--e-bdr);border-radius:var(--e-r);padding:10px 12px;background:rgba(255,255,255,.02)}
+.af-sync-warning{border:1px solid rgba(253,230,138,.45);border-radius:8px;padding:8px 10px;color:#fde68a;font-size:12px;margin:0 0 8px}
+.af-sync-queue{margin-top:10px;padding-top:8px;border-top:1px solid var(--e-bdr)}
+.af-sync-queue-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .af-sync-card h3{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--e-dim)}
 .af-sync-row{display:flex;gap:6px;align-items:center;margin:4px 0}
 .af-sync-summary{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0 0 8px}

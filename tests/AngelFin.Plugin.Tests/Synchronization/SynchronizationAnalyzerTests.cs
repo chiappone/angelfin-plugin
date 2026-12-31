@@ -71,27 +71,40 @@ public sealed class SynchronizationAnalyzerTests
     }
 
     [Theory]
-    [InlineData(23_976.0 / 24_000.0, 0L)] // 23.976 → 24 fps
-    [InlineData(25.0 / 23.976, 0L)] // PAL speedup
-    [InlineData(25.0 / 23.976, 5000L)] // combined offset + drift
-    public void Case05_07_LinearDrift_IsNotHighConfidenceConstantOffset(double scale, long offset)
+    [InlineData(23_976.0 / 24_000.0, 0L, SynchronizationState.LinearDrift)] // 23.976 → 24 fps (within default 0.01 scale delta)
+    [InlineData(25.0 / 23.976, 0L, SynchronizationState.LowConfidence)] // PAL speedup exceeds default 0.01 scale delta
+    [InlineData(25.0 / 23.976, 5000L, SynchronizationState.LowConfidence)] // combined offset + drift, same gate
+    public void Case05_07_LinearDrift_IsNotHighConfidenceConstantOffset(
+        double scale, long offset, SynchronizationState expected)
     {
         var timeline = SyntheticFilterAndSubs.Timeline();
         var cues = ScaledCues(scale, offset);
 
         var outcome = SyntheticFilterAndSubs.Analyze(timeline, cues);
 
-        // W2 does not model drift: a pure linear drift must never produce a
-        // high-confidence ConstantOffset (it must not be auto-applied).
+        // W3 models drift: a pure linear drift must never produce a
+        // high-confidence ConstantOffset. Within the default scale-delta gate
+        // (23.976→24) it becomes LinearDrift; larger scale deltas were rejected
+        // by the drift model gate and fall back to LowConfidence review.
         Assert.NotNull(outcome.Result);
-        Assert.True(
-            outcome.Result.Status is SynchronizationState.LowConfidence
-                or SynchronizationState.InsufficientEvidence,
-            $"expected LowConfidence/InsufficientEvidence for drift, got {outcome.Result.Status} (confidence {outcome.Result.Confidence})");
-        Assert.True(outcome.Result.RequiresReview);
+        Assert.Equal(expected, outcome.Result.Status);
         Assert.False(outcome.Result.Status == SynchronizationState.ConstantOffset && outcome.Result.Confidence >= 0.8);
         Assert.True(string.IsNullOrEmpty(outcome.Result.DiagnosticsJson)
-            || outcome.Result.DiagnosticsJson!.Contains("failedGates", StringComparison.Ordinal));
+            || outcome.Result.DiagnosticsJson!.Contains("failedGates", StringComparison.Ordinal)
+            || outcome.Result.DiagnosticsJson!.Contains("\"drift\"", StringComparison.Ordinal));
+        if (expected == SynchronizationState.LinearDrift)
+        {
+            Assert.True(outcome.Result.Confidence >= 0.8);
+            Assert.False(outcome.Result.RequiresReview);
+            Assert.InRange(outcome.Result.ScaleFactor, 0.998, 1.002);
+            Assert.Equal(SynchronizationMethod.SubtitleAnchors, outcome.Result.Method);
+            Assert.Contains("\"linearSelected\":true", outcome.Result.DiagnosticsJson);
+        }
+        else
+        {
+            Assert.True(outcome.Result.RequiresReview);
+            Assert.Contains("maxAutomaticScaleDelta", outcome.Result.DiagnosticsJson);
+        }
     }
 
     [Fact]

@@ -80,6 +80,7 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
     private readonly Action<string>? _warn;
     private readonly ILocalSubtitleSource? _subtitleSource;
     private readonly Func<Guid, string?>? _pathResolver;
+    private readonly Func<Guid, long?>? _runtimeResolver;
     private readonly Func<DateTimeOffset>? _clock;
 
     public FilterSynchronizationService(
@@ -88,7 +89,8 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
         Action<string>? warn = null,
         ILocalSubtitleSource? subtitleSource = null,
         Func<Guid, string?>? pathResolver = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        Func<Guid, long?>? runtimeResolver = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _fixedSettings = settings;
@@ -96,6 +98,7 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
         _subtitleSource = subtitleSource;
         _pathResolver = pathResolver;
         _clock = clock;
+        _runtimeResolver = runtimeResolver;
     }
 
     public SynchronizationSettings Settings
@@ -510,8 +513,9 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
             }
 
             var path = ResolveMediaPath(effectiveItemId);
+            var effectiveRuntimeMs = runtimeMs ?? ResolveMediaRuntime(effectiveItemId);
             var subtitleSet = await subtitleSource.GetAsync(
-                effectiveItemId, path, runtimeMs, settings, cancellationToken).ConfigureAwait(false);
+                effectiveItemId, path, effectiveRuntimeMs, settings, cancellationToken).ConfigureAwait(false);
 
             var document = FindDocument(key.FilterId);
             if (document is null)
@@ -531,7 +535,7 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                 key,
                 timeline,
                 cues,
-                runtimeMs,
+                effectiveRuntimeMs,
                 SubtitleKey: subtitleSet?.SubtitleKey ?? string.Empty,
                 AudioTrackKey: string.Empty,
                 FileIdentity: string.IsNullOrWhiteSpace(path) ? string.Empty : FileIdentity.Compute(path),
@@ -635,6 +639,23 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
         try
         {
             return _pathResolver(itemId);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private long? ResolveMediaRuntime(Guid itemId)
+    {
+        if (_runtimeResolver is null || itemId == Guid.Empty)
+        {
+            return null;
+        }
+
+        try
+        {
+            return _runtimeResolver(itemId);
         }
         catch
         {

@@ -92,6 +92,18 @@ public class AngelFinPlugin :
             msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
         var synchronizationWarn = new Action<string>(
             msg => logger.LogWarning("AngelFin synchronization: {Message}", msg));
+
+        // Wave 3: persistent analysis queue + stats store (used by the
+        // scheduled task and the admin queue endpoints).
+        Api.AngelFinRuntime.SynchronizationAnalysisQueue ??= new Synchronization.SynchronizationAnalysisQueue(
+            synchronizationDirectory, synchronizationWarn);
+        Api.AngelFinRuntime.SynchronizationAnalysisStats ??= new Synchronization.SynchronizationAnalysisStatsStore(
+            synchronizationDirectory, synchronizationWarn);
+
+        // Analysis resolves filter documents through this loader regardless of
+        // whether playback enforcement is enabled.
+        Api.AngelFinRuntime.Filters = _filterLoader;
+
         Func<Guid, string?> syncPathResolver = id =>
         {
             try
@@ -103,6 +115,33 @@ public class AngelFinPlugin :
                 return null;
             }
         };
+        Func<Guid, long?> syncRuntimeResolver = id =>
+        {
+            try
+            {
+                var item = libraryManager?.GetItemById(id);
+                if (item is MediaBrowser.Controller.Entities.IHasMediaSources hasSources)
+                {
+                    var sources = hasSources.GetMediaSources(false);
+                    if (sources is not null)
+                    {
+                        foreach (var source in sources)
+                        {
+                            if (source?.RunTimeTicks is long ticks && ticks > 0)
+                            {
+                                return ticks / TimeSpan.TicksPerMillisecond;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Runtime resolution is best-effort.
+            }
+
+            return null;
+        };
         var synchronizationSubtitleSource = BuildSynchronizationSubtitleSource(
             Configuration, syncPathResolver, logger, synchronizationWarn);
         Api.AngelFinRuntime.SynchronizationSubtitleSource = synchronizationSubtitleSource;
@@ -111,7 +150,8 @@ public class AngelFinPlugin :
             settings: null,
             warn: synchronizationWarn,
             subtitleSource: synchronizationSubtitleSource,
-            pathResolver: syncPathResolver);
+            pathResolver: syncPathResolver,
+            runtimeResolver: syncRuntimeResolver);
         Api.AngelFinRuntime.SynchronizationStore = synchronizationStore;
         Api.AngelFinRuntime.SynchronizationService = synchronizationService;
 
@@ -200,7 +240,6 @@ public class AngelFinPlugin :
             // PLG-024/PLG-025: expose runtime handles to the plugin API surface.
             Api.AngelFinRuntime.BindingStore = bindingStore;
             Api.AngelFinRuntime.PreferencesStore = preferencesStore;
-            Api.AngelFinRuntime.Filters = _filterLoader;
 
             // PLG-100: dashboard Generation section reads the persisted job queue.
             Api.AngelFinRuntime.GenerationDirectory = Path.Combine(

@@ -144,6 +144,49 @@
             <div class="field-row"><label for="UserSeekGraceMs">User seek grace</label><input type="number" id="UserSeekGraceMs" min="0"></div>
           </div>
           <div class="field-hint" style="margin-top:12px">User seek grace suppresses skip re-fire after a manual seek so navigation wins over enforcement.</div>
+
+          <div id="afSyncCfgBlock" class="af-sync-cfg">
+            <h3>Filter synchronization</h3>
+            <p class="section-desc">Automatic timing calibration for local media copies, background analysis queue and edition-change detection.</p>
+            <div class="af-callout"><span class="callout-lead">Defaults:</span> Automatic corrections are analyzed but not applied until report-only is disabled and high-confidence auto-apply is enabled.</div>
+            <div class="check-grid">
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-enabled"><label for="afSyncCfg-enabled">Enable synchronization</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-reportOnly"><label for="afSyncCfg-reportOnly">Report-only (do not apply automatic corrections)</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAnalyzeOnDownload"><label for="afSyncCfg-autoAnalyzeOnDownload">Auto-analyze on download</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoApplyHighConfidence"><label for="afSyncCfg-autoApplyHighConfidence">Auto-apply high-confidence corrections</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableDriftCorrection"><label for="afSyncCfg-enableDriftCorrection">Enable linear drift correction</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableAudioAnalysis"><label for="afSyncCfg-enableAudioAnalysis">Enable audio analysis</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableTimingOnlyMatching"><label for="afSyncCfg-enableTimingOnlyMatching">Enable timing-only matching</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableSubtitlecatFallbackForSync"><label for="afSyncCfg-enableSubtitlecatFallbackForSync">Enable subtitlecat fallback for sync</label></div>
+            </div>
+            <div class="num-grid">
+              <div class="field-row"><label for="afSyncCfg-maxAutomaticOffsetMs">Max automatic offset (ms)</label><input type="number" id="afSyncCfg-maxAutomaticOffsetMs" min="0"></div>
+              <div class="field-row"><label for="afSyncCfg-maxAutomaticScaleDelta">Max automatic scale delta</label><input type="number" step="any" id="afSyncCfg-maxAutomaticScaleDelta" min="0" max="0.5"></div>
+              <div class="field-row"><label for="afSyncCfg-minConfidence">Min confidence</label><input type="number" step="any" id="afSyncCfg-minConfidence" min="0" max="1"></div>
+              <div class="field-row"><label for="afSyncCfg-backgroundAnalysisConcurrency">Background analysis concurrency</label><input type="number" id="afSyncCfg-backgroundAnalysisConcurrency" min="1" max="4"></div>
+              <div class="field-row"><label for="afSyncCfg-manualOffsetLimitMs">Manual offset limit (ms)</label><input type="number" id="afSyncCfg-manualOffsetLimitMs" min="0"></div>
+              <div class="field-row"><label for="afSyncCfg-excessiveClippingEntryRatio">Excessive clipping entry ratio</label><input type="number" step="any" id="afSyncCfg-excessiveClippingEntryRatio" min="0" max="1"></div>
+              <div class="field-row"><label for="afSyncCfg-minMatchedAnchors">Min matched anchors</label><input type="number" id="afSyncCfg-minMatchedAnchors" min="1"></div>
+              <div class="field-row"><label for="afSyncCfg-minTemporalCoverage">Min temporal coverage</label><input type="number" step="any" id="afSyncCfg-minTemporalCoverage" min="0" max="1"></div>
+              <div class="field-row"><label for="afSyncCfg-minInlierRatio">Min inlier ratio</label><input type="number" step="any" id="afSyncCfg-minInlierRatio" min="0" max="1"></div>
+              <div class="field-row"><label for="afSyncCfg-maxMedianResidualMs">Max median residual (ms)</label><input type="number" id="afSyncCfg-maxMedianResidualMs" min="0"></div>
+              <div class="field-row"><label for="afSyncCfg-maxP95ResidualMs">Max p95 residual (ms)</label><input type="number" id="afSyncCfg-maxP95ResidualMs" min="0"></div>
+              <div class="field-row"><label for="afSyncCfg-minHoldoutCoverage">Min holdout coverage</label><input type="number" step="any" id="afSyncCfg-minHoldoutCoverage" min="0" max="1"></div>
+              <div class="field-row"><label for="afSyncCfg-alreadyAlignedToleranceMs">Already-aligned tolerance (ms)</label><input type="number" id="afSyncCfg-alreadyAlignedToleranceMs" min="0"></div>
+              <div class="field-row"><label for="afSyncCfg-minInlierToleranceMs">Min inlier tolerance (ms)</label><input type="number" id="afSyncCfg-minInlierToleranceMs" min="0"></div>
+              <div class="field-row"><label for="afSyncCfg-maxInlierToleranceMs">Max inlier tolerance (ms)</label><input type="number" id="afSyncCfg-maxInlierToleranceMs" min="0"></div>
+              <div class="field-row"><label for="afSyncCfg-driftMinAnchorsPerThird">Drift min anchors per third</label><input type="number" id="afSyncCfg-driftMinAnchorsPerThird" min="0" max="100"></div>
+              <div class="field-row"><label for="afSyncCfg-editionChangeMinJumpMs">Edition change min jump (ms)</label><input type="number" id="afSyncCfg-editionChangeMinJumpMs" min="100" max="60000"></div>
+              <div class="field-row"><label for="afSyncCfg-editionChangeMinAnchorsPerSegment">Edition change min anchors per segment</label><input type="number" id="afSyncCfg-editionChangeMinAnchorsPerSegment" min="2" max="100"></div>
+              <div class="field-row"><label for="afSyncCfg-editionChangeMinSegments">Edition change min segments</label><input type="number" id="afSyncCfg-editionChangeMinSegments" min="2" max="10"></div>
+              <div class="field-row"><label for="afSyncCfg-driftSnapTolerance">Drift snap tolerance</label><input type="number" step="any" id="afSyncCfg-driftSnapTolerance" min="0" max="0.01"></div>
+              <div class="field-row"><label for="afSyncCfg-timingOnlyMaxConfidence">Timing-only max confidence</label><input type="number" step="any" id="afSyncCfg-timingOnlyMaxConfidence" min="0" max="1"></div>
+            </div>
+            <div id="afSyncCfgSaveBar">
+              <span id="AfSyncCfgStatus"></span>
+              <button type="button" id="afSyncCfgSaveBtn" disabled>Save synchronization settings</button>
+            </div>
+          </div>
         </section>
         <section id="afSec-categories" data-section="categories">
           <h3>Categories</h3>
@@ -484,6 +527,17 @@
 #AngelFinSettingsPage .af-embed .af-sync-panel { margin-top: 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-panel:empty { display: none; }
 #AngelFinSettingsPage .af-embed .af-sync-card { border: 1px solid var(--af-border); border-radius: 8px; padding: 10px 12px; background: rgba(255,255,255,.02); }
+#AngelFinSettingsPage .af-embed .af-sync-warning { border: 1px solid rgba(253,230,138,.45); border-radius: 8px; padding: 8px 10px; color: #fde68a; font-size: 12px; margin: 0 0 8px; }
+#AngelFinSettingsPage .af-embed .af-sync-queue { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--af-border); }
+#AngelFinSettingsPage .af-embed .af-sync-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#AngelFinSettingsPage .af-sync-cfg { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--af-border); }
+#AngelFinSettingsPage .af-sync-cfg .num-grid { margin-top: 12px; }
+#AngelFinSettingsPage #afSyncCfgSaveBar { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 12px; }
+#AngelFinSettingsPage #AfSyncCfgStatus { font-size: 12.5px; color: var(--af-muted); }
+#AngelFinSettingsPage #AfSyncCfgStatus.ok { color: #4fd88f; }
+#AngelFinSettingsPage #AfSyncCfgStatus.err { color: #ff7a7a; }
+#AngelFinSettingsPage #afSyncCfgSaveBtn { background: var(--af-accent-bright); color: #04121a; font-weight: 700; border: none; border-radius: 8px; padding: 8px 22px; font-size: 13.5px; cursor: pointer; }
+#AngelFinSettingsPage #afSyncCfgSaveBtn:disabled { opacity: .45; cursor: default; }
 #AngelFinSettingsPage .af-embed .af-sync-card h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--af-muted); }
 #AngelFinSettingsPage .af-embed .af-sync-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
 #AngelFinSettingsPage .af-embed .af-sync-summary { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 8px; }

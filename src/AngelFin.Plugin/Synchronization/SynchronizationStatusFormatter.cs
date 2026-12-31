@@ -95,18 +95,57 @@ public static class SynchronizationStatusFormatter
             return "None detected";
         }
 
-        if (result.Status == SynchronizationState.PossibleDifferentEdition)
+        if (result.Status == SynchronizationState.PossibleDifferentEdition
+            || (result.RequiresReview
+                && !string.IsNullOrWhiteSpace(result.ReviewReason)
+                && result.ReviewReason.Contains("edition", StringComparison.OrdinalIgnoreCase)))
         {
-            return "Possible different edition — review";
-        }
+            if (result.DiscontinuityDeltaMs is long delta
+                && result.DiscontinuityReferenceMs is long referenceMs)
+            {
+                var deltaSeconds = (Math.Abs(delta) / 1000.0).ToString("0.0", CultureInfo.InvariantCulture);
+                return $"Possible different edition (Δ {deltaSeconds} s near {FormatClock(referenceMs)})";
+            }
 
-        if (result.RequiresReview
-            && !string.IsNullOrWhiteSpace(result.ReviewReason)
-            && result.ReviewReason.Contains("edition", StringComparison.OrdinalIgnoreCase))
-        {
             return "Possible different edition — review";
         }
 
         return "None detected";
+    }
+
+    /// <summary>Formats a millisecond offset as <c>HH:MM:SS</c> (approximate location text).</summary>
+    public static string FormatClock(long milliseconds)
+    {
+        var totalSeconds = Math.Max(0, milliseconds) / 1000;
+        var hours = totalSeconds / 3600;
+        var minutes = (totalSeconds % 3600) / 60;
+        var seconds = totalSeconds % 60;
+        return string.Create(CultureInfo.InvariantCulture, $"{hours:00}:{minutes:00}:{seconds:00}");
+    }
+
+    /// <summary>Warning line for the dashboard when a different edition was detected.</summary>
+    public static string? EditionWarning(SynchronizationResult? result)
+    {
+        if (result is null)
+        {
+            return null;
+        }
+
+        var differentEdition = result.Status == SynchronizationState.PossibleDifferentEdition
+            || (result.RequiresReview
+                && !string.IsNullOrWhiteSpace(result.ReviewReason)
+                && result.ReviewReason.Contains("different edition", StringComparison.OrdinalIgnoreCase));
+        if (!differentEdition)
+        {
+            return null;
+        }
+
+        if (result.DiscontinuityDeltaMs is long delta && result.DiscontinuityReferenceMs is long referenceMs)
+        {
+            var deltaSeconds = (Math.Abs(delta) / 1000.0).ToString("0.0", CultureInfo.InvariantCulture);
+            return $"warning: possible different edition — automatic correction withheld; detected a {deltaSeconds} s timing change near {FormatClock(referenceMs)}";
+        }
+
+        return "warning: possible different edition — automatic correction withheld";
     }
 }

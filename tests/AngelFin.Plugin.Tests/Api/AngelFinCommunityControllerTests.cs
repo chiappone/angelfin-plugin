@@ -613,4 +613,57 @@ public sealed class AngelFinCommunityControllerTests : IDisposable
         Assert.NotNull(outcome.WrittenPath);
         Assert.True(File.Exists(outcome.WrittenPath));
     }
+
+    [Fact]
+    public async Task FetchCore_AutoAnalyzeOnDownload_EnqueuesLocalMediaCandidates()
+    {
+        var itemId = Guid.Parse("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        var inventory = new LibraryInventorySnapshot
+        {
+            Items = new Dictionary<string, LibraryItemInfo>
+            {
+                [itemId.ToString("D")] = new LibraryItemInfo
+                {
+                    ItemGuid = itemId.ToString("D"),
+                    ProviderIds = new Dictionary<string, string> { ["Tmdb"] = "98" },
+                    RuntimeMs = 8_924_000,
+                    MediaType = "Movie",
+                    Title = "Gladiator"
+                }
+            }
+        };
+        var syncDir = Path.Combine(_dir, "sync");
+        var queue = new AngelFin.Plugin.Synchronization.SynchronizationAnalysisQueue(syncDir);
+        var syncStore = new AngelFin.Plugin.Synchronization.JsonSynchronizationStore(syncDir);
+        var settings = new AngelFin.Plugin.Synchronization.SynchronizationSettings
+        {
+            AutoAnalyzeOnDownload = true
+        }.Clamp();
+        var priorQueue = AngelFinRuntime.SynchronizationAnalysisQueue;
+        var priorStore = AngelFinRuntime.SynchronizationStore;
+        var priorService = AngelFinRuntime.SynchronizationService;
+        try
+        {
+            AngelFinRuntime.SynchronizationAnalysisQueue = queue;
+            AngelFinRuntime.SynchronizationStore = syncStore;
+            AngelFinRuntime.SynchronizationService = new AngelFin.Plugin.Synchronization.FilterSynchronizationService(
+                syncStore, settings);
+
+            var outcome = await new AngelFinCommunityController()
+                .FetchCore("flt-g", cachedEtag: null, client: GladiatorClient(), inventory: inventory);
+
+            Assert.True(outcome.Ok, outcome.Detail);
+            var entry = Assert.Single(queue.Load());
+            Assert.Equal(itemId.ToString("D"), entry.MediaItemId);
+            Assert.Equal("flt-g", entry.FilterId);
+            Assert.Equal(AngelFin.Plugin.Synchronization.SynchronizationQueueState.Queued, entry.State);
+            Assert.Equal("auto-analyze-on-download", entry.Reason);
+        }
+        finally
+        {
+            AngelFinRuntime.SynchronizationAnalysisQueue = priorQueue;
+            AngelFinRuntime.SynchronizationStore = priorStore;
+            AngelFinRuntime.SynchronizationService = priorService;
+        }
+    }
 }

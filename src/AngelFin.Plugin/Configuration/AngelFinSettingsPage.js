@@ -1434,6 +1434,179 @@ export default function (view, params) {
         });
     }
 
+    // ---- Filter synchronization settings block (Timing section) ----
+    // These settings live in their own JSON store behind
+    // /AngelFin/synchronization/settings (NOT PluginConfiguration), so the
+    // block has its own Save button and never touches the footer save bar.
+    const AF_SYNC_CONFIG_KEYS = [
+        'enabled', 'reportOnly', 'autoAnalyzeOnDownload', 'autoApplyHighConfidence',
+        'enableDriftCorrection', 'enableAudioAnalysis', 'maxAutomaticOffsetMs',
+        'maxAutomaticScaleDelta', 'minConfidence', 'backgroundAnalysisConcurrency',
+        'manualOffsetLimitMs', 'excessiveClippingEntryRatio', 'minMatchedAnchors',
+        'minTemporalCoverage', 'minInlierRatio', 'maxMedianResidualMs',
+        'maxP95ResidualMs', 'minHoldoutCoverage', 'alreadyAlignedToleranceMs',
+        'minInlierToleranceMs', 'maxInlierToleranceMs', 'enableTimingOnlyMatching',
+        'enableSubtitlecatFallbackForSync', 'driftMinAnchorsPerThird',
+        'editionChangeMinJumpMs', 'editionChangeMinAnchorsPerSegment',
+        'editionChangeMinSegments', 'driftSnapTolerance', 'timingOnlyMaxConfidence'
+    ];
+    const AF_SYNC_CONFIG_BOOLS = {
+        enabled: true, reportOnly: true, autoAnalyzeOnDownload: true,
+        autoApplyHighConfidence: true, enableDriftCorrection: true,
+        enableAudioAnalysis: true, enableTimingOnlyMatching: true,
+        enableSubtitlecatFallbackForSync: true
+    };
+    let syncCfgBaseline = null;
+
+    function afSyncCfgInput(key) {
+        return el('afSyncCfg-' + key);
+    }
+
+    function afSyncCfgValue(key) {
+        const input = afSyncCfgInput(key);
+        if (!input) return undefined;
+        if (AF_SYNC_CONFIG_BOOLS[key]) return !!input.checked;
+        const raw = input.value.trim();
+        if (raw === '') return undefined;
+        const num = Number(raw);
+        return isFinite(num) ? num : undefined;
+    }
+
+    function setSyncCfgStatus(msg, cls) {
+        const s = el('AfSyncCfgStatus');
+        if (!s) return;
+        s.textContent = msg;
+        s.className = cls || '';
+        if (cls === 'ok') {
+            setTimeout(function () {
+                if (s.textContent === msg) { s.textContent = ''; s.className = ''; }
+            }, 3000);
+        }
+    }
+
+    function syncCfgSnapshot() {
+        syncCfgBaseline = {};
+        AF_SYNC_CONFIG_KEYS.forEach(function (key) {
+            const input = afSyncCfgInput(key);
+            if (!input) return;
+            syncCfgBaseline[key] = AF_SYNC_CONFIG_BOOLS[key] ? !!input.checked : input.value;
+        });
+    }
+
+    function syncCfgDirty() {
+        if (!syncCfgBaseline) return false;
+        return AF_SYNC_CONFIG_KEYS.some(function (key) {
+            const input = afSyncCfgInput(key);
+            if (!input || !(key in syncCfgBaseline)) return false;
+            return AF_SYNC_CONFIG_BOOLS[key]
+                ? !!input.checked !== syncCfgBaseline[key]
+                : input.value !== syncCfgBaseline[key];
+        });
+    }
+
+    function markSyncCfgDirty() {
+        const btn = el('afSyncCfgSaveBtn');
+        if (btn) btn.disabled = !syncCfgDirty();
+    }
+
+    function applySyncCfg(settings) {
+        if (!settings) return;
+        AF_SYNC_CONFIG_KEYS.forEach(function (key) {
+            const input = afSyncCfgInput(key);
+            if (!input) return;
+            const value = settings[key] !== undefined ? settings[key] : (settings[upperFirst(key)]);
+            if (AF_SYNC_CONFIG_BOOLS[key]) input.checked = !!value;
+            else input.value = value !== undefined && value !== null ? value : '';
+        });
+        syncCfgSnapshot();
+        markSyncCfgDirty();
+    }
+
+    function upperFirst(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+    function loadSyncSettings() {
+        if (!el('afSyncCfgBlock') || !window.fetch) return;
+        afAngelFinFetch('/AngelFin/synchronization/settings', { headers: { 'Accept': 'application/json' } })
+            .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+            .then(function (settings) { applySyncCfg(settings); })
+            .catch(function () { setSyncCfgStatus('Failed to load synchronization settings.', 'err'); });
+    }
+
+    function saveSyncSettings() {
+        const btn = el('afSyncCfgSaveBtn');
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        setSyncCfgStatus('Saving synchronization settings…', '');
+        const payload = {};
+        AF_SYNC_CONFIG_KEYS.forEach(function (key) {
+            const value = afSyncCfgValue(key);
+            if (value !== undefined) payload[key] = value;
+        });
+        afAngelFinFetch('/AngelFin/synchronization/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify(payload)
+        }).then(function (res) {
+            return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+        }).then(function (r) {
+            if (!r.ok || !r.body || !r.body.ok) {
+                throw new Error((r.body && r.body.error) || 'Save failed.');
+            }
+            applySyncCfg(r.body.settings || payload);
+            setSyncCfgStatus('Synchronization settings saved.', 'ok');
+        }, function (err) {
+            btn.disabled = false;
+            setSyncCfgStatus('Save failed: ' + (err && err.message ? err.message : err), 'err');
+        });
+    }
+
+    function bindSyncSettings() {
+        const block = el('afSyncCfgBlock');
+        if (!block) return;
+        block.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' && ev.target && ev.target.tagName === 'INPUT') ev.preventDefault();
+        });
+        AF_SYNC_CONFIG_KEYS.forEach(function (key) {
+            const input = afSyncCfgInput(key);
+            if (!input) return;
+            input.addEventListener('input', markSyncCfgDirty);
+            input.addEventListener('change', markSyncCfgDirty);
+        });
+        const saveBtn = el('afSyncCfgSaveBtn');
+        if (saveBtn) saveBtn.addEventListener('click', saveSyncSettings);
+    }
+
+    function afSyncQueueAction(btn, scope) {
+        const card = afSyncCardOf(btn);
+        const action = btn.getAttribute('data-af-queue-action') || '';
+        const urls = {
+            pause: '/AngelFin/synchronization/queue/pause',
+            resume: '/AngelFin/synchronization/queue/resume',
+            cancel: '/AngelFin/synchronization/queue/cancel',
+            scan: '/AngelFin/synchronization/queue/scan'
+        };
+        const url = urls[action];
+        if (!url) return;
+        afSyncSetNote(scope, action === 'scan' ? 'Scanning unprocessed filters…' : 'Updating analysis queue…');
+        afSyncJsonPost(url, action === 'scan' ? { limit: 25 } : {})
+            .then(function (res) {
+                if (!res.ok || !res.body || !res.body.ok) {
+                    afSyncSetNote(scope, (res.body && res.body.error) || 'Queue action failed.');
+                    return;
+                }
+                let msg = 'Analysis queue updated.';
+                if (action === 'pause') msg = 'Analysis paused.';
+                else if (action === 'resume') msg = 'Analysis resumed.';
+                else if (action === 'cancel') msg = 'Canceled ' + (res.body.canceled || 0) + ' pending item(s).';
+                else if (action === 'scan') msg = 'Enqueued ' + (res.body.enqueued || 0) + ' filter(s) for analysis.';
+                afSyncSetNote(scope, msg);
+                if (card) afSyncRefreshPanel(card, scope);
+            })
+            .catch(function (err) {
+                afSyncSetNote(scope, 'Queue action failed: ' + (err && err.message ? err.message : err));
+            });
+    }
+
     function afSyncRenderPreview(scope, data) {
         const target = scope.querySelector('#afSyncPreview');
         if (!target) return;
@@ -1610,6 +1783,12 @@ export default function (view, params) {
             if (action && scope.contains(action)) {
                 ev.preventDefault();
                 afSyncHandleAction(action, scope, reload);
+                return;
+            }
+            const queueAction = ev.target && ev.target.closest ? ev.target.closest('[data-af-queue-action]') : null;
+            if (queueAction && scope.contains(queueAction)) {
+                ev.preventDefault();
+                afSyncQueueAction(queueAction, scope);
             }
         });
         scope.addEventListener('change', function (ev) {
@@ -1773,12 +1952,14 @@ export default function (view, params) {
         bindUsers();
         bindConnectionTests();
         bindGeneration();
+        bindSyncSettings();
         startEmbeds();
         // Fail-closed: land on Connection until the registry probe passes.
         selectSection(afConnectionOk ? 'dashboard' : 'connection');
         loadConfig();
         loadUsers();
         loadGeneration();
+        loadSyncSettings();
     });
 
     view.addEventListener('viewhide', function () {

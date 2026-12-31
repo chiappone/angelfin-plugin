@@ -187,5 +187,148 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-panel", settingsHtml);
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-card", settingsHtml);
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-diagnostics", settingsHtml);
+        Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-warning", settingsHtml);
+    }
+
+    [Fact]
+    public void SettingsPageHtml_HasSyncSettingsBlockWithOwnSaveButton_InsideTimingSection_NoNewNav()
+    {
+        var settings = ReadEmbedded("AngelFin.Plugin.Configuration.AngelFinSettingsPage.html");
+
+        Assert.Contains("id=\"afSyncCfgBlock\"", settings);
+        Assert.Contains("Save synchronization settings", settings);
+        Assert.Contains("id=\"afSyncCfgSaveBtn\" disabled", settings);
+        Assert.Contains("Automatic corrections are analyzed but not applied until report-only is disabled and high-confidence auto-apply is enabled", settings);
+
+        foreach (var key in new[]
+                 {
+                     "enabled", "reportOnly", "autoAnalyzeOnDownload", "autoApplyHighConfidence",
+                     "enableDriftCorrection", "enableAudioAnalysis", "maxAutomaticOffsetMs",
+                     "maxAutomaticScaleDelta", "minConfidence", "backgroundAnalysisConcurrency",
+                     "manualOffsetLimitMs", "excessiveClippingEntryRatio", "minMatchedAnchors",
+                     "minTemporalCoverage", "minInlierRatio", "maxMedianResidualMs",
+                     "maxP95ResidualMs", "minHoldoutCoverage", "alreadyAlignedToleranceMs",
+                     "minInlierToleranceMs", "maxInlierToleranceMs", "enableTimingOnlyMatching",
+                     "enableSubtitlecatFallbackForSync", "driftMinAnchorsPerThird",
+                     "editionChangeMinJumpMs", "editionChangeMinAnchorsPerSegment",
+                     "editionChangeMinSegments", "driftSnapTolerance", "timingOnlyMaxConfidence"
+                 })
+        {
+            Assert.Contains($"id=\"afSyncCfg-{key}\"", settings);
+        }
+
+        // Block lives inside the existing timing section; nav order unchanged (8 nav buttons).
+        var timingStart = settings.IndexOf("id=\"afSec-timing\"", StringComparison.Ordinal);
+        var categoriesStart = settings.IndexOf("id=\"afSec-categories\"", StringComparison.Ordinal);
+        var blockStart = settings.IndexOf("id=\"afSyncCfgBlock\"", StringComparison.Ordinal);
+        Assert.True(timingStart > 0 && categoriesStart > timingStart && blockStart > timingStart && blockStart < categoriesStart);
+        Assert.Equal(8, CountOccurrences(settings, "<button type=\"button\" data-section=\""));
+
+        var navOrder = new[] { "connection", "dashboard", "enforcement", "timing", "categories", "generation", "users", "advanced" };
+        var last = -1;
+        foreach (var section in navOrder)
+        {
+            var index = settings.IndexOf($"<button type=\"button\" data-section=\"{section}\"", StringComparison.Ordinal);
+            Assert.True(index > last, $"nav order changed at {section}");
+            last = index;
+        }
+
+        // No nested form introduced by the sync block.
+        Assert.DoesNotContain("id=\"afSyncForm\"", settings);
+    }
+
+    [Fact]
+    public void SettingsJs_ContainsSyncSettingsAndQueueHandlers()
+    {
+        var settingsJs = ReadEmbedded("AngelFin.Plugin.Configuration.AngelFinSettingsPage.js");
+
+        Assert.Contains("afSyncCfgBlock", settingsJs);
+        Assert.Contains("AF_SYNC_CONFIG_KEYS", settingsJs);
+        Assert.Contains("afSyncCfgSaveBtn", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/settings", settingsJs);
+        Assert.Contains("driftMinAnchorsPerThird", settingsJs);
+        Assert.Contains("editionChangeMinJumpMs", settingsJs);
+        Assert.Contains("driftSnapTolerance", settingsJs);
+        Assert.Contains("timingOnlyMaxConfidence", settingsJs);
+        Assert.Contains("bindSyncSettings", settingsJs);
+        Assert.Contains("loadSyncSettings", settingsJs);
+        Assert.Contains("saveSyncSettings", settingsJs);
+        Assert.Contains("data-af-queue-action", settingsJs);
+        Assert.Contains("afSyncQueueAction", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/queue/pause", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/queue/resume", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/queue/cancel", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/queue/scan", settingsJs);
+    }
+
+    [Fact]
+    public void SyncPanel_PossibleDifferentEdition_RendersWarningAndQueueControls()
+    {
+        var key = new SynchronizationKey(
+            Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            string.Empty, string.Empty, "flt_sync_ui_movie", "rev-ui-movie");
+        var storeDir = Path.Combine(_dir, "sync-store");
+        var store = new JsonSynchronizationStore(storeDir);
+        store.SaveResult(new SynchronizationResult
+        {
+            MediaItemId = key.MediaItemId.ToString("D"),
+            FilterId = key.FilterId,
+            RevisionId = key.RevisionId,
+            Status = SynchronizationState.PossibleDifferentEdition,
+            Method = SynchronizationMethod.SubtitleAnchors,
+            Confidence = 0.42,
+            MatchedAnchors = 10,
+            TotalAnchors = 10,
+            RequiresReview = true,
+            AlgorithmVersion = 1,
+            SettingsVersion = 1,
+            AnalyzedAtUtc = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero),
+            ReviewReason = "abrupt timing change near 01:04:00 (Δ 45.4 s) — possible different edition",
+            DiscontinuityReferenceMs = 3_840_000,
+            DiscontinuityLocalMs = 3_885_400,
+            DiscontinuityDeltaMs = 45_400,
+            DiscontinuitySegmentCount = 2
+        });
+        var priorService = AngelFinRuntime.SynchronizationService;
+        var priorStore = AngelFinRuntime.SynchronizationStore;
+        var priorQueue = AngelFinRuntime.SynchronizationAnalysisQueue;
+        try
+        {
+            AngelFinRuntime.SynchronizationStore = store;
+            AngelFinRuntime.SynchronizationService = new FilterSynchronizationService(store, warn: null);
+            AngelFinRuntime.SynchronizationAnalysisQueue = null;
+
+            var controller = new AngelFinSynchronizationController();
+            var html = controller.BuildPanelHtml("flt_sync_ui_movie", null, null, null);
+
+            Assert.Contains("warning: possible different edition — automatic correction withheld; detected a 45.4 s timing change near 01:04:00", html);
+            Assert.Contains("Possible different edition (Δ 45.4 s near 01:04:00)", html);
+            Assert.Contains("af-sync-warning", html);
+            Assert.Contains("data-af-queue-action='pause'", html);
+            Assert.Contains("data-af-queue-action='resume'", html);
+            Assert.Contains("data-af-queue-action='scan'", html);
+            Assert.Contains("Analyze unprocessed filters", html);
+            Assert.Contains("data-queue-status='1'", html);
+            Assert.DoesNotContain("<form", html, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            AngelFinRuntime.SynchronizationService = priorService;
+            AngelFinRuntime.SynchronizationStore = priorStore;
+            AngelFinRuntime.SynchronizationAnalysisQueue = priorQueue;
+        }
+    }
+
+    private static int CountOccurrences(string text, string token)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(token, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += token.Length;
+        }
+
+        return count;
     }
 }

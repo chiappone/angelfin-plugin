@@ -232,6 +232,20 @@ public sealed class SynchronizationResult
     /// </summary>
     [JsonPropertyName("approvedForEnforcement")]
     public bool ApprovedForEnforcement { get; set; }
+
+    // ---- Wave 3: edition-change / discontinuity data (approximate location + delta) ----
+
+    [JsonPropertyName("discontinuityReferenceMs")]
+    public long? DiscontinuityReferenceMs { get; set; }
+
+    [JsonPropertyName("discontinuityLocalMs")]
+    public long? DiscontinuityLocalMs { get; set; }
+
+    [JsonPropertyName("discontinuityDeltaMs")]
+    public long? DiscontinuityDeltaMs { get; set; }
+
+    [JsonPropertyName("discontinuitySegmentCount")]
+    public int? DiscontinuitySegmentCount { get; set; }
 }
 
 /// <summary>Local manual timing correction (never written into the filter document).</summary>

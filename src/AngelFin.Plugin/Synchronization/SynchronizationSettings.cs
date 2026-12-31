@@ -85,6 +85,26 @@ public sealed class SynchronizationSettings
     [JsonPropertyName("enableSubtitlecatFallbackForSync")]
     public bool EnableSubtitlecatFallbackForSync { get; set; }
 
+    // ---- Wave 3: drift / edition-change / timing-only settings ----
+
+    [JsonPropertyName("driftMinAnchorsPerThird")]
+    public int DriftMinAnchorsPerThird { get; set; } = 2;
+
+    [JsonPropertyName("editionChangeMinJumpMs")]
+    public long EditionChangeMinJumpMs { get; set; } = 1500;
+
+    [JsonPropertyName("editionChangeMinAnchorsPerSegment")]
+    public int EditionChangeMinAnchorsPerSegment { get; set; } = 4;
+
+    [JsonPropertyName("editionChangeMinSegments")]
+    public int EditionChangeMinSegments { get; set; } = 2;
+
+    [JsonPropertyName("driftSnapTolerance")]
+    public double DriftSnapTolerance { get; set; } = 0.0008;
+
+    [JsonPropertyName("timingOnlyMaxConfidence")]
+    public double TimingOnlyMaxConfidence { get; set; } = 0.60;
+
     /// <summary>Sanitizes ranges in place and returns this instance.</summary>
     public SynchronizationSettings Clamp()
     {
@@ -105,6 +125,12 @@ public sealed class SynchronizationSettings
         AlreadyAlignedToleranceMs = Math.Max(0, AlreadyAlignedToleranceMs);
         MinInlierToleranceMs = Math.Max(0, MinInlierToleranceMs);
         MaxInlierToleranceMs = Math.Max(MinInlierToleranceMs, MaxInlierToleranceMs);
+        DriftMinAnchorsPerThird = Math.Clamp(DriftMinAnchorsPerThird, 0, 100);
+        EditionChangeMinJumpMs = Math.Clamp(EditionChangeMinJumpMs, 100, 60_000);
+        EditionChangeMinAnchorsPerSegment = Math.Clamp(EditionChangeMinAnchorsPerSegment, 2, 100);
+        EditionChangeMinSegments = Math.Clamp(EditionChangeMinSegments, 2, 10);
+        DriftSnapTolerance = Math.Clamp(DriftSnapTolerance, 0.0, 0.01);
+        TimingOnlyMaxConfidence = Math.Clamp(TimingOnlyMaxConfidence, 0.0, 1.0);
         return this;
     }
 
@@ -135,7 +161,13 @@ public sealed class SynchronizationSettings
         MinInlierToleranceMs = MinInlierToleranceMs,
         MaxInlierToleranceMs = MaxInlierToleranceMs,
         EnableTimingOnlyMatching = EnableTimingOnlyMatching,
-        EnableSubtitlecatFallbackForSync = EnableSubtitlecatFallbackForSync
+        EnableSubtitlecatFallbackForSync = EnableSubtitlecatFallbackForSync,
+        DriftMinAnchorsPerThird = DriftMinAnchorsPerThird,
+        EditionChangeMinJumpMs = EditionChangeMinJumpMs,
+        EditionChangeMinAnchorsPerSegment = EditionChangeMinAnchorsPerSegment,
+        EditionChangeMinSegments = EditionChangeMinSegments,
+        DriftSnapTolerance = DriftSnapTolerance,
+        TimingOnlyMaxConfidence = TimingOnlyMaxConfidence
     };
 }
 
