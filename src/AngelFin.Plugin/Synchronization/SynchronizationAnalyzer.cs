@@ -52,6 +52,21 @@ public sealed class SynchronizationAnalyzer
                 return Insufficient(request, settings, "no local subtitle cues", totalAnchors: 0, method: SynchronizationMethod.SubtitleAnchors);
             }
 
+            // Wave 4: fingerprint evidence is release-independent and text-free;
+            // try it FIRST. Validated structure only (unknown version/method
+            // treated as absent); any failure falls through to label anchors.
+            var fingerprint = request.Timeline.Meta?.Synchronization;
+            if (fingerprint is not null
+                && SynchronizationFingerprintValidator.Validate(
+                    fingerprint, request.Timeline.Edition?.RuntimeMs).Ok)
+            {
+                var fingerprintOutcome = TryFingerprint(request, settings, fingerprint, out var fingerprintPassed);
+                if (fingerprintPassed && fingerprintOutcome is not null)
+                {
+                    return fingerprintOutcome;
+                }
+            }
+
             var anchors = AnchorExtractor.Extract(request.Timeline);
             if (anchors.Count == 0)
             {
@@ -89,9 +104,22 @@ public sealed class SynchronizationAnalyzer
             }
 
             var points = new List<(long OffsetMs, double Weight)>(matchSet.Matched.Count);
+            var orderedAnchors = new List<DriftAnchor>(matchSet.Matched.Count);
+            var anyLowerConfidence = false;
+            var hasWordlistAnchor = false;
             foreach (var match in matchSet.Matched)
             {
                 points.Add((match.OffsetMs, match.Weight));
+                orderedAnchors.Add(new DriftAnchor(
+                    match.Anchor.ReferenceAnchorMs, match.LocalMs, match.Weight));
+                if (match.Anchor.LowerConfidence)
+                {
+                    anyLowerConfidence = true;
+                }
+                else
+                {
+                    hasWordlistAnchor = true;
+                }
             }
 
             var estimate = OffsetEstimator.Estimate(points, points, OffsetEstimationOptions.From(settings));
@@ -105,177 +133,21 @@ public sealed class SynchronizationAnalyzer
                     SynchronizationMethod.SubtitleAnchors);
             }
 
-            // Inlier local times drive temporal coverage.
-            var outlierSet = new HashSet<int>(estimate.Outliers);
-            long minInlierLocal = long.MaxValue;
-            long maxInlierLocal = long.MinValue;
-            long maxLocalAny = 0;
-            var anyLowerConfidence = false;
-            for (var i = 0; i < matchSet.Matched.Count; i++)
-            {
-                var local = matchSet.Matched[i].LocalMs;
-                if (local > maxLocalAny)
-                {
-                    maxLocalAny = local;
-                }
-
-                if (matchSet.Matched[i].Anchor.LowerConfidence)
-                {
-                    anyLowerConfidence = true;
-                }
-
-                if (outlierSet.Contains(i))
-                {
-                    continue;
-                }
-
-                if (local < minInlierLocal)
-                {
-                    minInlierLocal = local;
-                }
-
-                if (local > maxInlierLocal)
-                {
-                    maxInlierLocal = local;
-                }
-            }
-
-            var runtimeUnknown = request.RuntimeMs is not > 0;
-            double temporalCoverage = 0;
-            if (minInlierLocal <= maxInlierLocal)
-            {
-                var span = maxInlierLocal - minInlierLocal;
-                var denominator = runtimeUnknown
-                    ? Math.Max(maxLocalAny, 1)
-                    : request.RuntimeMs!.Value;
-                temporalCoverage = Math.Clamp(span / (double)denominator, 0.0, 1.0);
-            }
-
-            var metrics = new ConfidenceMetrics
-            {
-                MatchedAnchors = matchSet.Matched.Count,
-                TotalAnchors = anchors.Count,
-                AmbiguousDropped = matchSet.AmbiguousDropped,
-                DuplicateCueDropped = matchSet.DuplicateCueDropped,
-                TemporalCoverage = Math.Round(temporalCoverage, 4),
-                RuntimeUnknown = runtimeUnknown,
-                InlierRatio = estimate.InlierRatio,
-                MedianResidualMs = estimate.MedianResidualMs,
-                P95ResidualMs = estimate.P95ResidualMs,
-                HoldoutCoverage = estimate.HoldoutInsufficient ? null : estimate.HoldoutCoverage,
-                HoldoutInsufficient = estimate.HoldoutInsufficient,
-                HoldoutAnchorCount = estimate.HoldoutCount,
-                AnyLowerConfidenceAnchor = anyLowerConfidence,
-                OffsetMs = estimate.OffsetMs,
-                NoLocalCues = false
-            };
-
-            var confidence = ConfidenceModel.Evaluate(ConfidenceGates.From(settings), metrics, settings);
-
-            var hasWordlistAnchor = false;
-            foreach (var match in matchSet.Matched)
-            {
-                if (!match.Anchor.LowerConfidence)
-                {
-                    hasWordlistAnchor = true;
-                    break;
-                }
-            }
-
-            // Wave 3: drift model selection + edition-change detection run on
-            // the ordered matched anchor pairs (reference order).
-            var orderedAnchors = new List<DriftAnchor>(matchSet.Matched.Count);
-            foreach (var match in matchSet.Matched)
-            {
-                orderedAnchors.Add(new DriftAnchor(
-                    match.Anchor.ReferenceAnchorMs, match.LocalMs, match.Weight));
-            }
-
-            var drift = DriftEstimator.Evaluate(
-                orderedAnchors, request.RuntimeMs, settings, request.Timeline.Edition?.FrameRate);
-            var edition = EditionChangeDetector.Detect(orderedAnchors, request.RuntimeMs, settings);
-
-            if (PiecewiseQualifies(drift, edition, orderedAnchors, settings))
-            {
-                return EditionResult(
-                    request, settings, confidence, drift, edition, estimate,
-                    matchSet.Matched.Count, anchors.Count, temporalCoverage);
-            }
-
-            if (drift.LinearWins)
-            {
-                return LinearResult(
-                    request,
-                    settings,
-                    drift,
-                    edition,
-                    matchSet.Matched.Count,
-                    anchors.Count,
-                    matchSet.AmbiguousDropped,
-                    matchSet.DuplicateCueDropped,
-                    runtimeUnknown,
-                    anyLowerConfidence,
-                    hasWordlistAnchor);
-            }
-
-            var reviewReasons = new List<string>();
-            if (confidence.Status == SynchronizationState.LowConfidence)
-            {
-                reviewReasons.Add("low confidence");
-            }
-
-            if (confidence.FailedGates.Count > 0)
-            {
-                reviewReasons.Add("failed gates: " + string.Join(", ", confidence.FailedGates));
-            }
-
-            if (!confidence.FailedGates.Contains("minHoldoutCoverage") && estimate.HoldoutInsufficient)
-            {
-                reviewReasons.Add("holdout set too small for validation");
-            }
-
-            if (!hasWordlistAnchor)
-            {
-                reviewReasons.Add("only lower-confidence (non-wordlist) anchors");
-            }
-
-            var requiresReview = confidence.Status is SynchronizationState.LowConfidence
-                or SynchronizationState.PossibleDifferentEdition
-                or SynchronizationState.InsufficientEvidence
-                || confidence.FailedGates.Contains("minHoldoutCoverage")
-                || !hasWordlistAnchor;
-
-            var result = new SynchronizationResult
-            {
-                MediaItemId = request.Key.MediaItemId.ToString("D"),
-                MediaSourceId = request.Key.MediaSourceId ?? string.Empty,
-                EpisodeKey = request.Key.EpisodeKey ?? string.Empty,
-                FilterId = request.Key.FilterId ?? string.Empty,
-                RevisionId = request.Key.RevisionId,
-                FileIdentity = request.FileIdentity ?? string.Empty,
-                LocalRuntimeMs = request.RuntimeMs,
-                AudioTrackKey = request.AudioTrackKey ?? string.Empty,
-                SubtitleKey = request.SubtitleKey ?? string.Empty,
-                Status = confidence.Status,
-                Method = SynchronizationMethod.SubtitleAnchors,
-                OffsetMs = estimate.OffsetMs,
-                ScaleFactor = 1.0,
-                Confidence = confidence.Confidence,
-                MatchedAnchors = matchSet.Matched.Count,
-                TotalAnchors = anchors.Count,
-                MedianResidualMs = estimate.MedianResidualMs,
-                P95ResidualMs = estimate.P95ResidualMs,
-                TemporalCoverage = Math.Round(temporalCoverage, 4),
-                RequiresReview = requiresReview,
-                AlgorithmVersion = settings.AlgorithmVersion > 0 ? settings.AlgorithmVersion : AlgorithmVersion,
-                SettingsVersion = settings.SettingsVersion > 0 ? settings.SettingsVersion : 1,
-                AnalyzedAtUtc = _clock(),
-                ReviewReason = reviewReasons.Count > 0 ? string.Join("; ", reviewReasons) : null,
-                DiagnosticsJson = BuildDiagnostics(
-                    confidence.DiagnosticsJson, confidence.Status.ToString(), drift, edition, includeEdition: false)
-            };
-
-            return new SynchronizationAnalysisOutcome(result, null);
+            return EvaluateEvidence(
+                request,
+                settings,
+                orderedAnchors,
+                estimate,
+                matchSet.Matched.Count,
+                anchors.Count,
+                matchSet.AmbiguousDropped,
+                matchSet.DuplicateCueDropped,
+                anyLowerConfidence,
+                hasWordlistAnchor,
+                SynchronizationMethod.SubtitleAnchors,
+                fingerprintEvidence: false,
+                diagnosticsSource: null,
+                out _);
         }
         catch (OperationCanceledException)
         {
@@ -288,6 +160,247 @@ public sealed class SynchronizationAnalyzer
                 BuildFailed(request.Key, settings, error),
                 error);
         }
+    }
+
+    /// <summary>
+    /// Wave 4: fingerprint-first evidence path. Matches the fingerprint windows
+    /// against the local cues, feeds per-window offsets (weights = aligned cue
+    /// count) through the SAME OffsetEstimator / drift / edition-detection
+    /// path as label anchors, and reports whether the gates passed.
+    /// </summary>
+    private SynchronizationAnalysisOutcome? TryFingerprint(
+        SynchronizationAnalysisRequest request,
+        SynchronizationSettings settings,
+        FilterSynchronizationFingerprint fingerprint,
+        out bool passedGates)
+    {
+        passedGates = false;
+        var match = FingerprintMatcher.Match(fingerprint, request.LocalCues, request.RuntimeMs, settings);
+        if (match.AcceptedWindows == 0)
+        {
+            return null;
+        }
+
+        var points = new List<(long OffsetMs, double Weight)>(match.AcceptedWindows);
+        var pairs = new List<DriftAnchor>(match.AcceptedWindows);
+        foreach (var window in match.MatchedWindows)
+        {
+            points.Add((window.OffsetMs, window.Weight));
+            pairs.Add(new DriftAnchor(window.ReferenceAnchorMs, window.LocalMs, window.Weight));
+        }
+
+        var estimate = OffsetEstimator.Estimate(points, points, OffsetEstimationOptions.From(settings));
+        if (!estimate.Sufficient)
+        {
+            return null;
+        }
+
+        return EvaluateEvidence(
+            request,
+            settings,
+            pairs,
+            estimate,
+            match.AcceptedWindows,
+            fingerprint.Windows?.Count ?? match.TotalWindows,
+            match.RejectedWindows,
+            0,
+            anyLowerConfidence: false,
+            hasHighConfidenceEvidence: true,
+            SynchronizationMethod.SubtitleTimingFingerprint,
+            fingerprintEvidence: true,
+            diagnosticsSource: "fingerprint",
+            out passedGates);
+    }
+
+    /// <summary>
+    /// Shared evidence evaluation: temporal coverage, confidence gates, W3
+    /// drift model selection and edition-change detection on ordered anchor /
+    /// window pairs. Used unchanged by label anchors and fingerprint windows.
+    /// </summary>
+    private SynchronizationAnalysisOutcome EvaluateEvidence(
+        SynchronizationAnalysisRequest request,
+        SynchronizationSettings settings,
+        IReadOnlyList<DriftAnchor> orderedPairs,
+        EstimateResult estimate,
+        int matchedAnchors,
+        int totalAnchors,
+        int ambiguousDropped,
+        int duplicateCueDropped,
+        bool anyLowerConfidence,
+        bool hasHighConfidenceEvidence,
+        SynchronizationMethod method,
+        bool fingerprintEvidence,
+        string? diagnosticsSource,
+        out bool passedGates)
+    {
+        passedGates = false;
+
+        // Inlier local times drive temporal coverage.
+        var outlierSet = new HashSet<int>(estimate.Outliers);
+        long minInlierLocal = long.MaxValue;
+        long maxInlierLocal = long.MinValue;
+        long maxLocalAny = 0;
+        for (var i = 0; i < orderedPairs.Count; i++)
+        {
+            var local = orderedPairs[i].LocalMs;
+            if (local > maxLocalAny)
+            {
+                maxLocalAny = local;
+            }
+
+            if (outlierSet.Contains(i))
+            {
+                continue;
+            }
+
+            if (local < minInlierLocal)
+            {
+                minInlierLocal = local;
+            }
+
+            if (local > maxInlierLocal)
+            {
+                maxInlierLocal = local;
+            }
+        }
+
+        var runtimeUnknown = request.RuntimeMs is not > 0;
+        double temporalCoverage = 0;
+        if (minInlierLocal <= maxInlierLocal)
+        {
+            var span = maxInlierLocal - minInlierLocal;
+            var denominator = runtimeUnknown
+                ? Math.Max(maxLocalAny, 1)
+                : request.RuntimeMs!.Value;
+            temporalCoverage = Math.Clamp(span / (double)denominator, 0.0, 1.0);
+        }
+
+        var confidenceGates = ConfidenceGates.From(settings);
+        if (fingerprintEvidence)
+        {
+            confidenceGates = confidenceGates with
+            {
+                MinMatchedAnchors = Math.Max(1, settings.FingerprintMinMatchedAnchors)
+            };
+        }
+
+        var metrics = new ConfidenceMetrics
+        {
+            MatchedAnchors = matchedAnchors,
+            TotalAnchors = totalAnchors,
+            AmbiguousDropped = ambiguousDropped,
+            DuplicateCueDropped = duplicateCueDropped,
+            TemporalCoverage = Math.Round(temporalCoverage, 4),
+            RuntimeUnknown = runtimeUnknown,
+            InlierRatio = estimate.InlierRatio,
+            MedianResidualMs = estimate.MedianResidualMs,
+            P95ResidualMs = estimate.P95ResidualMs,
+            HoldoutCoverage = estimate.HoldoutInsufficient ? null : estimate.HoldoutCoverage,
+            HoldoutInsufficient = estimate.HoldoutInsufficient,
+            HoldoutAnchorCount = estimate.HoldoutCount,
+            AnyLowerConfidenceAnchor = anyLowerConfidence,
+            OffsetMs = estimate.OffsetMs,
+            NoLocalCues = false
+        };
+
+        var confidence = ConfidenceModel.Evaluate(
+            confidenceGates, metrics, settings, fingerprintEvidence);
+
+        // Wave 3: drift model selection + edition-change detection run on the
+        // ordered matched pairs (reference order) — same path for both sources.
+        var drift = DriftEstimator.Evaluate(
+            orderedPairs, request.RuntimeMs, settings, request.Timeline.Edition?.FrameRate);
+        var edition = EditionChangeDetector.Detect(orderedPairs, request.RuntimeMs, settings);
+
+        if (PiecewiseQualifies(drift, edition, orderedPairs, settings))
+        {
+            passedGates = true;
+            return EditionResult(
+                request, settings, confidence, drift, edition, estimate,
+                matchedAnchors, totalAnchors, temporalCoverage, method, diagnosticsSource);
+        }
+
+        if (drift.LinearWins)
+        {
+            return LinearResult(
+                request,
+                settings,
+                drift,
+                edition,
+                matchedAnchors,
+                totalAnchors,
+                ambiguousDropped,
+                duplicateCueDropped,
+                runtimeUnknown,
+                anyLowerConfidence,
+                hasHighConfidenceEvidence,
+                method,
+                fingerprintEvidence,
+                diagnosticsSource,
+                out passedGates);
+        }
+
+        var reviewReasons = new List<string>();
+        if (confidence.Status == SynchronizationState.LowConfidence)
+        {
+            reviewReasons.Add("low confidence");
+        }
+
+        if (confidence.FailedGates.Count > 0)
+        {
+            reviewReasons.Add("failed gates: " + string.Join(", ", confidence.FailedGates));
+        }
+
+        if (!confidence.FailedGates.Contains("minHoldoutCoverage") && estimate.HoldoutInsufficient)
+        {
+            reviewReasons.Add("holdout set too small for validation");
+        }
+
+        if (!hasHighConfidenceEvidence)
+        {
+            reviewReasons.Add("only lower-confidence (non-wordlist) anchors");
+        }
+
+        var requiresReview = confidence.Status is SynchronizationState.LowConfidence
+            or SynchronizationState.PossibleDifferentEdition
+            or SynchronizationState.InsufficientEvidence
+            || confidence.FailedGates.Contains("minHoldoutCoverage")
+            || !hasHighConfidenceEvidence;
+
+        var result = new SynchronizationResult
+        {
+            MediaItemId = request.Key.MediaItemId.ToString("D"),
+            MediaSourceId = request.Key.MediaSourceId ?? string.Empty,
+            EpisodeKey = request.Key.EpisodeKey ?? string.Empty,
+            FilterId = request.Key.FilterId ?? string.Empty,
+            RevisionId = request.Key.RevisionId,
+            FileIdentity = request.FileIdentity ?? string.Empty,
+            LocalRuntimeMs = request.RuntimeMs,
+            AudioTrackKey = request.AudioTrackKey ?? string.Empty,
+            SubtitleKey = request.SubtitleKey ?? string.Empty,
+            Status = confidence.Status,
+            Method = method,
+            OffsetMs = estimate.OffsetMs,
+            ScaleFactor = 1.0,
+            Confidence = confidence.Confidence,
+            MatchedAnchors = matchedAnchors,
+            TotalAnchors = totalAnchors,
+            MedianResidualMs = estimate.MedianResidualMs,
+            P95ResidualMs = estimate.P95ResidualMs,
+            TemporalCoverage = Math.Round(temporalCoverage, 4),
+            RequiresReview = requiresReview,
+            AlgorithmVersion = settings.AlgorithmVersion > 0 ? settings.AlgorithmVersion : AlgorithmVersion,
+            SettingsVersion = settings.SettingsVersion > 0 ? settings.SettingsVersion : 1,
+            AnalyzedAtUtc = _clock(),
+            ReviewReason = reviewReasons.Count > 0 ? string.Join("; ", reviewReasons) : null,
+            DiagnosticsJson = BuildDiagnostics(
+                confidence.DiagnosticsJson, confidence.Status.ToString(), drift, edition,
+                includeEdition: false, sourceMarker: diagnosticsSource)
+        };
+
+        passedGates = confidence.Status is SynchronizationState.AlreadyAligned
+            or SynchronizationState.ConstantOffset;
+        return new SynchronizationAnalysisOutcome(result, null);
     }
 
     private static bool PiecewiseQualifies(
@@ -386,7 +499,9 @@ public sealed class SynchronizationAnalyzer
         EstimateResult estimate,
         int matchedAnchors,
         int totalAnchors,
-        double temporalCoverage)
+        double temporalCoverage,
+        SynchronizationMethod method,
+        string? diagnosticsSource)
     {
         var referenceMs = edition.ReferenceMs ?? 0;
         var deltaMs = edition.DeltaMs ?? 0;
@@ -412,7 +527,7 @@ public sealed class SynchronizationAnalyzer
             AudioTrackKey = request.AudioTrackKey ?? string.Empty,
             SubtitleKey = request.SubtitleKey ?? string.Empty,
             Status = SynchronizationState.PossibleDifferentEdition,
-            Method = SynchronizationMethod.SubtitleAnchors,
+            Method = method,
             OffsetMs = estimate.OffsetMs,
             ScaleFactor = 1.0,
             Confidence = confidence.Confidence,
@@ -431,7 +546,8 @@ public sealed class SynchronizationAnalyzer
                 SynchronizationState.PossibleDifferentEdition.ToString(),
                 drift,
                 edition,
-                includeEdition: true),
+                includeEdition: true,
+                sourceMarker: diagnosticsSource),
             DiscontinuityReferenceMs = referenceMs,
             DiscontinuityLocalMs = localMs,
             DiscontinuityDeltaMs = deltaMs,
@@ -452,7 +568,11 @@ public sealed class SynchronizationAnalyzer
         int duplicateCueDropped,
         bool runtimeUnknown,
         bool anyLowerConfidence,
-        bool hasWordlistAnchor)
+        bool hasHighConfidenceEvidence,
+        SynchronizationMethod method,
+        bool fingerprintEvidence,
+        string? diagnosticsSource,
+        out bool passedGates)
     {
         var linear = drift.Linear;
         var metrics = new ConfidenceMetrics
@@ -474,7 +594,17 @@ public sealed class SynchronizationAnalyzer
             NoLocalCues = false
         };
 
-        var confidence = ConfidenceModel.Evaluate(ConfidenceGates.From(settings), metrics, settings);
+        var confidenceGates = ConfidenceGates.From(settings);
+        if (fingerprintEvidence)
+        {
+            confidenceGates = confidenceGates with
+            {
+                MinMatchedAnchors = Math.Max(1, settings.FingerprintMinMatchedAnchors)
+            };
+        }
+
+        var confidence = ConfidenceModel.Evaluate(
+            confidenceGates, metrics, settings, fingerprintEvidence);
         var hardGatePass = confidence.FailedGates.Count == 0
             && confidence.Status != SynchronizationState.InsufficientEvidence;
         var status = hardGatePass
@@ -499,7 +629,7 @@ public sealed class SynchronizationAnalyzer
             reviewReasons.Add("holdout set too small for validation");
         }
 
-        if (!hasWordlistAnchor)
+        if (!hasHighConfidenceEvidence)
         {
             reviewReasons.Add("only lower-confidence (non-wordlist) anchors");
         }
@@ -507,7 +637,7 @@ public sealed class SynchronizationAnalyzer
         var requiresReview = status is SynchronizationState.LowConfidence
                 or SynchronizationState.InsufficientEvidence
             || confidence.FailedGates.Contains("minHoldoutCoverage")
-            || !hasWordlistAnchor;
+            || !hasHighConfidenceEvidence;
 
         var result = new SynchronizationResult
         {
@@ -521,7 +651,7 @@ public sealed class SynchronizationAnalyzer
             AudioTrackKey = request.AudioTrackKey ?? string.Empty,
             SubtitleKey = request.SubtitleKey ?? string.Empty,
             Status = status,
-            Method = SynchronizationMethod.SubtitleAnchors,
+            Method = method,
             OffsetMs = linear.OffsetMs,
             ScaleFactor = linear.Scale,
             Confidence = confidence.Confidence,
@@ -536,9 +666,11 @@ public sealed class SynchronizationAnalyzer
             AnalyzedAtUtc = _clock(),
             ReviewReason = reviewReasons.Count > 0 ? string.Join("; ", reviewReasons) : null,
             DiagnosticsJson = BuildDiagnostics(
-                confidence.DiagnosticsJson, status.ToString(), drift, edition, includeEdition: false)
+                confidence.DiagnosticsJson, status.ToString(), drift, edition,
+                includeEdition: false, sourceMarker: diagnosticsSource)
         };
 
+        passedGates = status == SynchronizationState.LinearDrift;
         return new SynchronizationAnalysisOutcome(result, null);
     }
 
@@ -547,7 +679,8 @@ public sealed class SynchronizationAnalyzer
         string finalStatus,
         DriftStudyResult drift,
         EditionChangeResult edition,
-        bool includeEdition)
+        bool includeEdition,
+        string? sourceMarker = null)
     {
         try
         {
@@ -564,6 +697,11 @@ public sealed class SynchronizationAnalyzer
             if (root["gates"] is JsonObject gates)
             {
                 gates["status"] = finalStatus;
+            }
+
+            if (!string.IsNullOrWhiteSpace(sourceMarker))
+            {
+                root["source"] = sourceMarker;
             }
 
             var driftNode = new JsonObject
@@ -633,6 +771,10 @@ public sealed class SynchronizationAnalyzer
                 ["gates"] = root["gates"]?.DeepClone(),
                 ["drift"] = driftNode.DeepClone()
             };
+            if (!string.IsNullOrWhiteSpace(sourceMarker))
+            {
+                minimal["source"] = sourceMarker;
+            }
             if (includeEdition && root["editionChange"] is JsonNode editionNode)
             {
                 minimal["editionChange"] = editionNode.DeepClone();

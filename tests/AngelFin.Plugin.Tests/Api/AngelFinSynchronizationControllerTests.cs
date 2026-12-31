@@ -408,7 +408,8 @@ public sealed class AngelFinSynchronizationControllerTests : IDisposable
             MaxAutomaticScaleDelta = 0.9,
             MinConfidence = 2.0,
             BackgroundAnalysisConcurrency = 9,
-            ManualOffsetLimitMs = 99_999_999
+            ManualOffsetLimitMs = 99_999_999,
+            FingerprintMinMatchedAnchors = 99
         });
         var root = (JsonElement)JsonValue(patched)!;
         Assert.True(root.GetProperty("ok").GetBoolean());
@@ -420,6 +421,7 @@ public sealed class AngelFinSynchronizationControllerTests : IDisposable
         Assert.Equal(1.0, settings.GetProperty("minConfidence").GetDouble());
         Assert.Equal(4, settings.GetProperty("backgroundAnalysisConcurrency").GetInt32());
         Assert.Equal(3_600_000, settings.GetProperty("manualOffsetLimitMs").GetInt64());
+        Assert.Equal(32, settings.GetProperty("fingerprintMinMatchedAnchors").GetInt32());
 
         // Partial update: omitted fields stay unchanged.
         var second = controller.SaveSettingsCore(new AngelFinSynchronizationController.SynchronizationSettingsPatch

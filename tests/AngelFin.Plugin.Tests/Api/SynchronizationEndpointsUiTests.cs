@@ -211,7 +211,8 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
                      "minInlierToleranceMs", "maxInlierToleranceMs", "enableTimingOnlyMatching",
                      "enableSubtitlecatFallbackForSync", "driftMinAnchorsPerThird",
                      "editionChangeMinJumpMs", "editionChangeMinAnchorsPerSegment",
-                     "editionChangeMinSegments", "driftSnapTolerance", "timingOnlyMaxConfidence"
+                     "editionChangeMinSegments", "driftSnapTolerance", "timingOnlyMaxConfidence",
+                     "fingerprintMinMatchedAnchors"
                  })
         {
             Assert.Contains($"id=\"afSyncCfg-{key}\"", settings);
@@ -250,6 +251,7 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("editionChangeMinJumpMs", settingsJs);
         Assert.Contains("driftSnapTolerance", settingsJs);
         Assert.Contains("timingOnlyMaxConfidence", settingsJs);
+        Assert.Contains("fingerprintMinMatchedAnchors", settingsJs);
         Assert.Contains("bindSyncSettings", settingsJs);
         Assert.Contains("loadSyncSettings", settingsJs);
         Assert.Contains("saveSyncSettings", settingsJs);

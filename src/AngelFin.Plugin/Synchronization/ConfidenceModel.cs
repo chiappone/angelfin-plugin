@@ -24,7 +24,8 @@ public static class ConfidenceModel
     public static ConfidenceResult Evaluate(
         ConfidenceGates gates,
         ConfidenceMetrics metrics,
-        SynchronizationSettings? options = null)
+        SynchronizationSettings? options = null,
+        bool fingerprintEvidence = false)
     {
         if (gates is null)
         {
@@ -52,7 +53,10 @@ public static class ConfidenceModel
                 gates.AlreadyAlignedToleranceMs);
         }
 
-        var anchorScore = Clamp01(metrics.MatchedAnchors / (double)Math.Max(gateRef.MinMatchedAnchors, 10));
+        var anchorDenominator = fingerprintEvidence
+            ? Math.Max(gateRef.MinMatchedAnchors, 1)
+            : Math.Max(gateRef.MinMatchedAnchors, 10);
+        var anchorScore = Clamp01(metrics.MatchedAnchors / (double)anchorDenominator);
         var inlierScore = Clamp01(metrics.InlierRatio);
         var coverageScore = Clamp01(metrics.TemporalCoverage / Math.Max(gateRef.MinTemporalCoverage, 0.01));
         var residualScore = Clamp01(1.0 - metrics.MedianResidualMs / (double)Math.Max(gateRef.MaxMedianResidualMs, 1));

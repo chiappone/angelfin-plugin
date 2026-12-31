@@ -1448,7 +1448,8 @@ export default function (view, params) {
         'minInlierToleranceMs', 'maxInlierToleranceMs', 'enableTimingOnlyMatching',
         'enableSubtitlecatFallbackForSync', 'driftMinAnchorsPerThird',
         'editionChangeMinJumpMs', 'editionChangeMinAnchorsPerSegment',
-        'editionChangeMinSegments', 'driftSnapTolerance', 'timingOnlyMaxConfidence'
+        'editionChangeMinSegments', 'driftSnapTolerance', 'timingOnlyMaxConfidence',
+        'fingerprintMinMatchedAnchors'
     ];
     const AF_SYNC_CONFIG_BOOLS = {
         enabled: true, reportOnly: true, autoAnalyzeOnDownload: true,

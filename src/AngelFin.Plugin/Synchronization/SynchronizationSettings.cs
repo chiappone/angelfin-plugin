@@ -105,6 +105,11 @@ public sealed class SynchronizationSettings
     [JsonPropertyName("timingOnlyMaxConfidence")]
     public double TimingOnlyMaxConfidence { get; set; } = 0.60;
 
+    // ---- Wave 4: timing fingerprint matching gate ----
+
+    [JsonPropertyName("fingerprintMinMatchedAnchors")]
+    public int FingerprintMinMatchedAnchors { get; set; } = 6;
+
     /// <summary>Sanitizes ranges in place and returns this instance.</summary>
     public SynchronizationSettings Clamp()
     {
@@ -131,6 +136,7 @@ public sealed class SynchronizationSettings
         EditionChangeMinSegments = Math.Clamp(EditionChangeMinSegments, 2, 10);
         DriftSnapTolerance = Math.Clamp(DriftSnapTolerance, 0.0, 0.01);
         TimingOnlyMaxConfidence = Math.Clamp(TimingOnlyMaxConfidence, 0.0, 1.0);
+        FingerprintMinMatchedAnchors = Math.Clamp(FingerprintMinMatchedAnchors, 1, 32);
         return this;
     }
 
@@ -167,7 +173,8 @@ public sealed class SynchronizationSettings
         EditionChangeMinAnchorsPerSegment = EditionChangeMinAnchorsPerSegment,
         EditionChangeMinSegments = EditionChangeMinSegments,
         DriftSnapTolerance = DriftSnapTolerance,
-        TimingOnlyMaxConfidence = TimingOnlyMaxConfidence
+        TimingOnlyMaxConfidence = TimingOnlyMaxConfidence,
+        FingerprintMinMatchedAnchors = FingerprintMinMatchedAnchors
     };
 }
 

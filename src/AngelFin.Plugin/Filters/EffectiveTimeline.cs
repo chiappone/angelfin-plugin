@@ -24,7 +24,27 @@ public static class EffectiveTimeline
         Coverage = episode.Coverage,
         Entries = episode.Entries ?? new List<FilterEntry>(),
         Episodes = null,
-        Meta = document.Meta
+        // Wave 4: per-episode synchronization fingerprint rides on the episode
+        // block; project it onto the movie-shaped timeline Meta (new FilterMeta,
+        // never mutating the series document's Meta).
+        Meta = episode.Synchronization is null
+            ? document.Meta
+            : CloneMetaWithSynchronization(document.Meta, episode.Synchronization)
+    };
+
+    private static FilterMeta CloneMetaWithSynchronization(
+        FilterMeta? source, FilterSynchronizationFingerprint synchronization) => new()
+    {
+        Label = source?.Label,
+        Description = source?.Description,
+        Language = source?.Language,
+        License = source?.License,
+        Counts = source?.Counts,
+        Method = source?.Method,
+        FilteredContentSummary = source?.FilteredContentSummary,
+        GeneratedBy = source?.GeneratedBy,
+        Analysis = source?.Analysis,
+        Synchronization = synchronization
     };
 
     /// <summary>True when the document is a v3 series document carrying at least one episode block.</summary>

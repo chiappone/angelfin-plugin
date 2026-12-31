@@ -149,6 +149,9 @@ public sealed class AngelFinSynchronizationController : ControllerBase
 
         [JsonPropertyName("timingOnlyMaxConfidence")]
         public double? TimingOnlyMaxConfidence { get; set; }
+
+        [JsonPropertyName("fingerprintMinMatchedAnchors")]
+        public int? FingerprintMinMatchedAnchors { get; set; }
     }
 
     private ISynchronizationStore? Store => AngelFinRuntime.SynchronizationStore;
@@ -646,6 +649,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 if (patch.EditionChangeMinSegments is int editionMinSegments) settings.EditionChangeMinSegments = editionMinSegments;
                 if (patch.DriftSnapTolerance is double driftSnapTolerance) settings.DriftSnapTolerance = driftSnapTolerance;
                 if (patch.TimingOnlyMaxConfidence is double timingOnlyMaxConfidence) settings.TimingOnlyMaxConfidence = timingOnlyMaxConfidence;
+                if (patch.FingerprintMinMatchedAnchors is int fingerprintMinMatchedAnchors) settings.FingerprintMinMatchedAnchors = fingerprintMinMatchedAnchors;
             }
 
             settings.Clamp();
@@ -1527,6 +1531,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 patch.EditionChangeMinSegments = Int("editionChangeMinSegments");
                 patch.DriftSnapTolerance = Double("driftSnapTolerance");
                 patch.TimingOnlyMaxConfidence = Double("timingOnlyMaxConfidence");
+                patch.FingerprintMinMatchedAnchors = Int("fingerprintMinMatchedAnchors");
                 return patch;
             }
 
