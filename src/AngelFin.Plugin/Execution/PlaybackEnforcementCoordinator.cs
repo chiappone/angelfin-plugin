@@ -459,9 +459,9 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 enforceTimeline = applied.Document ?? timeline;
                 syncState = applied.State;
                 _logger.LogInformation(
-                    "AngelFin synchronization: session {SessionId} {State} method={Method} offset={OffsetMs}ms scale={ScaleFactor:0.######} applied={Applied} note={Note}",
+                    "AngelFin synchronization: session {SessionId} {State} method={Method} offset={OffsetMs}ms scale={ScaleFactor:0.######} applied={Applied} adjustments={Adjustments} note={Note}",
                     snapshot.SessionId, applied.State, applied.Method, applied.OffsetMs, applied.ScaleFactor,
-                    applied.Applied, applied.Note ?? string.Empty);
+                    applied.Applied, applied.AdjustmentCount, applied.Note ?? string.Empty);
                 if (applied.RequiresReview)
                 {
                     _logger.LogWarning(

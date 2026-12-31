@@ -167,6 +167,7 @@
               <div class="check-row"><input type="checkbox" id="afSyncCfg-enableAudioAnalysis"><label for="afSyncCfg-enableAudioAnalysis">Enable audio analysis</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-enableTimingOnlyMatching"><label for="afSyncCfg-enableTimingOnlyMatching">Enable timing-only matching</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-enableSubtitlecatFallbackForSync"><label for="afSyncCfg-enableSubtitlecatFallbackForSync">Enable subtitlecat fallback for sync</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableCoarseEntrySnap"><label for="afSyncCfg-enableCoarseEntrySnap">Snap coarse (VidAngel/JCF) entries to subtitle cues</label></div>
             </div>
             <div class="num-grid">
               <div class="field-row"><label for="afSyncCfg-maxAutomaticOffsetMs">Max automatic offset (ms)</label><input type="number" id="afSyncCfg-maxAutomaticOffsetMs" min="0"></div>
@@ -192,6 +193,8 @@
               <div class="field-row"><label for="afSyncCfg-timingOnlyMaxConfidence">Timing-only max confidence</label><input type="number" step="any" id="afSyncCfg-timingOnlyMaxConfidence" min="0" max="1"></div>
               <div class="field-row"><label for="afSyncCfg-fingerprintMinMatchedAnchors">Fingerprint min matched windows</label><input type="number" id="afSyncCfg-fingerprintMinMatchedAnchors" min="1" max="32"></div>
               <div class="field-row"><label for="afSyncCfg-termAnchorSearchRangeMs">Term anchor search range (ms)</label><input type="number" id="afSyncCfg-termAnchorSearchRangeMs" min="10000" max="600000"></div>
+              <div class="field-row"><label for="afSyncCfg-coarseSnapWindowMs">Coarse snap window (ms)</label><input type="number" id="afSyncCfg-coarseSnapWindowMs" min="1000" max="15000"></div>
+              <div class="field-row"><label for="afSyncCfg-coarseSnapPadMs">Coarse snap pad (ms)</label><input type="number" id="afSyncCfg-coarseSnapPadMs" min="0" max="1000"></div>
               <div class="field-row"><label for="afSyncCfg-ffmpegPath">FFmpeg path (optional)</label><input type="text" id="afSyncCfg-ffmpegPath" placeholder="Server FFmpeg executable path"></div>
               <div class="field-row"><label for="afSyncCfg-audioMinConfidence">Audio min confidence</label><input type="number" step="any" id="afSyncCfg-audioMinConfidence" min="0" max="1"></div>
               <div class="field-row"><label for="afSyncCfg-audioWindowCount">Audio window count</label><input type="number" id="afSyncCfg-audioWindowCount" min="1" max="16"></div>

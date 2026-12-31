@@ -450,6 +450,25 @@ public sealed class SynchronizationAnalyzer
             || confidence.FailedGates.Contains("minHoldoutCoverage")
             || !hasHighConfidenceEvidence;
 
+        // Wave 8: coarse (6 s grid) timelines get per-entry cue snapping after
+        // a passing constant-offset model. Ratio below 0.25 flags review.
+        CoarseSnapResult? coarseSnap = null;
+        if (confidence.Status == SynchronizationState.ConstantOffset)
+        {
+            coarseSnap = TryCoarseSnap(request, settings, estimate.OffsetMs);
+            if (coarseSnap is not null)
+            {
+                extraDiagnostics = AttachCoarseSnapDiagnostics(extraDiagnostics, coarseSnap);
+                if (coarseSnap.SnapRatio < 0.25)
+                {
+                    requiresReview = true;
+                    reviewReasons.Add(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"coarse snap covered only {coarseSnap.SnappedEntries} of {coarseSnap.LanguageEntries} language entries"));
+                }
+            }
+        }
+
         var result = new SynchronizationResult
         {
             MediaItemId = request.Key.MediaItemId.ToString("D"),
@@ -478,7 +497,8 @@ public sealed class SynchronizationAnalyzer
             ReviewReason = reviewReasons.Count > 0 ? string.Join("; ", reviewReasons) : null,
             DiagnosticsJson = BuildDiagnostics(
                 confidence.DiagnosticsJson, confidence.Status.ToString(), drift, edition,
-                includeEdition: false, sourceMarker: diagnosticsSource, extraDiagnostics: extraDiagnostics)
+                includeEdition: false, sourceMarker: diagnosticsSource, extraDiagnostics: extraDiagnostics),
+            EntryAdjustments = coarseSnap is null ? null : coarseSnap.Adjustments.ToList()
         };
 
         passedGates = confidence.Status is SynchronizationState.AlreadyAligned
@@ -738,6 +758,23 @@ public sealed class SynchronizationAnalyzer
             || confidence.FailedGates.Contains("minHoldoutCoverage")
             || !hasHighConfidenceEvidence;
 
+        CoarseSnapResult? coarseSnap = null;
+        if (status == SynchronizationState.LinearDrift)
+        {
+            coarseSnap = TryCoarseSnap(request, settings, linear.OffsetMs);
+            if (coarseSnap is not null)
+            {
+                extraDiagnostics = AttachCoarseSnapDiagnostics(extraDiagnostics, coarseSnap);
+                if (coarseSnap.SnapRatio < 0.25)
+                {
+                    requiresReview = true;
+                    reviewReasons.Add(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"coarse snap covered only {coarseSnap.SnappedEntries} of {coarseSnap.LanguageEntries} language entries"));
+                }
+            }
+        }
+
         var result = new SynchronizationResult
         {
             MediaItemId = request.Key.MediaItemId.ToString("D"),
@@ -766,11 +803,47 @@ public sealed class SynchronizationAnalyzer
             ReviewReason = reviewReasons.Count > 0 ? string.Join("; ", reviewReasons) : null,
             DiagnosticsJson = BuildDiagnostics(
                 confidence.DiagnosticsJson, status.ToString(), drift, edition,
-                includeEdition: false, sourceMarker: diagnosticsSource, extraDiagnostics: extraDiagnostics)
+                includeEdition: false, sourceMarker: diagnosticsSource, extraDiagnostics: extraDiagnostics),
+            EntryAdjustments = coarseSnap is null ? null : coarseSnap.Adjustments.ToList()
         };
 
         passedGates = status == SynchronizationState.LinearDrift;
         return new SynchronizationAnalysisOutcome(result, null);
+    }
+
+    private static CoarseSnapResult? TryCoarseSnap(
+        SynchronizationAnalysisRequest request,
+        SynchronizationSettings settings,
+        long offsetMs)
+    {
+        if (request?.Timeline is null || !settings.EnableCoarseEntrySnap)
+        {
+            return null;
+        }
+
+        if (!CoarseEntrySnapper.DetectCoarseGrid(request.Timeline))
+        {
+            return null;
+        }
+
+        return CoarseEntrySnapper.Snap(
+            request.Timeline,
+            offsetMs,
+            request.LocalCues,
+            request.RuntimeMs,
+            settings);
+    }
+
+    private static JsonObject AttachCoarseSnapDiagnostics(JsonObject? extraDiagnostics, CoarseSnapResult snap)
+    {
+        var merged = extraDiagnostics ?? new JsonObject();
+        merged["coarseSnap"] = new JsonObject
+        {
+            ["snappedEntries"] = snap.SnappedEntries,
+            ["languageEntries"] = snap.LanguageEntries,
+            ["snapRatio"] = Math.Round(snap.SnapRatio, 4)
+        };
+        return merged;
     }
 
     private static string BuildDiagnostics(

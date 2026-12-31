@@ -1450,7 +1450,8 @@ export default function (view, params) {
         'enableSubtitlecatFallbackForSync', 'driftMinAnchorsPerThird',
         'editionChangeMinJumpMs', 'editionChangeMinAnchorsPerSegment',
         'editionChangeMinSegments', 'driftSnapTolerance', 'timingOnlyMaxConfidence',
-        'fingerprintMinMatchedAnchors', 'termAnchorSearchRangeMs', 'ffmpegPath', 'audioMinConfidence',
+        'fingerprintMinMatchedAnchors', 'termAnchorSearchRangeMs', 'enableCoarseEntrySnap',
+        'coarseSnapWindowMs', 'coarseSnapPadMs', 'ffmpegPath', 'audioMinConfidence',
         'audioWindowCount', 'audioWindowSeconds', 'audioValidationToleranceMs'
     ];
     const AF_SYNC_CONFIG_BOOLS = {
@@ -1458,7 +1459,7 @@ export default function (view, params) {
         autoAnalyzeOnMatch: true, autoAcceptBinding: true,
         autoApplyHighConfidence: true, enableDriftCorrection: true,
         enableAudioAnalysis: true, enableTimingOnlyMatching: true,
-        enableSubtitlecatFallbackForSync: true
+        enableSubtitlecatFallbackForSync: true, enableCoarseEntrySnap: true
     };
     const AF_SYNC_CONFIG_STRINGS = { ffmpegPath: true, mode: true };
     const AF_SYNC_MODE_PRESETS = {

@@ -336,7 +336,8 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                 result.ScaleFactor,
                 result.OffsetMs,
                 context.RuntimeMs,
-                settings.ExcessiveClippingEntryRatio);
+                settings.ExcessiveClippingEntryRatio,
+                result.EntryAdjustments);
 
             if (autoTransform.Rejected)
             {
@@ -358,7 +359,10 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                 Note: autoRequiresReview
                     ? "automatic correction clipped entries — review recommended"
                     : null,
-                Summary: autoTransform.Summary);
+                Summary: autoTransform.Summary)
+            {
+                AdjustmentCount = result.EntryAdjustments?.Count ?? 0
+            };
         }
 
         // 4. Nothing cached.

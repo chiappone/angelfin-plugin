@@ -165,6 +165,15 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         [JsonPropertyName("termAnchorSearchRangeMs")]
         public long? TermAnchorSearchRangeMs { get; set; }
 
+        [JsonPropertyName("enableCoarseEntrySnap")]
+        public bool? EnableCoarseEntrySnap { get; set; }
+
+        [JsonPropertyName("coarseSnapWindowMs")]
+        public long? CoarseSnapWindowMs { get; set; }
+
+        [JsonPropertyName("coarseSnapPadMs")]
+        public long? CoarseSnapPadMs { get; set; }
+
         [JsonPropertyName("ffmpegPath")]
         public string? FfmpegPath { get; set; }
 
@@ -750,14 +759,28 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 effectiveOffset = 0;
             }
 
+            var adjustments = manual is null && offsetMs is null && scaleFactor is null
+                && result?.EntryAdjustments is { Count: > 0 }
+                ? result.EntryAdjustments
+                : null;
             var transform = TimelineTransformer.Transform(
                 timeline,
                 effectiveScale,
                 effectiveOffset,
                 runtimeMs: null,
-                settings.ExcessiveClippingEntryRatio);
+                settings.ExcessiveClippingEntryRatio,
+                adjustments);
             var summary = transform.Summary;
-            var sample = BuildPreviewSample(timeline, effectiveScale, effectiveOffset, MaxPreviewSample);
+            var sample = BuildPreviewSample(timeline, effectiveScale, effectiveOffset, MaxPreviewSample, adjustments);
+            var entryAdjustments = adjustments?
+                .Select(a => (object)new
+                {
+                    entryIndex = a.EntryIndex,
+                    originalStartMs = a.OriginalStartMs,
+                    startMs = a.StartMs,
+                    endMs = a.EndMs
+                })
+                .ToList();
 
             return Ok(new
             {
@@ -779,6 +802,8 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                     excessiveClipping = summary.ExcessiveClipping,
                     anyChange = summary.AnyChange
                 },
+                adjustmentCount = adjustments?.Count ?? 0,
+                entryAdjustments,
                 sample
             });
         }
@@ -866,6 +891,9 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 if (patch.TimingOnlyMaxConfidence is double timingOnlyMaxConfidence) settings.TimingOnlyMaxConfidence = timingOnlyMaxConfidence;
                 if (patch.FingerprintMinMatchedAnchors is int fingerprintMinMatchedAnchors) settings.FingerprintMinMatchedAnchors = fingerprintMinMatchedAnchors;
                 if (patch.TermAnchorSearchRangeMs is long termAnchorSearchRangeMs) settings.TermAnchorSearchRangeMs = termAnchorSearchRangeMs;
+                if (patch.EnableCoarseEntrySnap is bool enableCoarseEntrySnap) settings.EnableCoarseEntrySnap = enableCoarseEntrySnap;
+                if (patch.CoarseSnapWindowMs is long coarseSnapWindowMs) settings.CoarseSnapWindowMs = coarseSnapWindowMs;
+                if (patch.CoarseSnapPadMs is long coarseSnapPadMs) settings.CoarseSnapPadMs = coarseSnapPadMs;
                 if (patch.FfmpegPath is not null) settings.FfmpegPath = patch.FfmpegPath;
                 if (patch.AudioMinConfidence is double audioMinConfidence) settings.AudioMinConfidence = audioMinConfidence;
                 if (patch.AudioWindowCount is int audioWindowCount) settings.AudioWindowCount = audioWindowCount;
@@ -1560,7 +1588,12 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         }
     }
 
-    private static List<object> BuildPreviewSample(FilterDocument doc, double scale, long offset, int max)
+    private static List<object> BuildPreviewSample(
+        FilterDocument doc,
+        double scale,
+        long offset,
+        int max,
+        System.Collections.Generic.IReadOnlyList<EntryAdjustment>? adjustments = null)
     {
         var entries = doc.Entries ?? new List<FilterEntry>();
         var runtime = doc.Edition?.RuntimeMs ?? 0;
@@ -1577,6 +1610,21 @@ public sealed class AngelFinSynchronizationController : ControllerBase
 
             var newStart = (long)Math.Round(entry.StartMs * scale + offset, MidpointRounding.AwayFromZero);
             var newEnd = (long)Math.Round(entry.EndMs * scale + offset, MidpointRounding.AwayFromZero);
+
+            if (adjustments is { Count: > 0 })
+            {
+                foreach (var adjustment in adjustments)
+                {
+                    if (adjustment is not null
+                        && adjustment.EntryIndex == i
+                        && adjustment.OriginalStartMs == entry.StartMs)
+                    {
+                        newStart = adjustment.StartMs;
+                        newEnd = adjustment.EndMs;
+                        break;
+                    }
+                }
+            }
             if (newEnd <= 0)
             {
                 continue;
@@ -2071,6 +2119,9 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 patch.TimingOnlyMaxConfidence = Double("timingOnlyMaxConfidence");
                 patch.FingerprintMinMatchedAnchors = Int("fingerprintMinMatchedAnchors");
                 patch.TermAnchorSearchRangeMs = Long("termAnchorSearchRangeMs");
+                patch.EnableCoarseEntrySnap = Bool("enableCoarseEntrySnap");
+                patch.CoarseSnapWindowMs = Long("coarseSnapWindowMs");
+                patch.CoarseSnapPadMs = Long("coarseSnapPadMs");
                 var rawFfmpegPath = form["ffmpegPath"].ToString();
                 patch.FfmpegPath = string.IsNullOrEmpty(rawFfmpegPath) ? null : rawFfmpegPath;
                 patch.AudioMinConfidence = Double("audioMinConfidence");

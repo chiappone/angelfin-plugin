@@ -127,6 +127,17 @@ public sealed class SynchronizationSettings
     [JsonPropertyName("termAnchorSearchRangeMs")]
     public long TermAnchorSearchRangeMs { get; set; } = 120_000;
 
+    // ---- Wave 8: per-entry snap for coarse (VidAngel/JCF 6 s grid) timelines ----
+
+    [JsonPropertyName("enableCoarseEntrySnap")]
+    public bool EnableCoarseEntrySnap { get; set; } = true;
+
+    [JsonPropertyName("coarseSnapWindowMs")]
+    public long CoarseSnapWindowMs { get; set; } = 6_500;
+
+    [JsonPropertyName("coarseSnapPadMs")]
+    public long CoarseSnapPadMs { get; set; } = 120;
+
     // ---- Wave 5: optional audio provider (disabled by default) ----
 
     [JsonPropertyName("ffmpegPath")]
@@ -235,6 +246,8 @@ public sealed class SynchronizationSettings
         TimingOnlyMaxConfidence = Math.Clamp(TimingOnlyMaxConfidence, 0.0, 1.0);
         FingerprintMinMatchedAnchors = Math.Clamp(FingerprintMinMatchedAnchors, 1, 32);
         TermAnchorSearchRangeMs = Math.Clamp(TermAnchorSearchRangeMs, 10_000, 600_000);
+        CoarseSnapWindowMs = Math.Clamp(CoarseSnapWindowMs, 1000, 15_000);
+        CoarseSnapPadMs = Math.Clamp(CoarseSnapPadMs, 0, 1000);
         FfmpegPath = (FfmpegPath ?? string.Empty).Trim();
         if (FfmpegPath.Length > 1024)
         {
@@ -287,6 +300,9 @@ public sealed class SynchronizationSettings
         TimingOnlyMaxConfidence = TimingOnlyMaxConfidence,
         FingerprintMinMatchedAnchors = FingerprintMinMatchedAnchors,
         TermAnchorSearchRangeMs = TermAnchorSearchRangeMs,
+        EnableCoarseEntrySnap = EnableCoarseEntrySnap,
+        CoarseSnapWindowMs = CoarseSnapWindowMs,
+        CoarseSnapPadMs = CoarseSnapPadMs,
         FfmpegPath = FfmpegPath,
         AudioMinConfidence = AudioMinConfidence,
         AudioWindowCount = AudioWindowCount,

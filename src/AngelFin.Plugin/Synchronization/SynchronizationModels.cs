@@ -246,6 +246,15 @@ public sealed class SynchronizationResult
 
     [JsonPropertyName("discontinuitySegmentCount")]
     public int? DiscontinuitySegmentCount { get; set; }
+
+    /// <summary>
+    /// Wave 8: per-entry absolute snapped times for coarse (VidAngel/JCF 6 s
+    /// grid) timelines. Null/absent on non-coarse or legacy results; additive
+    /// camelCase list of <c>{entryIndex, originalStartMs, startMs, endMs}</c>.
+    /// </summary>
+    [JsonPropertyName("entryAdjustments")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<EntryAdjustment>? EntryAdjustments { get; set; }
 }
 
 /// <summary>Local manual timing correction (never written into the filter document).</summary>
@@ -320,6 +329,9 @@ public sealed record SynchronizationApplication(
     string? Note,
     TimelineTransformSummary? Summary)
 {
+    /// <summary>Wave 8: number of per-entry snap adjustments applied (0 when none).</summary>
+    public int AdjustmentCount { get; init; }
+
     /// <summary>Identity application: no correction, input document instance returned.</summary>
     public static SynchronizationApplication Identity(FilterDocument doc, string? note) => new(
         Applied: false,

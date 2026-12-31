@@ -1,4 +1,4 @@
-# AngelFin Filter Synchronization (Waves 1–7 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling, profanity-term anchors, automatic mode)
+# AngelFin Filter Synchronization (Waves 1–8 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling, profanity-term anchors, automatic mode, per-entry coarse snapping)
 
 > Scope: Wave 1 (spec Priority 1) manual timing correction, Wave 2 (spec Priority 2)
 > subtitle-anchor synchronization analysis, Wave 3 (spec Priority 3) linear drift
@@ -7,8 +7,9 @@
 > contract, Wave 5 (spec Priority 5) optional isolated audio provider,
 > audio-landmark fingerprints, subtitle-audio validation, benchmark/diagnostic
 > tooling and the final architecture/limitations assessment, Wave 6 masked-token
-> term anchors, and Wave 7 automatic mode (default), auto-binding, auto-enqueue
-> on playback match and one-click Fix timing.
+> term anchors, Wave 7 automatic mode (default), auto-binding, auto-enqueue
+> on playback match and one-click Fix timing, and Wave 8 per-entry snapping for
+> coarse (VidAngel/JCF 6-second-grid) filters.
 >
 > Backward-compatibility assessment: see `docs/BACKWARD-COMPATIBILITY.md`.
 
@@ -163,9 +164,10 @@ benchmark/benchmark-<utc>.json      Wave 5 bounded benchmark report (no media pa
   `requiresReview`, `manualOverrideMs`, `algorithmVersion`, `analyzedAtUtc`,
   `settingsVersion`, `reviewReason`, `diagnosticsJson`, `approvedForEnforcement`,
   and the additive Wave-3 discontinuity fields `discontinuityReferenceMs`,
-  `discontinuityLocalMs`, `discontinuityDeltaMs`, `discontinuitySegmentCount`; and
-  the manual-record fields). `status`/`method` serialize as the enum **name**
-  strings.
+  `discontinuityLocalMs`, `discontinuityDeltaMs`, `discontinuitySegmentCount`, and
+  the additive Wave-8 `entryAdjustments` list (`[{entryIndex, originalStartMs,
+  startMs, endMs}]`, omitted when null); and the manual-record fields).
+  `status`/`method` serialize as the enum **name** strings.
 - Tolerant loading: corrupt/unreadable files are treated as absent with a warning,
   never an exception. Writes are atomic (`<file>.tmp` then overwrite move) and
   swallow IO errors with a warning.
@@ -239,9 +241,17 @@ Per-entry rules in order (counts recorded in `TimelineTransformSummary`):
 
 Metrics: `ClippedEntryRatio = clipped / max(TotalEntries, 1)`;
 `ExcessiveClipping = ratio > excessiveClippingEntryRatio`; `AnyChange = (scale != 1
-|| offset != 0) && TransformedEntries > 0`. When `AnyChange == false` the ORIGINAL
-document instance is returned. The transformed document is a new `FilterDocument`
-copying metadata by reference with a new `Entries` list; `Episodes = null`.
+|| offset != 0 || any adjustment applied) && TransformedEntries > 0`. When
+`AnyChange == false` the ORIGINAL document instance is returned. The transformed
+document is a new `FilterDocument` copying metadata by reference with a new `Entries`
+list; `Episodes = null`.
+
+Wave 8 per-entry adjustments (optional `IReadOnlyList<EntryAdjustment>` appended to
+`Transform`): after the global scale/offset value is computed for each entry, if an
+adjustment's `EntryIndex` is in range and its `OriginalStartMs == entry.StartMs`
+(guard against stale adjustments), `newStart`/`newEnd` are overridden with the
+adjustment's `StartMs`/`EndMs`, then the same clamp/drop rules 1–6 run and
+`AnyChange` becomes true when an adjustment matched even at identity offset.
 
 ## Settings
 
@@ -276,6 +286,9 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 | `enableSubtitlecatFallbackForSync` | false | W2: allow network subtitle fallback |
 | `fingerprintMinMatchedAnchors` | 6 | W4: matched-window gate for fingerprint evidence (clamp 1..32) |
 | `termAnchorSearchRangeMs` | 120000 | W6: profanity-term anchor candidate offset search range (clamp 10000..600000) |
+| `enableCoarseEntrySnap` | true | W8: snap coarse (VidAngel/JCF 6 s grid) language entries per-entry to local subtitle cues |
+| `coarseSnapWindowMs` | 6500 | W8: candidate cue window around `entry.StartMs + globalOffset` (clamp 1000..15000) |
+| `coarseSnapPadMs` | 120 | W8: start/end pad around a snapped cue (clamp 0..1000) |
 | `ffmpegPath` | `""` | W5: optional FFmpeg executable path fallback when the server media encoder path is unavailable |
 | `audioMinConfidence` | 0.5 | W5: minimum composite audio alignment confidence (clamp 0..1); below = no result |
 | `audioWindowCount` | 8 | W5: distributed audio windows per alignment/validation pass (clamp 1..16) |
@@ -291,7 +304,8 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 `Clamp()` sanitizes: offsets ≥ 0, scale delta 0..0.5, confidence 0..1, concurrency
 1..4, manual limit 0..3,600,000, clipping ratio 0..1, versions ≥ 1, analysis gates
 (MinMatchedAnchors 1..1000, coverage/ratios 0..1, residuals ≥ 0, tolerances ≥ 0 with
-max ≥ min), Wave-3 fields per the table above.
+max ≥ min), Wave-3 fields per the table above, and Wave-8 snap ranges
+(`coarseSnapWindowMs` 1000..15000, `coarseSnapPadMs` 0..1000).
 
 ## API surface (`AngelFin/synchronization`, administrator-only)
 
@@ -1632,6 +1646,77 @@ remain valid. New booleans (`autoAnalyzeOnMatch`, `autoAcceptBinding`) default t
 and are additive camelCase JSON. Manual offsets still win over automatic results.
 Rolling back to the pre-W7 DLL leaves the extra fields unknown-but-ignored, though
 the old build reverts to report-only automatic application until opted in.
+
+## Wave 8 — per-entry snapping for coarse (VidAngel/JCF 6 s grid) filters
+
+### Finding
+
+JCF/VidAngel (`provenance.source = imported`) documents quantise entry times to a
+6-second grid: `Wake Up Dead Man` (`flt_a6k496fdp28bcye5st23ejyd`) has all 188
+entries with `startMs % 6000 == 0`; language mutes are 1 s (or 6 s) windows at the
+grid point, not at the spoken word. The constant `+1958 ms` term-anchor result is a
+phase fit to cue starts: the first muted word ("*ssh*l*", tag 48000) is a 1 s window
+landing ~0.6–0.95 s after the word, and later words scatter within the 6 s block
+(±1–4 s). No single constant offset can align a 6 s grid with real dialogue.
+
+### Algorithm (`Synchronization/CoarseEntrySnapper.cs`, pure)
+
+- `DetectCoarseGrid(timeline)`: true when at least 60% of entries have
+  `StartMs % 6000 == 0` and there are at least 10 entries. Wordlist/LLM drafts are
+  not coarse.
+- `Snap(timeline, globalOffsetMs, cues, runtimeMs, settings)`: for each
+  `category == "language"` entry whose label resolves through `MaskedTokenResolver`
+  (single masked/plain term token, exact canonical cue word token) or is an
+  unambiguous full-text label (`TextNormalizer` match / contained canonical token
+  run; generic labels rejected):
+  - candidate cues = cues whose text contains the term AND whose `StartMs` lies
+    within `entry.StartMs + globalOffsetMs ± coarseSnapWindowMs` (default 6500,
+    clamp 1000..15000);
+  - pick exactly one candidate — the nearest to `entry.StartMs + globalOffsetMs`;
+    an equidistant tie is ambiguous and left for the global offset;
+  - snap: `newStart = clamp(cue.StartMs - coarseSnapPadMs, 0, runtime)`,
+    `newEnd = clamp(cue.EndMs + coarseSnapPadMs, 0, runtime)` (pad default 120,
+    clamp 0..1000); degenerate spans dropped; record `EntryAdjustment
+    { entryIndex, originalStartMs, startMs, endMs }`;
+  - one cue snaps at most one entry (nearest entry wins a shared cue); snapped
+    entries must stay in reference order (out-of-order snaps dropped); at most 500
+    adjustments; numeric diagnostics `snappedEntries / languageEntries / snapRatio`.
+- `SynchronizationResult.EntryAdjustments` stores the additive camelCase
+  `entryAdjustments` list (invalidated with the result like all other fields).
+- `SynchronizationAnalyzer`: after a passing `ConstantOffset` or `LinearDrift`
+  result, when `DetectCoarseGrid(timeline)` and `enableCoarseEntrySnap` are true,
+  run `Snap` with the result's global offset, attach `entryAdjustments`, add
+  `coarseSnap: { snappedEntries, languageEntries, snapRatio }` diagnostics, and
+  flag `RequiresReview` with reason `coarse snap covered only X of Y language
+  entries` when `snapRatio < 0.25`.
+- `TimelineTransformer.Transform(..., adjustments)`: applies an adjustment only
+  when `entryIndex` is in range and `originalStartMs` equals the ORIGINAL entry's
+  `startMs` (index + original-start guard), overrides start/end, then clamps/drops
+  as before; never mutates input; existing callers keep working via the optional
+  parameter.
+- `FilterSynchronizationService.ApplyCore`: automatic results pass
+  `EntryAdjustments` into the transformer (manual overrides never do); the
+  coordinator logs `adjustments=<count>` on the synchronization apply line.
+- Preview (`GET /AngelFin/synchronization/preview`) applies stored automatic
+  adjustments to the transformed summary/sample and returns `adjustmentCount` plus
+  the `entryAdjustments` list for the previewed stored result.
+
+### Settings
+
+`enableCoarseEntrySnap` (default true), `coarseSnapWindowMs` (default 6500, clamp
+1000..15000), `coarseSnapPadMs` (default 120, clamp 0..1000); patched through the
+settings API and exposed in the Timing settings block (`afSyncCfg-*`).
+
+### Limitations
+
+- Snapping is per-entry and bounded to the coarse window: language entries whose
+  label has no matching cue inside ±`coarseSnapWindowMs` keep the global offset.
+- Ambiguous equidistant cues are not snapped; skipped entries remain global-offset
+  shifted (only language entries are snapped).
+- Requires a passing constant/linear model first; low-confidence or
+  different-edition results are not snapped (review only).
+- Ratio below 0.25 flags review; the snap ratio is also diagnostic evidence that a
+  filter is coarse (wordlist/LLM filters never enter this path).
 
 ## Wave 1 scope vs remaining phases
 

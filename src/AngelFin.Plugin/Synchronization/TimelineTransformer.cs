@@ -39,7 +39,8 @@ public static class TimelineTransformer
         double scaleFactor,
         long offsetMs,
         long? runtimeMs,
-        double excessiveClippingEntryRatio)
+        double excessiveClippingEntryRatio,
+        IReadOnlyList<EntryAdjustment>? adjustments = null)
     {
         ArgumentNullException.ThrowIfNull(timeline);
 
@@ -62,8 +63,21 @@ public static class TimelineTransformer
             return Rejected(timeline, total, "offset out of range");
         }
 
+        Dictionary<int, EntryAdjustment>? adjustmentByIndex = null;
+        if (adjustments is { Count: > 0 })
+        {
+            adjustmentByIndex = new Dictionary<int, EntryAdjustment>();
+            foreach (var adjustment in adjustments)
+            {
+                if (adjustment is not null)
+                {
+                    adjustmentByIndex[adjustment.EntryIndex] = adjustment;
+                }
+            }
+        }
+
         // Identity transform: no copy, original instance, AnyChange=false.
-        if (scaleFactor == 1.0 && offsetMs == 0)
+        if (scaleFactor == 1.0 && offsetMs == 0 && adjustmentByIndex is not { Count: > 0 })
         {
             return new TimelineTransformResult(
                 timeline,
@@ -95,9 +109,11 @@ public static class TimelineTransformer
         var droppedAfterEnd = 0;
         var droppedDegenerate = 0;
         var kept = new List<FilterEntry>(total);
+        var anyAdjustmentApplied = false;
 
-        foreach (var entry in entries)
+        for (var i = 0; i < entries.Count; i++)
         {
+            var entry = entries[i];
             if (entry is null)
             {
                 continue;
@@ -105,6 +121,17 @@ public static class TimelineTransformer
 
             var newStart = (long)Math.Round(entry.StartMs * scaleFactor + offsetMs, MidpointRounding.AwayFromZero);
             var newEnd = (long)Math.Round(entry.EndMs * scaleFactor + offsetMs, MidpointRounding.AwayFromZero);
+
+            // Wave 8: per-entry snap overrides the global transform when the
+            // index + original start guard matches the ORIGINAL entry.
+            if (adjustmentByIndex is not null
+                && adjustmentByIndex.TryGetValue(i, out var adjustment)
+                && adjustment.OriginalStartMs == entry.StartMs)
+            {
+                newStart = adjustment.StartMs;
+                newEnd = adjustment.EndMs;
+                anyAdjustmentApplied = true;
+            }
 
             // 1. Entry fully before timeline start.
             if (newEnd <= 0)
@@ -149,7 +176,7 @@ public static class TimelineTransformer
         var clippedTotal = clampedStarts + clampedEnds + droppedBeforeStart + droppedAfterEnd + droppedDegenerate;
         var ratio = clippedTotal / (double)Math.Max(total, 1);
         var excessive = ratio > excessiveClippingEntryRatio;
-        var anyChange = (scaleFactor != 1.0 || offsetMs != 0) && transformed > 0;
+        var anyChange = ((scaleFactor != 1.0 || offsetMs != 0) || anyAdjustmentApplied) && transformed > 0;
 
         var summary = new TimelineTransformSummary(
             TotalEntries: total,
