@@ -1,10 +1,11 @@
-# AngelFin Filter Synchronization (Waves 1–3 — manual timing, subtitle-anchor analysis, drift/edition detection)
+# AngelFin Filter Synchronization (Waves 1–4 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints)
 
 > Scope: Wave 1 (spec Priority 1) manual timing correction, Wave 2 (spec Priority 2)
-> subtitle-anchor synchronization analysis, and Wave 3 (spec Priority 3) linear drift
+> subtitle-anchor synchronization analysis, Wave 3 (spec Priority 3) linear drift
 > estimation, edition-change detection, the scheduled analysis task and automation
-> settings. Later waves (W4–W5) add timing fingerprints, optional audio analysis and
-> benchmark tooling on top of these interfaces.
+> settings, and Wave 4 (spec Priority 4) versioned timing fingerprints + Community
+> contract. Later W5 adds optional audio analysis and benchmark tooling on top of
+> these interfaces.
 
 ## Goals and constraints
 
@@ -239,6 +240,7 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 | `minInlierToleranceMs` / `maxInlierToleranceMs` | 150 / 400 | W2: consensus tolerance clamp |
 | `enableTimingOnlyMatching` | false | W2: allow timing-only fallback |
 | `enableSubtitlecatFallbackForSync` | false | W2: allow network subtitle fallback |
+| `fingerprintMinMatchedAnchors` | 6 | W4: matched-window gate for fingerprint evidence (clamp 1..32) |
 | `driftMinAnchorsPerThird` | 2 | W3: minimum anchors in each runtime third for linear selection (clamp 0..100) |
 | `editionChangeMinJumpMs` | 1500 | W3: minimum segment-median jump / complexity penalty basis (clamp 100..60000) |
 | `editionChangeMinAnchorsPerSegment` | 4 | W3: minimum anchors per piecewise segment (clamp 2..100) |
@@ -407,8 +409,11 @@ failed gate is still LowConfidence.
 ### Analyzer orchestration (`SynchronizationAnalyzer`)
 
 Pure and deterministic; accepts an injected clock (`Func<DateTimeOffset>?`, default
-UtcNow). Pipeline: cancellation check → no cues ⇒ `InsufficientEvidence` →
-`AnchorExtractor` → `SubtitleAnchorMatcher` (0 matches and
+UtcNow). Pipeline: cancellation check → no cues ⇒ `InsufficientEvidence` → **Wave 4
+evidence order: (1) valid `meta.synchronization` / `episodes[i].synchronization`
+fingerprint → `FingerprintMatcher` → shared `OffsetEstimator` / drift / edition path
+(method `SubtitleTimingFingerprint`) when the gates pass; (2) otherwise label
+anchors** (`AnchorExtractor` → `SubtitleAnchorMatcher`; 0 matches and
 `enableTimingOnlyMatching` ⇒ `TimingOnlyMatcher`) → `OffsetEstimator` →
 `ConfidenceModel` → `SynchronizationResult` with `Method = SubtitleAnchors`,
 `ScaleFactor = 1.0`, analyzer settings versions and `AnalyzedAtUtc`. Never writes to
@@ -627,6 +632,117 @@ report-only; the helper line states automatic corrections are analyzed but not a
 until report-only is disabled and high-confidence auto-apply is enabled. All values are
 clamped server-side; the dashboard panel shows the edition warning and queue controls.
 
+## Wave 4 — timing fingerprints and Community contract (spec Priority 4)
+
+### Fingerprint document model
+
+Optional additive blocks on the filter document (no raw text, audio samples, video
+frames, paths, media ids or reversible media representation):
+
+- movie / v1-v2 documents: `meta.synchronization`
+- schema-v3 series documents: `episodes[i].synchronization` (per episode block)
+
+Field names are the cross-repo contract and must not be renamed:
+
+```jsonc
+"synchronization": {
+  "version": 1,
+  "method": "subtitle-timing",
+  "sourceRuntimeMs": 7200000,
+  "sourceFrameRate": 23.976,           // optional/nullable
+  "windows": [
+    {
+      "referenceTimeMs": 288000,
+      "cueDeltasMs": [0, 10420, 21930, 30001],  // sorted, strictly ascending, ≤ 120000
+      "cueDurationsMs": [1500, 1800, 1200, 900] // 100..30000, delta+duration ≤ 120000
+    }
+  ]
+}
+```
+
+`FilterSynchronizationFingerprint` / `SynchronizationFingerprintWindow` are optional
+on `FilterMeta` and `FilterEpisode` (omitted when null). Older plugin versions ignore
+the block; documents without it load and enforce exactly as before. A v3 episode
+fingerprint is projected onto the effective movie-shaped timeline
+(`EffectiveTimeline.ForEpisode`) without mutating the series document.
+
+`SynchronizationFingerprintValidator.Validate(fp, runtimeMs)` is pure and never
+throws: `version == 1`, `method == "subtitle-timing"` (unknown version/method = treat
+as absent, never guess), 4..32 windows sorted and distinct by `referenceTimeMs`,
+4..32 cues per window, strictly ascending deltas 0..120000, duration 100..30000,
+`delta + duration ≤ 120000`, `sourceRuntimeMs` within ±1% of the document edition
+runtime when both known, serialized size ≤ 16 KB
+(`EstimatedSizeBytes`, `FingerprintValidationResult(Ok, Reason)`). The loader needs
+no changes: documents carrying the block are not quarantined and validate identically
+(the directory cache fingerprint is unchanged).
+
+### Fingerprint generation (`TimingFingerprintGenerator`)
+
+Pure static `Generate(referenceCues, runtimeMs, sourceFrameRate, subtitleRuntimeRatio,
+options)` returns null on any gate failure (document stays valid/unchanged). Gates:
+non-empty cues, `runtimeMs > 0`, runtime ratio within 0.97..1.03 (stricter than the
+0.85–1.15 usability band), ≥ 200 cues and ≥ 8 cues per runtime minute overall.
+Window selection is deterministic (no RNG/dictionary order): 12 anchor positions
+spread over 4%..92% of the runtime, each picking the nearest good window start within
+±60 s with ≥ 6 cues in a 90 s span, non-overlapping with the previous chosen window,
+text-diversity (≥ 60% distinct normalized cue texts and ≥ 50% distinct tokens —
+avoids silence and repetitive dialogue), and no credit-band starts (last 6% of the
+runtime excluded as a start position; the near-end window is placed up to 92%). Fewer
+than 6 qualifying windows ⇒ null. Each window emits `referenceTimeMs` plus sorted
+relative `cueDeltasMs` and matching `cueDurationsMs` (at most 16 evenly taken cues).
+Generated output always passes the validator and JSON round-trips through
+`FilterDocument` unchanged.
+
+### Fingerprint matching (`FingerprintMatcher`)
+
+Text-free matching of a fingerprint against local subtitle cues: per window, local
+cues whose start lies in `[referenceTimeMs − searchRange, referenceTimeMs + searchRange
++ 90 s]` (`searchRange = min(maxAutomaticOffsetMs, 120 s)`; default 30 s). Pairwise
+differences `localCueStart − (referenceTimeMs + delta)` are histogrammed in 100 ms
+bins; the peak bin is refined with the median of aligned differences (±150 ms) and
+accepted only when ≥ 50% of the window's cue deltas align within ±150 ms. Accepted
+windows become weighted anchors (weight = aligned cue count; `MatchedAnchors` =
+accepted windows, `TotalAnchors` = fingerprint windows) fed through the SAME
+`OffsetEstimator` consensus/holdout path and W3 `DriftEstimator` /
+`EditionChangeDetector` model-selection path as label anchors (no duplicated math).
+The fingerprint gate uses `fingerprintMinMatchedAnchors` (default 6, clamp 1..32)
+and the confidence anchor score normalizes against that gate; diagnostics carry
+`"source":"fingerprint"`.
+
+### Analyzer evidence order and playback
+
+1. Valid fingerprint present (validator + runtime): try fingerprint first; if gates
+   pass → `Method = SubtitleTimingFingerprint` (result still report-only by default;
+   approved/explicit opt-in rules are identical to `SubtitleAnchors` — no special
+   case).
+2. Otherwise fall back to label anchors unchanged (`SubtitleAnchors`).
+3. If both exist and fingerprint matching fails gates, label anchors still run.
+4. Timing-only remains the last report-only fallback.
+Cache key/invalidation are unchanged (fingerprint changes arrive with a new filter
+revision → new key). `maxAutomaticScaleDelta` is an automatic-application limit only
+(default 0.06, clamp 0..0.5), not an analysis-validity gate.
+
+### Generation pipeline attachment and Community contract
+
+- At assemble-draft the generator is called with the acquired reference cues,
+  runtime, `sourceFrameRate` and `subtitleAnalysis.RuntimeRatio`; the fingerprint is
+  attached to `meta.synchronization` (movie/v1-v2) or copied into
+  `episodes[i].synchronization` by `SeriesDraftAssembler` only when
+  `meta.analysis.subtitles.checksPassed` is true AND the 0.97–1.03 ratio gate passes.
+  Failing gates omit it silently. `CommunityIngestMapper` passes the block through
+  unchanged to the registry payload; locally deployed drafts carry it in the document
+  JSON. No backfill at install.
+- Community `src/lib/schema-v1.ts` adds optional `synchronization` to `metaSchema` and
+  `episodeSchema` with strict bounds (`version: 1`, `method: "subtitle-timing"`,
+  windows 4..32, cues 4..32, deltas 0..120000, durations 100..30000, equal lengths,
+  strictly ascending deltas, `delta+duration ≤ 120000`, windows ascending/distinct,
+  serialized size ≤ 16 KB, `sourceRuntimeMs` within ±1% of the effective edition
+  runtime when known). Without the schema addition zod would silently strip the
+  block. Revision documents are JSONB → no DB migration; no publish/review workflow
+  changes. List/search/homepage queries select metadata/`WorkSummary`, never
+  `Revision.document`, so fingerprint metadata stays out of list payloads and rides
+  only with a specific revision document fetch/download.
+
 ## Wave 1 scope vs remaining phases
 
 - **W1:** data model, persistence/caching-invalidation rules, immutable
@@ -642,8 +758,13 @@ clamped server-side; the dashboard panel shows the edition warning and queue con
   analysis task `AngelFin — Analyze Filter Timing` with persistent resumable
   cancellable queue + stats, auto-analyze-on-download hook, bounded queue scan action,
   pause/resume/cancel endpoints, Wave-3 settings + admin settings UI block.
-- **W4:** timing fingerprints in filter documents + generation pipeline + Community
-  contract.
+- **W4 (done):** versioned timing fingerprints (`meta.synchronization` /
+  `episodes[i].synchronization`), strict validator, deterministic generator with
+  alignment-quality gates and distributed diverse window selection, text-free
+  `FingerprintMatcher` creating the analyzer's first evidence source on the shared
+  estimator/drift/edition path, assemble-draft attachment + `SeriesDraftAssembler`
+  per-episode carry-through + `CommunityIngestMapper` passthrough, Community zod
+  schema acceptance (optional, strict bounds, no migration) and tests/docs.
 - **W5:** optional audio provider, audio-based subtitle validation, benchmark tooling,
   validation report.
 
