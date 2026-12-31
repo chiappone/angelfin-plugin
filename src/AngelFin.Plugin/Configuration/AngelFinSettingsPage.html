@@ -156,6 +156,17 @@
                 <option value="automatic">Automatic</option>
               </select>
             </div>
+            <div id="afSyncQueue" class="af-sync-queue" data-af-sync-queue="1">
+              <h4>Background analysis queue</h4>
+              <p class="muted af-sync-queue-status" id="afSyncQueueStatus" data-queue-status="1">Loading analysis queue…</p>
+              <div class="af-sync-queue-actions">
+                <button type="button" class="btn btn-s" data-af-queue-action="pause">Pause analysis</button>
+                <button type="button" class="btn btn-s" data-af-queue-action="resume">Resume analysis</button>
+                <button type="button" class="btn btn-s" data-af-queue-action="cancel">Cancel pending</button>
+                <button type="button" class="btn btn-s" data-af-queue-action="scan">Analyze unprocessed filters</button>
+              </div>
+              <span id="afSyncQueueNote" class="muted af-sync-queue-note"></span>
+            </div>
             <div class="check-grid">
               <div class="check-row"><input type="checkbox" id="afSyncCfg-enabled"><label for="afSyncCfg-enabled">Enable synchronization</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-reportOnly"><label for="afSyncCfg-reportOnly">Report-only (do not apply automatic corrections)</label></div>
@@ -543,6 +554,16 @@
 #AngelFinSettingsPage .af-embed .af-filter-search { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
 #AngelFinSettingsPage .af-embed .af-library-fit-summary { margin: 0 0 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-open { display: inline-flex; margin-left: 6px; }
+#AngelFinSettingsPage .af-embed .af-sync-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--af-border); color: var(--af-muted); background: rgba(255,255,255,.03); white-space: nowrap; cursor: pointer; margin-left: 6px; }
+#AngelFinSettingsPage .af-embed .af-sync-pill.ok { color: #4fd88f; border-color: rgba(79,216,143,.4); }
+#AngelFinSettingsPage .af-embed .af-sync-pill.warn { color: #fde68a; border-color: rgba(253,230,138,.4); }
+#AngelFinSettingsPage .af-embed .af-sync-advanced { margin-top: 8px; }
+#AngelFinSettingsPage .af-embed .af-sync-advanced summary { cursor: pointer; color: var(--af-muted); font-size: 11px; }
+#AngelFinSettingsPage .af-embed .af-sync-queue-note { display: block; margin-top: 6px; }
+#AngelFinSettingsPage .af-sync-queue { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--af-border); }
+#AngelFinSettingsPage .af-sync-queue h4 { margin: 0 0 4px; font-size: 12px; color: var(--af-muted); text-transform: uppercase; letter-spacing: .5px; }
+#AngelFinSettingsPage .af-sync-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#AngelFinSettingsPage .af-sync-queue-status { margin: 0; }
 #AngelFinSettingsPage .af-embed .af-sync-panel { margin-top: 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-panel:empty { display: none; }
 #AngelFinSettingsPage .af-embed .af-sync-card { border: 1px solid var(--af-border); border-radius: 8px; padding: 10px 12px; background: rgba(255,255,255,.02); }

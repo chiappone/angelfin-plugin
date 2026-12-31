@@ -92,8 +92,13 @@ footer.foot{padding:10px 14px;text-align:center;font-size:10.5px;color:var(--e-d
 .pager{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
 .pager-info,.pager-page{color:var(--e-dim);font-size:11px}
 
-/* Filter timing synchronization panel (W1 manual timing correction) */
+/* Filter timing synchronization panel (W1 manual timing correction; W9 row pill) */
 .af-sync-open{display:inline-flex;margin-left:6px}
+.af-sync-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--e-bdr);color:var(--e-dim);background:rgba(255,255,255,.03);white-space:nowrap;cursor:pointer;margin-left:6px}
+.af-sync-pill.ok{color:#86efac;border-color:rgba(134,239,172,.4)}
+.af-sync-pill.warn{color:#fde68a;border-color:rgba(253,230,138,.4)}
+.af-sync-advanced{margin-top:8px}
+.af-sync-advanced summary{cursor:pointer;color:var(--e-dim);font-size:11px}
 .af-sync-panel{margin-top:8px}
 .af-sync-panel:empty{display:none}
 .af-sync-card{border:1px solid var(--e-bdr);border-radius:var(--e-r);padding:10px 12px;background:rgba(255,255,255,.02)}

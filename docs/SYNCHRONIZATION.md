@@ -1,4 +1,4 @@
-# AngelFin Filter Synchronization (Waves 1–8 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling, profanity-term anchors, automatic mode, per-entry coarse snapping)
+# AngelFin Filter Synchronization (Waves 1–9 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling, profanity-term anchors, automatic mode, per-entry coarse snapping, dashboard timing UI declutter)
 
 > Scope: Wave 1 (spec Priority 1) manual timing correction, Wave 2 (spec Priority 2)
 > subtitle-anchor synchronization analysis, Wave 3 (spec Priority 3) linear drift
@@ -8,8 +8,10 @@
 > audio-landmark fingerprints, subtitle-audio validation, benchmark/diagnostic
 > tooling and the final architecture/limitations assessment, Wave 6 masked-token
 > term anchors, Wave 7 automatic mode (default), auto-binding, auto-enqueue
-> on playback match and one-click Fix timing, and Wave 8 per-entry snapping for
-> coarse (VidAngel/JCF 6-second-grid) filters.
+> on playback match and one-click Fix timing, Wave 8 per-entry snapping for
+> coarse (VidAngel/JCF 6-second-grid) filters, and Wave 9 the per-row timing
+> status pill, Advanced manual-controls disclosure and queue controls moved to
+> the Timing settings section.
 >
 > Backward-compatibility assessment: see `docs/BACKWARD-COMPATIBILITY.md`.
 
@@ -320,7 +322,7 @@ max ≥ min), Wave-3 fields per the table above, and Wave-8 snap ranges
 | GET | `/AngelFin/synchronization/preview` | summary + ≤ 12 original/adjusted sample entries |
 | GET/POST | `/AngelFin/synchronization/settings` | read / partial update + `Clamp()` |
 | POST | `/AngelFin/synchronization/analyze` / `reanalyze` / `approve` | W2: run analysis (invalidating cached result first), re-run, or approve the stored automatic result |
-| POST | `/AngelFin/synchronization/fix` | W7 one-click Fix timing: validates identity, runs analysis, and if the stored result passes the automatic gates (status applicable, confidence ≥ `minConfidence`, offset/scale limits) approves it + auto-accepts the edition binding → `{ ok, action: "applied", result }`; otherwise `{ ok, action: "review", reason, result }` |
+| POST | `/AngelFin/synchronization/fix` | W7 one-click Fix timing: validates identity, runs analysis, and if the stored result passes the automatic gates (status applicable, confidence ≥ `minConfidence`, offset/scale limits) approves it + auto-accepts the edition binding → `{ ok, action: "applied", result }`; otherwise `{ ok, action: "review", reason, result }`. Wave 9: when `itemId` is absent/blank the default target identity is resolved server-side (manual record first, else the first local media candidate — same rule as the panel) |
 | GET | `/AngelFin/synchronization/queue` | JSON `{ ok, paused, autoAnalyzeOnDownload, counts {queued,running,done,failed,canceled,total}, stats }` |
 | POST | `/AngelFin/synchronization/queue/pause` | persist `paused = true` (`{ ok, paused }`) |
 | POST | `/AngelFin/synchronization/queue/resume` | persist `paused = false` (`{ ok, paused }`) |
@@ -335,28 +337,64 @@ plugin's global authorization convention applies too).
 
 ## Dashboard UI
 
-- The Filters table keeps its six columns; each row's Actions cell gains a `Timing`
-  button (`class='btn btn-s af-sync-open'`, `data-filter-id`).
+- The Filters table keeps its six columns; each row's Actions cell carries a
+  compact Wave 9 timing status pill
+  `<button type='button' class='af-sync-pill <css-class>' data-af-sync-open data-filter-id='…' title='…'>label</button>`
+  (replaces the Wave 1 `Timing` button). Clicking the pill fetches
+  `GET /AngelFin/synchronization?filterId=…` into `#afSyncPanel` exactly as before.
+- Pill states are computed server-side in ONE pass per render
+  (`AngelFinDashboardController.BuildSyncRowStates`: `ListResults()` / `ListManual()`
+  called once, aggregated per `filterId`; `SynchronizationStatusFormatter.ClassifyResult`
+  / `PillLabel` / `PillTitle` own the mapping):
+  - `aligned` — result `AlreadyAligned` → green `ok` pill, label `aligned`.
+  - `corrected` — applicable `ConstantOffset`/`LinearDrift` result or any manual record →
+    green `ok` pill, label `corrected +1.958 s` (manual offset wins), appending
+    ` · snapped 59/71` when `entryAdjustments` exist (denominator from the analyzer's
+    `coarseSnap.languageEntries` diagnostics; bare `snapped N` when diagnostics are absent).
+  - `review` — `LowConfidence` / `InsufficientEvidence` / `PossibleDifferentEdition` /
+    `ManualOverride` not approved (and any `RequiresReview` non-corrective result) →
+    amber `warn` pill, label `review`, `title` = review reason. Review rows also render a
+    small row-level `Fix timing` button
+    (`data-af-sync-action='fix' data-filter-id=…`); the settings JS posts
+    `/AngelFin/synchronization/fix` with only `filterId` and the server resolves the
+    default target identity when `itemId` is empty (manual record first, else the first
+    local media candidate — the same rule the panel uses).
+  - `pending` — queued/running in the analysis queue → label `pending`; no result → muted
+    `not analyzed`; `Failed` → muted `failed`. Unavailable service renders no pill.
 - Below the table, inside the same card body, an empty
   `<div id='afSyncPanel' class='af-sync-panel'></div>` receives the fetched panel
   fragment.
-- `AngelFinSettingsPage.js` delegates `.af-sync-open` and `data-af-sync-action`
-  clicks on the embedded filters scope (with a `data-sync-bound` idempotence guard),
-  posts JSON with the web client's Authorization header, and re-renders from the
-  server. Buttons are `type='button'`; the panel never contains `<form>` tags
-  (nested forms inside `<form id="AfCfgForm">` are dropped by the HTML parser).
+- `AngelFinSettingsPage.js` delegates `[data-af-sync-open]` (and legacy `.af-sync-open`)
+  and `data-af-sync-action` clicks on the embedded filters scope (with a `data-sync-bound`
+  idempotence guard), posts JSON with the web client's Authorization header, and
+  re-renders from the server. Buttons are `type='button'`; the panel never contains
+  `<form>` tags (nested forms inside `<form id="AfCfgForm">` are dropped by the HTML
+  parser).
 - Panel content: `Automatic Synchronization` heading, summary rows (Status, Method,
-  Timing adjustment, Speed adjustment, Matched anchors, Median error, Edition
-  differences), `Not analyzed yet` when no analysis exists, manual controls, and an
-  expandable `Diagnostic details` block. For `PossibleDifferentEdition` a warning
-  line renders (`warning: possible different edition — automatic correction withheld;
+  Timing adjustment, Speed adjustment, Matched anchors, Median error, Temporal coverage,
+  Review reason, Edition differences), `Not analyzed yet` when no analysis exists, and an
+  expandable `Diagnostic details` block. For `PossibleDifferentEdition` a warning line
+  renders (`warning: possible different edition — automatic correction withheld;
   detected a 45.4 s timing change near 01:04:00`) and Edition differences reads
   `Possible different edition (Δ 45.4 s near 01:04:00)`.
-- Panel queue block (`Background analysis`): queue counts + last-run summary line,
-  plus `Pause analysis`, `Resume analysis`, `Cancel pending` and `Analyze unprocessed
-  filters` buttons (`data-af-queue-action`, delegated in `bindSync`).
-- Panel action row includes Wave 7 `Fix timing` (`data-af-sync-action='fix'`,
-  delegated POST `/AngelFin/synchronization/fix`, then panel refresh + outcome note).
+- Visible action row: `Analyze timing`/`Reanalyze`, `Fix timing`
+  (`data-af-sync-action='fix'`, delegated POST `/AngelFin/synchronization/fix`, then panel
+  refresh + outcome note) and `Preview correction`.
+- Wave 9: the rarely-used manual controls live inside a collapsed
+  `<details class='af-sync-advanced'><summary>Advanced</summary>` disclosure — the manual
+  offset number input (`afSyncOffset`), the `-1 s`, `-500 ms`, `-100 ms`, `+100 ms`,
+  `+500 ms`, `+1 s` buttons (`data-af-sync-action='adjust'`), `Apply`
+  (`data-af-sync-action='apply-manual'`), `Apply correction`
+  (`data-af-sync-action='apply'`), `Reset correction`
+  (`data-af-sync-action='reset'`) and `Disable/Enable synchronization`
+  (`data-af-sync-action='toggle-disable'`).
+- Wave 9: the background-analysis queue status line + `Pause analysis`, `Resume analysis`,
+  `Cancel pending` and `Analyze unprocessed filters` buttons (`data-af-queue-action`) moved
+  out of the per-filter panel into the static `Filter synchronization` block
+  (`id="afSyncQueue"`) of the Timing settings section, next to the mode select
+  (`afSyncQueueStatus` / `afSyncQueueNote`; status text built in the settings-section JS
+  from `GET /AngelFin/synchronization/queue`, buttons handled by `bindSyncSettings`, not
+  the panel scope).
 - Timing settings section hosts the admin `Filter synchronization` block with a
   Wave 7 `Mode` select (`afSyncCfg-mode`: Off / Analyze only / Automatic) at the top,
   the two new switches (`afSyncCfg-autoAnalyzeOnMatch`, `afSyncCfg-autoAcceptBinding`),
@@ -369,7 +407,9 @@ plugin's global authorization convention applies too).
   No new nav section: nav order stays connection → dashboard → enforcement → timing →
   categories → generation → users → advanced.
 - CSS lives in `AngelFinDashboard.css` and is mirrored inside the settings page's
-  embedded `<style>` block scoped under `#AngelFinSettingsPage .af-embed`.
+  embedded `<style>` block scoped under `#AngelFinSettingsPage .af-embed`. Wave 9 adds
+  `.af-sync-pill` (`.ok` green / `.warn` amber) and `.af-sync-advanced` to both surfaces,
+  plus `.af-sync-queue` rules for the settings block.
 
 ## Wave 2 — subtitle-anchor analysis (spec Priority 2)
 
@@ -1636,6 +1676,10 @@ Man scenario: runtime gap 114.9 s, term-anchor ConstantOffset +1958 ms, confiden
 - The Timing panel renders `Fix timing` (`data-af-sync-action='fix'`) next to
   Analyze/Reanalyze; the settings JS posts `/fix`, shows the outcome, and refreshes
   the panel (delegated button, no nested forms).
+- Wave 9: amber `review` rows in the Filters table also carry a row-level `Fix timing`
+  button (`data-af-sync-action='fix' data-filter-id=…`); the settings JS posts `/fix`
+  with only `filterId` and the server resolves the default target identity when
+  `itemId` is empty (manual record first, else the first local media candidate).
 
 ### Backward compatibility (Wave 7)
 
@@ -1752,6 +1796,38 @@ settings API and exposed in the Timing settings block (`afSyncCfg-*`).
   Unknown rules), benchmark/diagnostic runner + persisted jobs/bounded reports +
   queue/task benchmark mode + admin endpoints + stdlib `scripts/sync-benchmark.py`,
   and final docs/backward-compatibility/limitations assessment.
+
+## Wave 9 — dashboard timing UI declutter
+
+- Filters-table Actions cell: the Wave 1 `Timing` button is replaced by a compact
+  status pill (`<button type='button' class='af-sync-pill <css-class>'
+  data-af-sync-open data-filter-id='…' title='…'>label</button>`). Clicking it still
+  loads `GET /AngelFin/synchronization?filterId=…` into `#afSyncPanel`.
+- One-pass server computation: `AngelFinDashboardController.BuildSyncRowStates` calls
+  `ListResults()` / `ListManual()` once per render and aggregates per `filterId`
+  (precedence: manual record → corrected; applicable `ConstantOffset`/`LinearDrift` →
+  corrected; review-type statuses not approved → review; `AlreadyAligned` → aligned;
+  else pending). Labels/tooltips come from `SynchronizationStatusFormatter`
+  (`ClassifyResult`, `CompactOffset`, `SnappedSummary`, `PillLabel`, `PillTitle`).
+  `corrected` shows `corrected +1.958 s` and appends ` · snapped 59/71` when the result
+  carries `entryAdjustments` (denominator from `diagnosticsJson.coarseSnap.languageEntries`).
+  `review` is the amber `.warn` pill with the review reason as tooltip and an optional
+  row-level `Fix timing` button. `pending` covers queued/running (`pending`),
+  never-analyzed (`not analyzed`) and `Failed` (`failed`) in the muted pill; an
+  unavailable synchronization service renders no pill.
+- Panel: manual offset controls (offset input, `-1 s`/`-500 ms`/`-100 ms`/`+100 ms`/
+  `+500 ms`/`+1 s` buttons, Apply, Apply correction, Reset correction,
+  Disable/Enable synchronization) now live inside a collapsed
+  `<details class='af-sync-advanced'><summary>Advanced</summary>` disclosure; summary
+  rows, Preview correction and Analyze/Reanalyze/Fix timing remain visible at the top.
+- Queue controls: the background-analysis queue status line and Pause/Resume/Cancel/Scan
+  buttons moved out of the per-filter panel into the static `Filter synchronization`
+  block (`id="afSyncQueue"`) of the Timing settings section next to the mode select;
+  the status text is built in the settings-section JS from `GET
+  /AngelFin/synchronization/queue` and the buttons are handled by `bindSyncSettings`
+  (not the panel scope).
+- The 6-column Filters header is unchanged; CSS (`.af-sync-pill`, `.af-sync-advanced`)
+  is mirrored in `AngelFinDashboard.css` and the settings embed.
 
 ## Security
 

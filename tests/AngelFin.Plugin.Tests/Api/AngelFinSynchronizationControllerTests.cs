@@ -802,6 +802,46 @@ public sealed class AngelFinSynchronizationControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task FixCore_WithoutItemId_ResolvesDefaultTargetFromManualRecord()
+    {
+        var controller = NewController();
+        var prior = AngelFinRuntime.SynchronizationSubtitleSource;
+        AngelFinRuntime.SynchronizationSubtitleSource = new FixedSubtitleSource(SyntheticFilterAndSubs.Cues(2400));
+        try
+        {
+            var key = new SynchronizationKey(ItemId, string.Empty, string.Empty, "flt_sync_synth", "rev-synth-1");
+            _service.SetManualOffset(key, 100, null, string.Empty);
+
+            var result = await controller.FixCore(
+                new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+                    "flt_sync_synth", null, null, null, null, null, null));
+
+            var root = (JsonElement)JsonValue(result)!;
+            Assert.True(root.GetProperty("ok").GetBoolean(), JsonSerializer.Serialize(root));
+            Assert.Equal("applied", root.GetProperty("action").GetString());
+        }
+        finally
+        {
+            AngelFinRuntime.SynchronizationSubtitleSource = prior;
+        }
+    }
+
+    [Fact]
+    public async Task FixCore_WithoutItemIdAndNoDefaultTarget_Returns400()
+    {
+        var controller = NewController();
+
+        var result = await controller.FixCore(
+            new AngelFinSynchronizationController.SynchronizationIdentityRequest(
+                "flt_sync_movie", null, null, null, null, null, null));
+
+        var bad = Assert.IsType<BadRequestObjectResult>(result);
+        var root = JsonDocument.Parse(JsonSerializer.Serialize(bad.Value)).RootElement.Clone();
+        Assert.False(root.GetProperty("ok").GetBoolean());
+        Assert.Contains("itemId", root.GetProperty("error").GetString());
+    }
+
+    [Fact]
     public async Task ReanalyzeCore_ClearsApproval_AndStoresFreshResult()
     {
         var controller = NewController();

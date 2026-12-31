@@ -11,6 +11,7 @@ using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Preferences;
 using AngelFin.Plugin.Registry;
+using AngelFin.Plugin.Synchronization;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
@@ -307,6 +308,11 @@ public sealed class AngelFinDashboardController : ControllerBase
         // registry's response to a successful publish/revision POST).
         var publications = TryGetPublications();
 
+        // Wave 9: ONE dictionary of per-filter timing pill states built in a
+        // single pass (ListResults()/ListManual() called once for the whole
+        // page, never per row). Null when the sync service is unavailable.
+        var syncStates = BuildSyncRowStates();
+
         // Series filters wave 4: persisted series generation batches bridge
         // v3 series documents to their registry publication identity.
         var seriesBatches = ListSeriesBatches();
@@ -458,7 +464,7 @@ public sealed class AngelFinDashboardController : ControllerBase
                     .Append("<td>").Append(libraryFitCell).Append("</td>")
                     .Append("<td>").Append(coverageHtml).Append("</td>")
                     .Append("<td>").Append(PublicationCell(publication, communityId, ingestError)).Append("</td>")
-                    .Append(FilterDeleteCell(doc))
+                    .Append(FilterActionsCell(doc, syncStates))
                     .Append("</tr>");
             }
 
@@ -481,8 +487,8 @@ public sealed class AngelFinDashboardController : ControllerBase
 
         // Filter timing synchronization panel: empty/collapsed by default; the
         // settings JS injects the server-rendered fragment fetched from
-        // GET /AngelFin/synchronization?filterId=... when a row's Timing
-        // button is clicked. Never a nested <form> (the settings shell wraps
+        // GET /AngelFin/synchronization?filterId=... when a row's status pill
+        // is clicked. Never a nested <form> (the settings shell wraps
         // everything in AfCfgForm).
         html.Append("<div id='afSyncPanel' class='af-sync-panel'></div>");
 
@@ -629,23 +635,226 @@ public sealed class AngelFinDashboardController : ControllerBase
     }
 
     /// <summary>
-    /// Delete action cell for a Filters table row: a confirm-protected form
-    /// posting filterId to POST /AngelFin/filters/delete. The confirmation
-    /// copy states that the Community publication (if any) is not deleted.
+    /// Row-level timing pill state (Wave 9), computed server-side in ONE pass
+    /// over the stored synchronization results / manual records.
     /// </summary>
-    private static string FilterDeleteCell(FilterDocument doc)
+    internal sealed record SyncRowStatus(SyncRowPillState State, string CssClass, string Label, string Tooltip);
+
+    private static readonly ISet<string> EmptyFilterIdSet = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Wave 9: builds the per-filter timing pill dictionary from the live
+    /// synchronization service in a single pass (results and manual records
+    /// listed once). Null when the service is unavailable — the row then
+    /// renders no pill. Never throws.
+    /// </summary>
+    private static Dictionary<string, SyncRowStatus>? BuildSyncRowStates()
+    {
+        try
+        {
+            var service = AngelFinRuntime.SynchronizationService;
+            if (service is null)
+            {
+                return null;
+            }
+
+            ISet<string>? queued = null;
+            try
+            {
+                var entries = AngelFinRuntime.SynchronizationAnalysisQueue?.Load();
+                if (entries is { Count: > 0 })
+                {
+                    var set = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var entry in entries)
+                    {
+                        if (entry is not null
+                            && entry.State is SynchronizationQueueState.Queued or SynchronizationQueueState.Running
+                            && !string.IsNullOrWhiteSpace(entry.FilterId))
+                        {
+                            set.Add(entry.FilterId);
+                        }
+                    }
+
+                    queued = set;
+                }
+            }
+            catch
+            {
+                queued = null;
+            }
+
+            return BuildSyncRowStates(service.ListResults(), service.ListManual(), queued);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Wave 9: aggregates stored results/manual records into one pill state
+    /// per filterId. Precedence: any manual record → corrected; else the
+    /// highest-ranked result across the filter's records — applicable
+    /// ConstantOffset/LinearDrift → corrected, else review-type statuses →
+    /// review, else AlreadyAligned → aligned, else pending. Null-safe.
+    /// </summary>
+    internal static Dictionary<string, SyncRowStatus> BuildSyncRowStates(
+        IEnumerable<SynchronizationResult>? results,
+        IEnumerable<ManualTimingAdjustment>? manual,
+        ISet<string>? queuedFilterIds = null)
+    {
+        var states = new Dictionary<string, SyncRowStatus>(StringComparer.Ordinal);
+
+        var manualByFilter = new Dictionary<string, ManualTimingAdjustment>(StringComparer.Ordinal);
+        foreach (var record in manual ?? Enumerable.Empty<ManualTimingAdjustment>())
+        {
+            if (record is null || string.IsNullOrWhiteSpace(record.FilterId))
+            {
+                continue;
+            }
+
+            if (!manualByFilter.TryGetValue(record.FilterId, out var existing)
+                || record.UpdatedAtUtc > existing.UpdatedAtUtc)
+            {
+                manualByFilter[record.FilterId] = record;
+            }
+        }
+
+        var resultsByFilter = new Dictionary<string, List<SynchronizationResult>>(StringComparer.Ordinal);
+        foreach (var result in results ?? Enumerable.Empty<SynchronizationResult>())
+        {
+            if (result is null || string.IsNullOrWhiteSpace(result.FilterId))
+            {
+                continue;
+            }
+
+            if (!resultsByFilter.TryGetValue(result.FilterId, out var list))
+            {
+                resultsByFilter[result.FilterId] = list = new List<SynchronizationResult>();
+            }
+
+            list.Add(result);
+        }
+
+        var filterIds = new HashSet<string>(manualByFilter.Keys, StringComparer.Ordinal);
+        foreach (var id in resultsByFilter.Keys)
+        {
+            filterIds.Add(id);
+        }
+
+        foreach (var id in queuedFilterIds ?? EmptyFilterIdSet)
+        {
+            filterIds.Add(id);
+        }
+
+        foreach (var filterId in filterIds)
+        {
+            manualByFilter.TryGetValue(filterId, out var manualRecord);
+            resultsByFilter.TryGetValue(filterId, out var filterResults);
+            filterResults ??= new List<SynchronizationResult>();
+            var best = BestSyncResult(filterResults);
+            var queued = queuedFilterIds is not null && queuedFilterIds.Contains(filterId);
+
+            var state = manualRecord is not null
+                ? SyncRowPillState.Corrected
+                : BestSyncState(filterResults);
+
+            states[filterId] = new SyncRowStatus(
+                state,
+                SyncRowCssClass(state),
+                SynchronizationStatusFormatter.PillLabel(state, best, manualRecord, queued),
+                SynchronizationStatusFormatter.PillTitle(state, best, queued));
+        }
+
+        return states;
+    }
+
+    private static SyncRowPillState BestSyncState(List<SynchronizationResult> results)
+    {
+        var state = SyncRowPillState.None;
+        foreach (var result in results)
+        {
+            var candidate = SynchronizationStatusFormatter.ClassifyResult(result);
+            if (SyncStateRank(candidate) > SyncStateRank(state))
+            {
+                state = candidate;
+            }
+        }
+
+        return state == SyncRowPillState.None ? SyncRowPillState.Pending : state;
+    }
+
+    private static SynchronizationResult? BestSyncResult(List<SynchronizationResult> results)
+    {
+        if (results.Count == 0)
+        {
+            return null;
+        }
+
+        return results
+            .OrderByDescending(r => SyncStateRank(SynchronizationStatusFormatter.ClassifyResult(r)))
+            .ThenByDescending(r => r.Confidence)
+            .ThenByDescending(r => r.AnalyzedAtUtc)
+            .First();
+    }
+
+    private static int SyncStateRank(SyncRowPillState state) => state switch
+    {
+        SyncRowPillState.Corrected => 4,
+        SyncRowPillState.Review => 3,
+        SyncRowPillState.Aligned => 2,
+        SyncRowPillState.Pending => 1,
+        _ => 0
+    };
+
+    private static string SyncRowCssClass(SyncRowPillState state) => state switch
+    {
+        SyncRowPillState.Aligned or SyncRowPillState.Corrected => "ok",
+        SyncRowPillState.Review => "warn",
+        _ => string.Empty
+    };
+
+    /// <summary>
+    /// Actions cell for a Filters table row: the delete form, the Wave 9
+    /// compact timing status pill (a clickable button that loads
+    /// GET /AngelFin/synchronization?filterId=... into #afSyncPanel), and for
+    /// the amber review state a small row-level Fix timing button posting
+    /// /AngelFin/synchronization/fix with the default media candidate resolved
+    /// server-side. No pill when the synchronization service is unavailable.
+    /// </summary>
+    private static string FilterActionsCell(FilterDocument doc, Dictionary<string, SyncRowStatus>? syncStates)
     {
         var title = string.IsNullOrWhiteSpace(doc.Work?.Title) ? "?" : doc.Work!.Title!;
         var year = doc.Work?.Year is int y ? $" ({y})" : string.Empty;
         var confirm = $"Delete the local filter for \"{title}{year}\" from this Jellyfin server? New playback sessions will stop using it. The Community publication (if any) is not deleted.";
         var encodedConfirm = WebUtility.HtmlEncode(confirm);
         var encodedId = WebUtility.HtmlEncode(doc.FilterId ?? string.Empty);
-        return $"<td><form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>"
-            + $"<input type='hidden' name='filterId' value='{encodedId}'/>"
-            + $"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>"
-            + "</form>"
-            + $"<button type='button' class='btn btn-s af-sync-open' data-filter-id='{encodedId}'>Timing</button>"
-            + "</td>";
+        var html = new StringBuilder();
+        html.Append($"<td><form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>")
+            .Append($"<input type='hidden' name='filterId' value='{encodedId}'/>")
+            .Append($"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>")
+            .Append("</form>");
+
+        if (syncStates is not null)
+        {
+            syncStates.TryGetValue(doc.FilterId ?? string.Empty, out var sync);
+            var state = sync?.State ?? SyncRowPillState.Pending;
+            var label = sync?.Label ?? SynchronizationStatusFormatter.PillLabel(state, null, null);
+            var tooltip = sync?.Tooltip ?? SynchronizationStatusFormatter.PillTitle(state, null);
+            var cssClass = sync?.CssClass ?? SyncRowCssClass(state);
+            var pillClass = string.IsNullOrEmpty(cssClass) ? "af-sync-pill" : "af-sync-pill " + cssClass;
+            html.Append($"<button type='button' class='{pillClass}' data-af-sync-open data-filter-id='{encodedId}'")
+                .Append($" title='{WebUtility.HtmlEncode(tooltip)}'>")
+                .Append(WebUtility.HtmlEncode(label))
+                .Append("</button>");
+            if (state == SyncRowPillState.Review)
+            {
+                html.Append($"<button type='button' class='btn btn-s af-sync-fix' data-af-sync-action='fix' data-filter-id='{encodedId}'>Fix timing</button>");
+            }
+        }
+
+        html.Append("</td>");
+        return html.ToString();
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using AngelFin.Plugin.Api;
 using AngelFin.Plugin.Filters;
@@ -10,11 +11,14 @@ using Xunit;
 namespace AngelFin.Plugin.Tests.Api;
 
 /// <summary>
-/// Wave 1 dashboard/UI assertions: the Filters table keeps its 6 columns and
-/// gains a per-row Timing button inside the Actions cell, the empty
-/// #afSyncPanel lives in the same Filters card, the settings JS carries the
-/// delegated .af-sync-open / data-af-sync-action handler, and the injected
-/// panel fragment never contains a nested &lt;form&gt;.
+/// Wave 1/9 dashboard/UI assertions: the Filters table keeps its 6 columns and
+/// each row's Actions cell renders a compact timing status pill (aligned /
+/// corrected / review / pending) computed server-side in one pass, the empty
+/// #afSyncPanel lives in the same Filters card, the panel hides manual offset
+/// controls behind an Advanced disclosure, the queue controls live in the
+/// Timing settings section, the settings JS carries the delegated
+/// data-af-sync-open / data-af-sync-action handlers, and the injected panel
+/// fragment never contains a nested &lt;form&gt;.
 /// </summary>
 public sealed class SynchronizationEndpointsUiTests : IDisposable
 {
@@ -98,8 +102,26 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
     }
 
     [Fact]
-    public void FiltersTable_KeepsSixColumns_AndAddsTimingButtonInActionsCell()
+    public void FiltersTable_KeepsSixColumns_AndRendersTimingPillInActionsCell()
     {
+        var store = new JsonSynchronizationStore(Path.Combine(_dir, "sync-store-aligned"));
+        var key = new SynchronizationKey(Guid.NewGuid(), string.Empty, string.Empty, "flt_sync_ui_movie", "rev-ui-movie");
+        store.SaveResult(new SynchronizationResult
+        {
+            MediaItemId = key.MediaItemId.ToString("D"),
+            FilterId = key.FilterId,
+            RevisionId = key.RevisionId,
+            Status = SynchronizationState.AlreadyAligned,
+            Method = SynchronizationMethod.SubtitleAnchors,
+            Confidence = 0.9,
+            OffsetMs = 0,
+            ScaleFactor = 1.0,
+            AlgorithmVersion = 1,
+            SettingsVersion = 1
+        });
+        AngelFinRuntime.SynchronizationStore = store;
+        AngelFinRuntime.SynchronizationService = new FilterSynchronizationService(store, warn: null);
+
         var html = IndexHtml();
 
         Assert.Contains(
@@ -109,13 +131,153 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
 
         var movieRow = FilterRow(html, "flt_sync_ui_movie");
         Assert.Equal(6, movieRow.Split("<td").Length - 1);
-        Assert.Contains("<button type='button' class='btn btn-s af-sync-open' data-filter-id='flt_sync_ui_movie'>Timing</button>", movieRow);
+        Assert.Contains(
+            "<button type='button' class='af-sync-pill ok' data-af-sync-open data-filter-id='flt_sync_ui_movie'",
+            movieRow);
+        Assert.Contains(">aligned</button>", movieRow);
         Assert.Contains("data-filter-delete='flt_sync_ui_movie'", movieRow);
+        Assert.DoesNotContain(">Timing</button>", movieRow);
 
         var seriesRow = FilterRow(html, "flt_sync_ui_series");
         Assert.Equal(6, seriesRow.Split("<td").Length - 1);
-        Assert.Contains("<button type='button' class='btn btn-s af-sync-open' data-filter-id='flt_sync_ui_series'>Timing</button>", seriesRow);
+        Assert.Contains(
+            "<button type='button' class='af-sync-pill' data-af-sync-open data-filter-id='flt_sync_ui_series'",
+            seriesRow);
+        Assert.Contains(">not analyzed</button>", seriesRow);
         Assert.Contains("data-filter-delete='flt_sync_ui_series'", seriesRow);
+        Assert.DoesNotContain(">Timing</button>", seriesRow);
+    }
+
+    [Fact]
+    public void FiltersTable_NoPill_WhenSyncServiceUnavailable()
+    {
+        // Ctor leaves store/service null.
+        var html = IndexHtml();
+
+        Assert.DoesNotContain("af-sync-pill", html);
+        Assert.DoesNotContain("data-af-sync-open", html);
+        Assert.Contains("data-filter-delete='flt_sync_ui_movie'", FilterRow(html, "flt_sync_ui_movie"));
+    }
+
+    [Fact]
+    public void SyncRowStates_MapsAlignedCorrectedReviewPending_AndManualOverride()
+    {
+        var entries = new List<EntryAdjustment>();
+        for (var i = 0; i < 59; i++)
+        {
+            entries.Add(new EntryAdjustment { EntryIndex = i, OriginalStartMs = 48000, StartMs = 47505, EndMs = 51952 });
+        }
+
+        var results = new[]
+        {
+            new SynchronizationResult
+            {
+                FilterId = "f_aligned",
+                Status = SynchronizationState.AlreadyAligned,
+                Confidence = 0.9
+            },
+            new SynchronizationResult
+            {
+                FilterId = "f_corrected",
+                Status = SynchronizationState.ConstantOffset,
+                OffsetMs = 1958,
+                Confidence = 0.7778,
+                RequiresReview = true,
+                ReviewReason = "holdout set too small for validation; only lower-confidence (non-wordlist) anchors",
+                EntryAdjustments = entries,
+                DiagnosticsJson = "{\"coarseSnap\":{\"snappedEntries\":59,\"languageEntries\":71,\"snapRatio\":0.831}}"
+            },
+            new SynchronizationResult
+            {
+                FilterId = "f_review",
+                Status = SynchronizationState.LowConfidence,
+                Confidence = 0.3,
+                RequiresReview = true,
+                ReviewReason = "low confidence"
+            },
+            new SynchronizationResult
+            {
+                FilterId = "f_approved",
+                Status = SynchronizationState.LowConfidence,
+                Confidence = 0.4,
+                OffsetMs = 1500,
+                ApprovedForEnforcement = true
+            },
+            new SynchronizationResult
+            {
+                FilterId = "f_failed",
+                Status = SynchronizationState.Failed,
+                ReviewReason = "analysis failed: no cues"
+            }
+        };
+        var manual = new[]
+        {
+            new ManualTimingAdjustment
+            {
+                FilterId = "f_manual",
+                MediaItemId = Guid.NewGuid().ToString("D"),
+                OffsetMs = 2000,
+                UpdatedAtUtc = DateTimeOffset.UtcNow
+            }
+        };
+        var queued = new HashSet<string>(new[] { "f_queued" }, StringComparer.Ordinal);
+
+        var states = AngelFinDashboardController.BuildSyncRowStates(results, manual, queued);
+
+        Assert.Equal(SyncRowPillState.Aligned, states["f_aligned"].State);
+        Assert.Equal("aligned", states["f_aligned"].Label);
+        Assert.Equal("ok", states["f_aligned"].CssClass);
+
+        Assert.Equal(SyncRowPillState.Corrected, states["f_corrected"].State);
+        Assert.Equal("corrected +1.958 s · snapped 59/71", states["f_corrected"].Label);
+        Assert.Equal("ok", states["f_corrected"].CssClass);
+
+        Assert.Equal(SyncRowPillState.Review, states["f_review"].State);
+        Assert.Equal("review", states["f_review"].Label);
+        Assert.Equal("warn", states["f_review"].CssClass);
+        Assert.Equal("low confidence", states["f_review"].Tooltip);
+
+        Assert.Equal(SyncRowPillState.Corrected, states["f_approved"].State);
+        Assert.Equal("corrected +1.500 s", states["f_approved"].Label);
+
+        Assert.Equal(SyncRowPillState.Corrected, states["f_manual"].State);
+        Assert.Equal("corrected +2.000 s", states["f_manual"].Label);
+        Assert.Equal("ok", states["f_manual"].CssClass);
+
+        Assert.Equal(SyncRowPillState.Pending, states["f_queued"].State);
+        Assert.Equal("pending", states["f_queued"].Label);
+        Assert.Equal(string.Empty, states["f_queued"].CssClass);
+
+        Assert.Equal(SyncRowPillState.Pending, states["f_failed"].State);
+        Assert.Equal("failed", states["f_failed"].Label);
+    }
+
+    [Fact]
+    public void FiltersTable_ReviewRow_ShowsAmberPillAndRowFixButton()
+    {
+        var store = new JsonSynchronizationStore(Path.Combine(_dir, "sync-store-review"));
+        var key = new SynchronizationKey(Guid.NewGuid(), string.Empty, string.Empty, "flt_sync_ui_movie", "rev-ui-movie");
+        store.SaveResult(new SynchronizationResult
+        {
+            MediaItemId = key.MediaItemId.ToString("D"),
+            FilterId = key.FilterId,
+            RevisionId = key.RevisionId,
+            Status = SynchronizationState.LowConfidence,
+            Method = SynchronizationMethod.SubtitleAnchors,
+            Confidence = 0.3,
+            RequiresReview = true,
+            ReviewReason = "low confidence",
+            AlgorithmVersion = 1,
+            SettingsVersion = 1
+        });
+        AngelFinRuntime.SynchronizationStore = store;
+        AngelFinRuntime.SynchronizationService = new FilterSynchronizationService(store, warn: null);
+
+        var row = FilterRow(IndexHtml(), "flt_sync_ui_movie");
+
+        Assert.Contains("<button type='button' class='af-sync-pill warn' data-af-sync-open data-filter-id='flt_sync_ui_movie' title='low confidence'>review</button>", row);
+        Assert.Contains("<button type='button' class='btn btn-s af-sync-fix' data-af-sync-action='fix' data-filter-id='flt_sync_ui_movie'>Fix timing</button>", row);
+        Assert.Equal(6, row.Split("<td").Length - 1);
     }
 
     [Fact]
@@ -141,6 +303,9 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("bindSync", settingsJs);
         Assert.Contains("data-sync-bound", settingsJs);
         Assert.Contains(".af-sync-open", settingsJs);
+        Assert.Contains("[data-af-sync-open]", settingsJs);
+        Assert.Contains("afSyncOpenPanel", settingsJs);
+        Assert.Contains("afSyncRowFix", settingsJs);
         Assert.Contains("data-af-sync-action", settingsJs);
         Assert.Contains("afSyncPanel", settingsJs);
         Assert.Contains("/AngelFin/synchronization?filterId=", settingsJs);
@@ -176,6 +341,65 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("data-af-sync-action='toggle-disable'", html);
         Assert.Contains("data-af-sync-action='analyze'", html);
         Assert.DoesNotContain("disabled title='available after timing analysis ships'", html);
+        // Wave 9: manual controls sit behind the Advanced disclosure; queue controls left the panel.
+        Assert.Contains("<details class='af-sync-advanced'><summary>Advanced</summary>", html);
+        Assert.DoesNotContain("data-af-queue-action", html);
+        Assert.DoesNotContain("data-queue-status", html);
+    }
+
+    [Fact]
+    public void SyncPanel_ManualControls_LiveInsideAdvancedDisclosure()
+    {
+        var controller = new AngelFinSynchronizationController();
+        var html = controller.BuildPanelHtml("flt_sync_ui_movie", null, null, null);
+
+        var advancedStart = html.IndexOf("<details class='af-sync-advanced'><summary>Advanced</summary>", StringComparison.Ordinal);
+        Assert.True(advancedStart > 0);
+        var advancedEnd = html.IndexOf("</details>", advancedStart, StringComparison.Ordinal);
+        Assert.True(advancedEnd > advancedStart);
+        var advanced = html.Substring(advancedStart, advancedEnd - advancedStart);
+
+        foreach (var marker in new[]
+                 {
+                     "afSyncOffset",
+                     "data-af-sync-action='adjust'",
+                     "data-af-sync-action='apply-manual'",
+                     "data-af-sync-action='apply'",
+                     "data-af-sync-action='reset'",
+                     "data-af-sync-action='toggle-disable'",
+                     "Apply correction",
+                     "Reset correction",
+                     "Disable synchronization"
+                 })
+        {
+            Assert.Contains(marker, advanced);
+        }
+
+        var visible = html.Substring(0, advancedStart);
+        foreach (var marker in new[]
+                 {
+                     "af-sync-summary",
+                     "Status",
+                     "Method",
+                     "Timing adjustment",
+                     "Speed adjustment",
+                     "Matched anchors",
+                     "Median error",
+                     "Edition differences",
+                     "data-af-sync-action='analyze'",
+                     "data-af-sync-action='fix'",
+                     "data-af-sync-action='preview'",
+                     "Preview correction",
+                     "id='afSyncNote'",
+                     "id='afSyncPreview'"
+                 })
+        {
+            Assert.Contains(marker, visible);
+        }
+
+        Assert.DoesNotContain("afSyncOffset", visible);
+        Assert.DoesNotContain("data-af-sync-action='adjust'", visible);
+        Assert.DoesNotContain("data-af-sync-action='toggle-disable'", visible);
     }
 
     [Fact]
@@ -184,6 +408,11 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         var settingsHtml = ReadEmbedded("AngelFin.Plugin.Configuration.AngelFinSettingsPage.html");
 
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-open", settingsHtml);
+        Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-pill", settingsHtml);
+        Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-pill.ok", settingsHtml);
+        Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-pill.warn", settingsHtml);
+        Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-advanced", settingsHtml);
+        Assert.Contains("#AngelFinSettingsPage .af-sync-queue", settingsHtml);
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-panel", settingsHtml);
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-card", settingsHtml);
         Assert.Contains("#AngelFinSettingsPage .af-embed .af-sync-diagnostics", settingsHtml);
@@ -243,6 +472,23 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
 
         // No nested form introduced by the sync block.
         Assert.DoesNotContain("id=\"afSyncForm\"", settings);
+
+        // Wave 9: background analysis queue status + Pause/Resume/Cancel/Scan
+        // controls live in this static block (next to the mode select), not in
+        // the per-filter panel.
+        Assert.Contains("id=\"afSyncQueue\"", settings);
+        Assert.Contains("id=\"afSyncQueueStatus\" data-queue-status=\"1\"", settings);
+        Assert.Contains("data-af-queue-action=\"pause\"", settings);
+        Assert.Contains("data-af-queue-action=\"resume\"", settings);
+        Assert.Contains("data-af-queue-action=\"cancel\"", settings);
+        Assert.Contains("data-af-queue-action=\"scan\"", settings);
+        Assert.Contains("Pause analysis", settings);
+        Assert.Contains("Resume analysis", settings);
+        Assert.Contains("Cancel pending", settings);
+        Assert.Contains("Analyze unprocessed filters", settings);
+        var queueStart = settings.IndexOf("id=\"afSyncQueue\"", StringComparison.Ordinal);
+        var enabledStart = settings.IndexOf("id=\"afSyncCfg-enabled\"", StringComparison.Ordinal);
+        Assert.True(queueStart > blockStart && queueStart < enabledStart && queueStart < categoriesStart);
     }
 
     [Fact]
@@ -278,6 +524,15 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("/AngelFin/synchronization/queue/resume", settingsJs);
         Assert.Contains("/AngelFin/synchronization/queue/cancel", settingsJs);
         Assert.Contains("/AngelFin/synchronization/queue/scan", settingsJs);
+        // Wave 9: queue status line + controls wired in the settings-section JS
+        // (inside bindSyncSettings), status text built from GET /queue.
+        Assert.Contains("afSyncQueueStatusText", settingsJs);
+        Assert.Contains("loadSyncQueueStatus", settingsJs);
+        Assert.Contains("afSyncQueueNote", settingsJs);
+        Assert.Contains("afSyncQueueAction(queueBtn, block)", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/queue'", settingsJs);
+        Assert.Contains("data-af-sync-open", settingsJs);
+        Assert.Contains("afSyncRowFix", settingsJs);
         // Wave 7: mode select + auto-match/auto-binding switches + Fix timing action.
         Assert.Contains("afSyncCfg-mode", settingsJs);
         Assert.Contains("autoAnalyzeOnMatch", settingsJs);
@@ -299,7 +554,7 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
     }
 
     [Fact]
-    public void SyncPanel_PossibleDifferentEdition_RendersWarningAndQueueControls()
+    public void SyncPanel_PossibleDifferentEdition_RendersWarning_AndNoQueueControls()
     {
         var key = new SynchronizationKey(
             Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
@@ -341,11 +596,12 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
             Assert.Contains("warning: possible different edition — automatic correction withheld; detected a 45.4 s timing change near 01:04:00", html);
             Assert.Contains("Possible different edition (Δ 45.4 s near 01:04:00)", html);
             Assert.Contains("af-sync-warning", html);
-            Assert.Contains("data-af-queue-action='pause'", html);
-            Assert.Contains("data-af-queue-action='resume'", html);
-            Assert.Contains("data-af-queue-action='scan'", html);
-            Assert.Contains("Analyze unprocessed filters", html);
-            Assert.Contains("data-queue-status='1'", html);
+            Assert.Contains("<details class='af-sync-advanced'><summary>Advanced</summary>", html);
+            Assert.DoesNotContain("data-af-queue-action='pause'", html);
+            Assert.DoesNotContain("data-af-queue-action='resume'", html);
+            Assert.DoesNotContain("data-af-queue-action='scan'", html);
+            Assert.DoesNotContain("Analyze unprocessed filters", html);
+            Assert.DoesNotContain("data-queue-status='1'", html);
             Assert.DoesNotContain("<form", html, StringComparison.OrdinalIgnoreCase);
         }
         finally

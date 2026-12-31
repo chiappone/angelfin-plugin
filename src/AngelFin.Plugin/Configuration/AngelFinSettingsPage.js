@@ -1600,10 +1600,59 @@ export default function (view, params) {
                 markSyncCfgDirty();
             });
         }
+        // Wave 9: background analysis queue status + Pause/Resume/Cancel/Scan
+        // controls live in this static block (moved out of the per-filter
+        // panel); their handlers are delegated here.
+        block.addEventListener('click', function (ev) {
+            const queueBtn = ev.target && ev.target.closest ? ev.target.closest('[data-af-queue-action]') : null;
+            if (queueBtn && block.contains(queueBtn)) {
+                ev.preventDefault();
+                afSyncQueueAction(queueBtn, block);
+            }
+        });
+        loadSyncQueueStatus();
+    }
+
+    // Wave 9: the background-analysis queue controls moved out of the
+    // per-filter panel into the static Filter synchronization block of the
+    // Timing settings section. Handlers are bound there (bindSyncSettings),
+    // not in the panel scope. Status text is built from GET /queue.
+    function afSyncQueueStatusText(q) {
+        const counts = (q && q.counts) || {};
+        let text = 'Queue: ' + (counts.queued || 0) + ' queued, ' + (counts.running || 0) + ' running, '
+            + (counts.done || 0) + ' done, ' + (counts.failed || 0) + ' failed, ' + (counts.canceled || 0) + ' canceled';
+        if (q && q.paused) text += ' (paused)';
+        const lastRun = q && q.stats && q.stats.lastRun;
+        if (lastRun) {
+            text += ' · last run: ' + (lastRun.analyzed || 0) + ' analyzed, ' + (lastRun.linearDrift || 0)
+                + ' linear drift, ' + (lastRun.needsReview || 0) + ' needs review, ' + (lastRun.failed || 0) + ' failed';
+        } else {
+            text += ' · no analysis runs yet';
+        }
+        text += ' · auto-analyze on download: ' + (q && q.autoAnalyzeOnDownload ? 'on' : 'off');
+        return text;
+    }
+
+    function loadSyncQueueStatus() {
+        const target = el('afSyncQueueStatus');
+        if (!target || !window.fetch) return;
+        afAngelFinFetch('/AngelFin/synchronization/queue', { headers: { 'Accept': 'application/json' } })
+            .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+            .then(function (q) { target.textContent = afSyncQueueStatusText(q || {}); })
+            .catch(function () { target.textContent = 'Analysis queue unavailable.'; });
+    }
+
+    function setSyncQueueNote(msg, cls) {
+        const note = el('afSyncQueueNote');
+        if (!note) return;
+        note.textContent = msg || '';
+        note.className = cls === 'ok' || cls === 'err' ? 'muted af-sync-queue-note ' + cls : 'muted af-sync-queue-note';
+        if (cls === 'ok') {
+            setTimeout(function () { if (note.textContent === msg) { note.textContent = ''; note.className = 'muted af-sync-queue-note'; } }, 3000);
+        }
     }
 
     function afSyncQueueAction(btn, scope) {
-        const card = afSyncCardOf(btn);
         const action = btn.getAttribute('data-af-queue-action') || '';
         const urls = {
             pause: '/AngelFin/synchronization/queue/pause',
@@ -1613,11 +1662,11 @@ export default function (view, params) {
         };
         const url = urls[action];
         if (!url) return;
-        afSyncSetNote(scope, action === 'scan' ? 'Scanning unprocessed filters…' : 'Updating analysis queue…');
+        setSyncQueueNote(action === 'scan' ? 'Scanning unprocessed filters…' : 'Updating analysis queue…');
         afSyncJsonPost(url, action === 'scan' ? { limit: 25 } : {})
             .then(function (res) {
                 if (!res.ok || !res.body || !res.body.ok) {
-                    afSyncSetNote(scope, (res.body && res.body.error) || 'Queue action failed.');
+                    setSyncQueueNote((res.body && res.body.error) || 'Queue action failed.', 'err');
                     return;
                 }
                 let msg = 'Analysis queue updated.';
@@ -1625,11 +1674,11 @@ export default function (view, params) {
                 else if (action === 'resume') msg = 'Analysis resumed.';
                 else if (action === 'cancel') msg = 'Canceled ' + (res.body.canceled || 0) + ' pending item(s).';
                 else if (action === 'scan') msg = 'Enqueued ' + (res.body.enqueued || 0) + ' filter(s) for analysis.';
-                afSyncSetNote(scope, msg);
-                if (card) afSyncRefreshPanel(card, scope);
+                setSyncQueueNote(msg, 'ok');
+                loadSyncQueueStatus();
             })
             .catch(function (err) {
-                afSyncSetNote(scope, 'Queue action failed: ' + (err && err.message ? err.message : err));
+                setSyncQueueNote('Queue action failed: ' + (err && err.message ? err.message : err), 'err');
             });
     }
 
@@ -1802,39 +1851,76 @@ export default function (view, params) {
         }
     }
 
+    function afSyncOpenPanel(scope, filterId, scroll) {
+        const panel = scope.querySelector('#afSyncPanel');
+        if (!panel || !filterId) return Promise.resolve(null);
+        panel.classList.add('open');
+        panel.innerHTML = "<p class='muted'>Loading synchronization…</p>";
+        if (scroll && panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return afAngelFinFetch('/AngelFin/synchronization?filterId=' + encodeURIComponent(filterId))
+            .then(function (res) { return res.text(); })
+            .then(function (html) {
+                panel.innerHTML = html;
+                return html;
+            })
+            .catch(function (err) {
+                panel.innerHTML = "<p class='muted'>Failed to load synchronization: " + (err && err.message ? err.message : err) + "</p>";
+                return null;
+            });
+    }
+
+    // Wave 9: row-level Fix timing button (amber review rows) carries only
+    // data-filter-id — the server resolves the default media candidate. The
+    // outcome renders in #afSyncPanel (loading note → refreshed panel).
+    function afSyncRowFix(btn, scope) {
+        const filterId = btn.getAttribute('data-filter-id') || '';
+        if (!filterId) return;
+        const panel = scope.querySelector('#afSyncPanel');
+        if (panel) {
+            panel.classList.add('open');
+            panel.innerHTML = "<p class='muted'>Fixing timing…</p>";
+            if (panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        afSyncJsonPost('/AngelFin/synchronization/fix', {
+            filterId: filterId,
+            itemId: '',
+            mediaSourceId: '',
+            episodeKey: '',
+            revisionId: ''
+        }).then(function (res) {
+            if (!res.ok || !res.body || !res.body.ok) {
+                const msg = (res.body && res.body.error) || 'Fix failed.';
+                if (panel) panel.innerHTML = "<div class='af-sync-card'><p class='muted'>" + msg + "</p></div>";
+                return null;
+            }
+            return afSyncOpenPanel(scope, filterId, false);
+        }).catch(function (err) {
+            if (panel) {
+                panel.innerHTML = "<div class='af-sync-card'><p class='muted'>Fix failed: "
+                    + (err && err.message ? err.message : err) + "</p></div>";
+            }
+        });
+    }
+
     function bindSync(scope, reload) {
         if (!scope || scope.getAttribute('data-sync-bound') === '1') return;
         scope.setAttribute('data-sync-bound', '1');
         scope.addEventListener('click', function (ev) {
-            const open = ev.target && ev.target.closest ? ev.target.closest('.af-sync-open') : null;
+            const open = ev.target && ev.target.closest ? ev.target.closest('.af-sync-open, [data-af-sync-open]') : null;
             if (open && scope.contains(open)) {
                 ev.preventDefault();
-                const filterId = open.getAttribute('data-filter-id') || '';
-                const panel = scope.querySelector('#afSyncPanel');
-                if (!panel) return;
-                panel.classList.add('open');
-                panel.innerHTML = "<p class='muted'>Loading synchronization…</p>";
-                afAngelFinFetch('/AngelFin/synchronization?filterId=' + encodeURIComponent(filterId))
-                    .then(function (res) { return res.text(); })
-                    .then(function (html) {
-                        panel.innerHTML = html;
-                        if (panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                    })
-                    .catch(function (err) {
-                        panel.innerHTML = "<p class='muted'>Failed to load synchronization: " + (err && err.message ? err.message : err) + "</p>";
-                    });
+                afSyncOpenPanel(scope, open.getAttribute('data-filter-id') || '', true);
                 return;
             }
             const action = ev.target && ev.target.closest ? ev.target.closest('[data-af-sync-action]') : null;
             if (action && scope.contains(action)) {
                 ev.preventDefault();
-                afSyncHandleAction(action, scope, reload);
+                if (action.getAttribute('data-af-sync-action') === 'fix' && !afSyncCardOf(action)) {
+                    afSyncRowFix(action, scope);
+                } else {
+                    afSyncHandleAction(action, scope, reload);
+                }
                 return;
-            }
-            const queueAction = ev.target && ev.target.closest ? ev.target.closest('[data-af-queue-action]') : null;
-            if (queueAction && scope.contains(queueAction)) {
-                ev.preventDefault();
-                afSyncQueueAction(queueAction, scope);
             }
         });
         scope.addEventListener('change', function (ev) {

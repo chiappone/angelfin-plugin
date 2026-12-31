@@ -1,7 +1,30 @@
 using System;
 using System.Globalization;
+using System.Text.Json;
 
 namespace AngelFin.Plugin.Synchronization;
+
+/// <summary>
+/// Wave 9: compact Filters-table timing status pill states. One state per
+/// filterId, derived from the stored automatic results / manual records.
+/// </summary>
+public enum SyncRowPillState
+{
+    /// <summary>No pill (synchronization service unavailable).</summary>
+    None,
+
+    /// <summary>Result AlreadyAligned — green pill.</summary>
+    Aligned,
+
+    /// <summary>Applicable ConstantOffset/LinearDrift result or a manual record — green pill.</summary>
+    Corrected,
+
+    /// <summary>LowConfidence / InsufficientEvidence / PossibleDifferentEdition / RequiresReview — amber pill.</summary>
+    Review,
+
+    /// <summary>Queued/in-progress or never analyzed — muted pill.</summary>
+    Pending
+}
 
 /// <summary>
 /// Pure UI-facing formatting helpers for synchronization state (friendly status
@@ -10,6 +33,161 @@ namespace AngelFin.Plugin.Synchronization;
 /// </summary>
 public static class SynchronizationStatusFormatter
 {
+    /// <summary>
+    /// Wave 9: classifies one stored automatic result into a row-pill state.
+    /// Corrective statuses (ConstantOffset/LinearDrift) always read corrected —
+    /// the offset/drift is what the user needs to see even when the advisory
+    /// RequiresReview flag is set; review-only statuses read review unless the
+    /// result has been approved/applied.
+    /// </summary>
+    public static SyncRowPillState ClassifyResult(SynchronizationResult? result)
+    {
+        if (result is null)
+        {
+            return SyncRowPillState.Pending;
+        }
+
+        switch (result.Status)
+        {
+            case SynchronizationState.AlreadyAligned:
+                return SyncRowPillState.Aligned;
+
+            case SynchronizationState.ConstantOffset:
+            case SynchronizationState.LinearDrift:
+                return SyncRowPillState.Corrected;
+
+            case SynchronizationState.LowConfidence:
+            case SynchronizationState.InsufficientEvidence:
+            case SynchronizationState.PossibleDifferentEdition:
+            case SynchronizationState.ManualOverride:
+                return result.ApprovedForEnforcement ? SyncRowPillState.Corrected : SyncRowPillState.Review;
+
+            case SynchronizationState.Failed:
+                return SyncRowPillState.Pending;
+
+            default:
+                return result.RequiresReview ? SyncRowPillState.Review : SyncRowPillState.Pending;
+        }
+    }
+
+    /// <summary>Wave 9: concise signed offset for the row pill, e.g. <c>+1.958 s</c>.</summary>
+    public static string CompactOffset(long offsetMs) =>
+        (offsetMs >= 0 ? "+" : string.Empty)
+        + (offsetMs / 1000.0).ToString("0.000", CultureInfo.InvariantCulture)
+        + " s";
+
+    /// <summary>
+    /// Wave 9: coarse-snap summary for a result that carries snapped entries —
+    /// <c>snapped 59/71</c> (language-entry denominator from the analyzer
+    /// diagnostics when present, else just the snapped count). Null when no
+    /// entry adjustments exist.
+    /// </summary>
+    public static string? SnappedSummary(SynchronizationResult? result)
+    {
+        var snapped = result?.EntryAdjustments?.Count ?? 0;
+        if (snapped <= 0)
+        {
+            return null;
+        }
+
+        var languageEntries = SnappedLanguageEntries(result?.DiagnosticsJson);
+        return languageEntries > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"snapped {snapped}/{languageEntries}")
+            : string.Create(CultureInfo.InvariantCulture, $"snapped {snapped}");
+    }
+
+    /// <summary>Wave 9: pill text for a row state.</summary>
+    public static string PillLabel(
+        SyncRowPillState state,
+        SynchronizationResult? result,
+        ManualTimingAdjustment? manual,
+        bool queued = false)
+    {
+        switch (state)
+        {
+            case SyncRowPillState.Aligned:
+                return "aligned";
+
+            case SyncRowPillState.Corrected:
+            {
+                var offset = manual?.OffsetMs ?? result?.OffsetMs ?? 0;
+                var label = $"corrected {CompactOffset(offset)}";
+                var snapped = SnappedSummary(result);
+                return snapped is null ? label : label + " · " + snapped;
+            }
+
+            case SyncRowPillState.Review:
+                return "review";
+
+            default:
+                if (result is null)
+                {
+                    return queued ? "pending" : "not analyzed";
+                }
+
+                return result.Status == SynchronizationState.Failed
+                    ? "failed"
+                    : queued ? "pending" : "not analyzed";
+        }
+    }
+
+    /// <summary>Wave 9: hover tooltip for the row pill.</summary>
+    public static string PillTitle(SyncRowPillState state, SynchronizationResult? result, bool queued = false)
+    {
+        switch (state)
+        {
+            case SyncRowPillState.Aligned:
+                return "Already aligned — click to open timing panel";
+            case SyncRowPillState.Corrected:
+                return "Timing correction available — click to open timing panel";
+            case SyncRowPillState.Review:
+                return string.IsNullOrWhiteSpace(result?.ReviewReason)
+                    ? "Needs review — click to open timing panel"
+                    : result!.ReviewReason!;
+            default:
+                if (result is null)
+                {
+                    return queued
+                        ? "Queued for analysis — click to open timing panel"
+                        : "Not analyzed yet — click to open timing panel";
+                }
+
+                return result.Status == SynchronizationState.Failed
+                    ? (string.IsNullOrWhiteSpace(result.ReviewReason)
+                        ? "Analysis failed — click to open timing panel"
+                        : result.ReviewReason!)
+                    : queued ? "Queued for analysis — click to open timing panel" : "Not analyzed yet — click to open timing panel";
+        }
+    }
+
+    private static int SnappedLanguageEntries(string? diagnosticsJson)
+    {
+        if (string.IsNullOrWhiteSpace(diagnosticsJson))
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(diagnosticsJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("coarseSnap", out var coarseSnap)
+                && coarseSnap.ValueKind == JsonValueKind.Object
+                && coarseSnap.TryGetProperty("languageEntries", out var languageEntries)
+                && languageEntries.ValueKind == JsonValueKind.Number
+                && languageEntries.TryGetInt32(out var total))
+            {
+                return total;
+            }
+        }
+        catch (JsonException)
+        {
+            // Malformed/legacy diagnostics: fall back to the snapped count alone.
+        }
+
+        return 0;
+    }
+
     /// <summary>
     /// Friendly status label: <c>High confidence</c> for ConstantOffset/LinearDrift
     /// with confidence ≥ min and review-free (and applied, i.e. not report-only),

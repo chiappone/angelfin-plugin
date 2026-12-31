@@ -507,6 +507,10 @@ public sealed class AngelFinSynchronizationController : ControllerBase
     {
         try
         {
+            // Wave 9: the row-level Fix timing button carries only filterId —
+            // resolve the default target identity server-side exactly like the
+            // panel does (manual record first, else first local media candidate).
+            request = ResolveFixIdentity(request);
             if (!ValidateIdentity(request, out var key, out _, out var error))
             {
                 return BadRequest(new { ok = false, error });
@@ -1558,6 +1562,56 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         return true;
     }
 
+    private SynchronizationIdentityRequest? ResolveFixIdentity(SynchronizationIdentityRequest? request)
+    {
+        if (request is null
+            || string.IsNullOrWhiteSpace(request.FilterId)
+            || !string.IsNullOrWhiteSpace(request.ItemId))
+        {
+            return request;
+        }
+
+        var doc = FindDocument(request.FilterId);
+        if (doc is null)
+        {
+            return request;
+        }
+
+        try
+        {
+            var manual = (Service?.ListManual() ?? Array.Empty<ManualTimingAdjustment>())
+                .FirstOrDefault(m => string.Equals(m.FilterId, request.FilterId, StringComparison.Ordinal));
+            if (manual is not null && !string.IsNullOrWhiteSpace(manual.MediaItemId))
+            {
+                return request with
+                {
+                    ItemId = manual.MediaItemId,
+                    MediaSourceId = string.IsNullOrWhiteSpace(request.MediaSourceId) ? manual.MediaSourceId : request.MediaSourceId,
+                    EpisodeKey = string.IsNullOrWhiteSpace(request.EpisodeKey) ? manual.EpisodeKey : request.EpisodeKey,
+                    RevisionId = string.IsNullOrWhiteSpace(request.RevisionId) ? manual.RevisionId : request.RevisionId
+                };
+            }
+
+            var candidate = ResolveMediaCandidates(doc).FirstOrDefault();
+            if (candidate is null)
+            {
+                return request;
+            }
+
+            return request with
+            {
+                ItemId = candidate.ItemId.ToString("D"),
+                MediaSourceId = string.IsNullOrWhiteSpace(request.MediaSourceId) ? candidate.MediaSourceId : request.MediaSourceId,
+                EpisodeKey = string.IsNullOrWhiteSpace(request.EpisodeKey) ? candidate.EpisodeKey : request.EpisodeKey,
+                RevisionId = string.IsNullOrWhiteSpace(request.RevisionId) ? doc.RevisionId : request.RevisionId
+            };
+        }
+        catch
+        {
+            return request;
+        }
+    }
+
     private (long? RuntimeMs, string FileIdentity) ResolveCandidateFile(
         SynchronizationIdentityRequest request, SynchronizationKey key)
     {
@@ -1844,8 +1898,10 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 .Append("</p>");
         }
 
-        // Action buttons (never a <form>: the settings shell already wraps
-        // everything in <form id="AfCfgForm"> and nested forms are dropped).
+        // Visible action buttons (never a <form>: the settings shell already
+        // wraps everything in <form id="AfCfgForm"> and nested forms are
+        // dropped). Wave 9: only the frequently-used actions stay at the top;
+        // the manual offset controls live behind the Advanced disclosure.
         html.Append("<div class='af-sync-actions'>");
         var analyzeLabel = result is not null ? "Reanalyze" : "Analyze timing";
         var analyzeAction = result is not null ? "reanalyze" : "analyze";
@@ -1853,13 +1909,15 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             .Append(analyzeLabel).Append("</button>");
         html.Append("<button type='button' class='btn btn-s af-sync-fix' data-af-sync-action='fix'>Fix timing</button>");
         html.Append("<button type='button' class='btn btn-s' data-af-sync-action='preview'>Preview correction</button>");
-        html.Append($"<button type='button' class='btn btn-s' data-af-sync-action='apply' data-apply-mode='{applyMode}'>Apply correction</button>");
-        html.Append("<button type='button' class='btn btn-s' data-af-sync-action='reset'>Reset correction</button>");
-        var disableLabel = disabled ? "Enable synchronization" : "Disable synchronization";
-        html.Append("<button type='button' class='btn btn-s' data-af-sync-action='toggle-disable'>")
-            .Append(disableLabel).Append("</button>");
         html.Append("</div>");
 
+        html.Append("<span id='afSyncNote' class='muted af-sync-note' role='status'></span>");
+        html.Append("<div id='afSyncPreview' class='af-sync-preview'></div>");
+
+        // Wave 9: manual offset controls (input, ± buttons, Apply, Reset
+        // correction, Disable/Enable synchronization, Apply correction) are
+        // rarely used and now sit inside a collapsed Advanced disclosure.
+        html.Append("<details class='af-sync-advanced'><summary>Advanced</summary>");
         html.Append("<div class='af-sync-adjust'>")
             .Append("<label class='flabel' for='afSyncOffset'>Manual offset (ms)</label>")
             .Append($"<input type='number' id='afSyncOffset' class='af-sync-offset' step='1' value='{effectiveOffset.ToString(CultureInfo.InvariantCulture)}'/>");
@@ -1876,8 +1934,14 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         html.Append("<button type='button' class='btn btn-p' data-af-sync-action='apply-manual'>Apply</button>");
         html.Append("</div>");
 
-        html.Append("<span id='afSyncNote' class='muted af-sync-note' role='status'></span>");
-        html.Append("<div id='afSyncPreview' class='af-sync-preview'></div>");
+        html.Append("<div class='af-sync-actions'>");
+        html.Append($"<button type='button' class='btn btn-s' data-af-sync-action='apply' data-apply-mode='{applyMode}'>Apply correction</button>");
+        html.Append("<button type='button' class='btn btn-s' data-af-sync-action='reset'>Reset correction</button>");
+        var disableLabel = disabled ? "Enable synchronization" : "Disable synchronization";
+        html.Append("<button type='button' class='btn btn-s' data-af-sync-action='toggle-disable'>")
+            .Append(disableLabel).Append("</button>");
+        html.Append("</div>");
+        html.Append("</details>");
 
         // Diagnostics (expandable).
         html.Append("<details class='af-sync-diagnostics'><summary>Diagnostic details</summary><dl class='af-sync-summary'>")
@@ -1897,65 +1961,11 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         }
 
         html.Append("</dl></details>");
-        AppendQueueSection(html, settings);
+        // Wave 9: the background analysis queue status + controls moved out of
+        // the per-filter panel into the static Filter synchronization block of
+        // the Timing settings section (settings-section JS owns them).
         html.Append("</div>");
         return html.ToString();
-    }
-
-    private static void AppendQueueSection(StringBuilder html, SynchronizationSettings settings)
-    {
-        var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
-        var counts = queue?.Counts();
-        var paused = queue?.Paused ?? false;
-        var stats = AngelFinRuntime.SynchronizationAnalysisStats?.Load();
-        var lastRun = stats?.LastRun;
-
-        html.Append("<div class='af-sync-queue' data-af-sync-queue='1'>");
-        html.Append("<h3>Background analysis</h3>");
-        html.Append("<p class='muted af-sync-queue-status' data-queue-status='1'>Queue: ")
-            .Append((counts?.Queued ?? 0).ToString(CultureInfo.InvariantCulture))
-            .Append(" queued, ")
-            .Append((counts?.Running ?? 0).ToString(CultureInfo.InvariantCulture))
-            .Append(" running, ")
-            .Append((counts?.Done ?? 0).ToString(CultureInfo.InvariantCulture))
-            .Append(" done, ")
-            .Append((counts?.Failed ?? 0).ToString(CultureInfo.InvariantCulture))
-            .Append(" failed, ")
-            .Append((counts?.Canceled ?? 0).ToString(CultureInfo.InvariantCulture))
-            .Append(" canceled");
-        if (paused)
-        {
-            html.Append(" (paused)");
-        }
-
-        if (lastRun is not null)
-        {
-            html.Append(" · last run: ")
-                .Append(lastRun.Analyzed.ToString(CultureInfo.InvariantCulture))
-                .Append(" analyzed, ")
-                .Append(lastRun.LinearDrift.ToString(CultureInfo.InvariantCulture))
-                .Append(" linear drift, ")
-                .Append(lastRun.NeedsReview.ToString(CultureInfo.InvariantCulture))
-                .Append(" needs review, ")
-                .Append(lastRun.Failed.ToString(CultureInfo.InvariantCulture))
-                .Append(" failed");
-        }
-        else
-        {
-            html.Append(" · no analysis runs yet");
-        }
-
-        html.Append(" · auto-analyze on download: ")
-            .Append(settings.AutoAnalyzeOnDownload ? "on" : "off")
-            .Append("</p>");
-
-        html.Append("<div class='af-sync-queue-actions'>")
-            .Append("<button type='button' class='btn btn-s' data-af-queue-action='pause'>Pause analysis</button>")
-            .Append("<button type='button' class='btn btn-s' data-af-queue-action='resume'>Resume analysis</button>")
-            .Append("<button type='button' class='btn btn-s' data-af-queue-action='cancel'>Cancel pending</button>")
-            .Append("<button type='button' class='btn btn-s' data-af-queue-action='scan'>Analyze unprocessed filters</button>")
-            .Append("</div>");
-        html.Append("</div>");
     }
 
     private static bool ScopeMatches(
