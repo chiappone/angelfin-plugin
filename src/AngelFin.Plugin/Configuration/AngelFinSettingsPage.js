@@ -1449,7 +1449,8 @@ export default function (view, params) {
         'enableSubtitlecatFallbackForSync', 'driftMinAnchorsPerThird',
         'editionChangeMinJumpMs', 'editionChangeMinAnchorsPerSegment',
         'editionChangeMinSegments', 'driftSnapTolerance', 'timingOnlyMaxConfidence',
-        'fingerprintMinMatchedAnchors'
+        'fingerprintMinMatchedAnchors', 'ffmpegPath', 'audioMinConfidence',
+        'audioWindowCount', 'audioWindowSeconds', 'audioValidationToleranceMs'
     ];
     const AF_SYNC_CONFIG_BOOLS = {
         enabled: true, reportOnly: true, autoAnalyzeOnDownload: true,
@@ -1457,6 +1458,7 @@ export default function (view, params) {
         enableAudioAnalysis: true, enableTimingOnlyMatching: true,
         enableSubtitlecatFallbackForSync: true
     };
+    const AF_SYNC_CONFIG_STRINGS = { ffmpegPath: true };
     let syncCfgBaseline = null;
 
     function afSyncCfgInput(key) {
@@ -1467,6 +1469,7 @@ export default function (view, params) {
         const input = afSyncCfgInput(key);
         if (!input) return undefined;
         if (AF_SYNC_CONFIG_BOOLS[key]) return !!input.checked;
+        if (AF_SYNC_CONFIG_STRINGS[key]) return input.value.trim();
         const raw = input.value.trim();
         if (raw === '') return undefined;
         const num = Number(raw);
@@ -1517,6 +1520,7 @@ export default function (view, params) {
             if (!input) return;
             const value = settings[key] !== undefined ? settings[key] : (settings[upperFirst(key)]);
             if (AF_SYNC_CONFIG_BOOLS[key]) input.checked = !!value;
+            else if (AF_SYNC_CONFIG_STRINGS[key]) input.value = value !== undefined && value !== null ? value : '';
             else input.value = value !== undefined && value !== null ? value : '';
         });
         syncCfgSnapshot();

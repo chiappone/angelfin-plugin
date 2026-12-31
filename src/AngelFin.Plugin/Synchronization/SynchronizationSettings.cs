@@ -110,6 +110,23 @@ public sealed class SynchronizationSettings
     [JsonPropertyName("fingerprintMinMatchedAnchors")]
     public int FingerprintMinMatchedAnchors { get; set; } = 6;
 
+    // ---- Wave 5: optional audio provider (disabled by default) ----
+
+    [JsonPropertyName("ffmpegPath")]
+    public string FfmpegPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("audioMinConfidence")]
+    public double AudioMinConfidence { get; set; } = 0.5;
+
+    [JsonPropertyName("audioWindowCount")]
+    public int AudioWindowCount { get; set; } = 8;
+
+    [JsonPropertyName("audioWindowSeconds")]
+    public int AudioWindowSeconds { get; set; } = 30;
+
+    [JsonPropertyName("audioValidationToleranceMs")]
+    public long AudioValidationToleranceMs { get; set; } = 250;
+
     /// <summary>Sanitizes ranges in place and returns this instance.</summary>
     public SynchronizationSettings Clamp()
     {
@@ -137,6 +154,16 @@ public sealed class SynchronizationSettings
         DriftSnapTolerance = Math.Clamp(DriftSnapTolerance, 0.0, 0.01);
         TimingOnlyMaxConfidence = Math.Clamp(TimingOnlyMaxConfidence, 0.0, 1.0);
         FingerprintMinMatchedAnchors = Math.Clamp(FingerprintMinMatchedAnchors, 1, 32);
+        FfmpegPath = (FfmpegPath ?? string.Empty).Trim();
+        if (FfmpegPath.Length > 1024)
+        {
+            FfmpegPath = FfmpegPath.Substring(0, 1024);
+        }
+
+        AudioMinConfidence = Math.Clamp(AudioMinConfidence, 0.0, 1.0);
+        AudioWindowCount = Math.Clamp(AudioWindowCount, 1, 16);
+        AudioWindowSeconds = Math.Clamp(AudioWindowSeconds, 5, 120);
+        AudioValidationToleranceMs = Math.Clamp(AudioValidationToleranceMs, 50, 2000);
         return this;
     }
 
@@ -174,7 +201,12 @@ public sealed class SynchronizationSettings
         EditionChangeMinSegments = EditionChangeMinSegments,
         DriftSnapTolerance = DriftSnapTolerance,
         TimingOnlyMaxConfidence = TimingOnlyMaxConfidence,
-        FingerprintMinMatchedAnchors = FingerprintMinMatchedAnchors
+        FingerprintMinMatchedAnchors = FingerprintMinMatchedAnchors,
+        FfmpegPath = FfmpegPath,
+        AudioMinConfidence = AudioMinConfidence,
+        AudioWindowCount = AudioWindowCount,
+        AudioWindowSeconds = AudioWindowSeconds,
+        AudioValidationToleranceMs = AudioValidationToleranceMs
     };
 }
 

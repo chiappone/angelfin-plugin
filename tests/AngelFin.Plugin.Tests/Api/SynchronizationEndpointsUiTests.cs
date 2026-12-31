@@ -212,7 +212,8 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
                      "enableSubtitlecatFallbackForSync", "driftMinAnchorsPerThird",
                      "editionChangeMinJumpMs", "editionChangeMinAnchorsPerSegment",
                      "editionChangeMinSegments", "driftSnapTolerance", "timingOnlyMaxConfidence",
-                     "fingerprintMinMatchedAnchors"
+                     "fingerprintMinMatchedAnchors", "ffmpegPath", "audioMinConfidence",
+                     "audioWindowCount", "audioWindowSeconds", "audioValidationToleranceMs"
                  })
         {
             Assert.Contains($"id=\"afSyncCfg-{key}\"", settings);
@@ -252,6 +253,12 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("driftSnapTolerance", settingsJs);
         Assert.Contains("timingOnlyMaxConfidence", settingsJs);
         Assert.Contains("fingerprintMinMatchedAnchors", settingsJs);
+        Assert.Contains("ffmpegPath", settingsJs);
+        Assert.Contains("audioMinConfidence", settingsJs);
+        Assert.Contains("audioWindowCount", settingsJs);
+        Assert.Contains("audioWindowSeconds", settingsJs);
+        Assert.Contains("audioValidationToleranceMs", settingsJs);
+        Assert.Contains("AF_SYNC_CONFIG_STRINGS", settingsJs);
         Assert.Contains("bindSyncSettings", settingsJs);
         Assert.Contains("loadSyncSettings", settingsJs);
         Assert.Contains("saveSyncSettings", settingsJs);

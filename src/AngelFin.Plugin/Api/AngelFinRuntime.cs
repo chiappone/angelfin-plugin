@@ -107,6 +107,13 @@ public static class AngelFinRuntime
     public static Synchronization.SynchronizationAnalysisStatsStore? SynchronizationAnalysisStats { get; set; }
 
     /// <summary>
+    /// Wave 5: benchmark coordinator (job files + bounded reports under
+    /// <c>DataPath/angelfin/synchronization/benchmark/</c>). Null in unit
+    /// tests that do not configure it; consumers treat null as idle.
+    /// </summary>
+    public static Synchronization.SyncBenchmarkCoordinator? SynchronizationBenchmark { get; set; }
+
+    /// <summary>
     /// Best-effort reconcile after a filter-affecting action (community fetch
     /// deploy, local filter delete, generation draft deploy). Never throws into
     /// the caller; a null service is a no-op.

@@ -28,6 +28,7 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
     private readonly SynchronizationAnalysisQueue? _queue;
     private readonly IFilterSynchronizationService? _service;
     private readonly SynchronizationAnalysisStatsStore? _stats;
+    private readonly SyncBenchmarkCoordinator? _benchmark;
     private readonly Action<string>? _warn;
     private readonly Func<DateTimeOffset> _clock;
 
@@ -36,13 +37,15 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
         IFilterSynchronizationService? service = null,
         SynchronizationAnalysisStatsStore? stats = null,
         Action<string>? warn = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        SyncBenchmarkCoordinator? benchmark = null)
     {
         _queue = queue;
         _service = service;
         _stats = stats;
         _warn = warn;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _benchmark = benchmark;
     }
 
     public string Name => TaskName;
@@ -93,6 +96,7 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
         var residuals = new List<long>();
         long totalProcessingMs = 0;
         var processed = 0;
+        var statsProcessed = 0;
         var statsSync = new object();
         var workingSetStart = TryWorkingSetBytes();
         var runStarted = Stopwatch.StartNew();
@@ -120,6 +124,66 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
 
                             var key = entry.ToKey();
                             var stopwatch = Stopwatch.StartNew();
+
+                            // Wave 5: benchmark-mode entries analyze without writing the
+                            // live result cache and report rows to the benchmark job.
+                            if (!string.IsNullOrWhiteSpace(entry.BenchmarkId))
+                            {
+                                var benchmark = _benchmark ?? AngelFinRuntime.SynchronizationBenchmark;
+                                SynchronizationResult benchmarkResult;
+                                try
+                                {
+                                    benchmarkResult = await service.AnalyzeBenchmarkAsync(
+                                        key, key.MediaItemId, runtimeMs: null, cancellationToken)
+                                        .ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    queue.Requeue(key, entry.BenchmarkId);
+                                    throw;
+                                }
+                                catch (Exception ex)
+                                {
+                                    stopwatch.Stop();
+                                    benchmark?.RecordResult(
+                                        entry.BenchmarkId, key, null, stopwatch.ElapsedMilliseconds, ex.GetType().Name);
+                                    queue.Fail(key, ex.GetType().Name, entry.BenchmarkId);
+                                    lock (statsSync)
+                                    {
+                                        processed++;
+                                        progress.Report(Math.Min(100.0, processed * 100.0 / Math.Max(total, 1)));
+                                    }
+
+                                    continue;
+                                }
+
+                                stopwatch.Stop();
+                                benchmark?.RecordResult(
+                                    entry.BenchmarkId,
+                                    key,
+                                    benchmarkResult,
+                                    stopwatch.ElapsedMilliseconds,
+                                    benchmarkResult.Status == SynchronizationState.Failed
+                                        ? benchmarkResult.ReviewReason
+                                        : null);
+                                if (benchmarkResult.Status == SynchronizationState.Failed)
+                                {
+                                    queue.Fail(key, benchmarkResult.ReviewReason, entry.BenchmarkId);
+                                }
+                                else
+                                {
+                                    queue.Complete(key, entry.BenchmarkId);
+                                }
+
+                                lock (statsSync)
+                                {
+                                    processed++;
+                                    progress.Report(Math.Min(100.0, processed * 100.0 / Math.Max(total, 1)));
+                                }
+
+                                continue;
+                            }
+
                             SynchronizationResult result;
                             try
                             {
@@ -129,7 +193,7 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
                             }
                             catch (OperationCanceledException)
                             {
-                                queue.Requeue(key);
+                                queue.Requeue(key, entry.BenchmarkId);
                                 throw;
                             }
                             catch (Exception ex)
@@ -139,6 +203,7 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
                                 lock (statsSync)
                                 {
                                     processed++;
+                                    statsProcessed++;
                                     run.Analyzed++;
                                     run.Failed++;
                                     totalProcessingMs += stopwatch.ElapsedMilliseconds;
@@ -161,6 +226,7 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
                             lock (statsSync)
                             {
                                 processed++;
+                                statsProcessed++;
                                 run.Analyzed++;
                                 totalProcessingMs += stopwatch.ElapsedMilliseconds;
                                 if (result.Status == SynchronizationState.Failed)
@@ -211,7 +277,7 @@ public sealed class SynchronizationAnalysisTask : IPluginScheduledTask
         }
         finally
         {
-            if (processed > 0)
+            if (statsProcessed > 0)
             {
                 lock (statsSync)
                 {

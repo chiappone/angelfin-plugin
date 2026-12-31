@@ -227,17 +227,38 @@ public sealed class FilterSynchronizationFingerprint
     public List<SynchronizationFingerprintWindow> Windows { get; set; } = new();
 }
 
-/// <summary>One fingerprint timing window: cue start deltas and cue durations (ms).</summary>
+/// <summary>
+/// One fingerprint timing window.
+///
+/// <c>subtitle-timing</c>: cue start deltas and cue durations (ms).
+/// <c>audio-landmarks</c> (Wave 5, optional variant): <see cref="OnsetMs"/>
+/// quantised onset times relative to <see cref="ReferenceTimeMs"/> (10 ms
+/// quantisation, ≤ 64 entries) plus an optional coarse
+/// <see cref="WindowEnergyDb"/> envelope (≤ 100 points). No audio samples are
+/// stored.
+/// </summary>
 public sealed class SynchronizationFingerprintWindow
 {
     [JsonPropertyName("referenceTimeMs")]
     public long ReferenceTimeMs { get; set; }
 
     [JsonPropertyName("cueDeltasMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<long> CueDeltasMs { get; set; } = new();
 
     [JsonPropertyName("cueDurationsMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<long> CueDurationsMs { get; set; } = new();
+
+    /// <summary>Audio-landmarks variant: onset times relative to referenceTimeMs (10 ms quantisation).</summary>
+    [JsonPropertyName("onsetMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? OnsetMs { get; set; }
+
+    /// <summary>Audio-landmarks variant: coarse energy envelope points (sbyte, ≤ 100 points).</summary>
+    [JsonPropertyName("windowEnergyDb")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<sbyte>? WindowEnergyDb { get; set; }
 }
 
 /// <summary>

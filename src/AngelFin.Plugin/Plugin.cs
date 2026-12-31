@@ -9,6 +9,7 @@ using AngelFin.Plugin.Planning;
 using AngelFin.Plugin.Session;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Plugins;
@@ -49,7 +50,8 @@ public class AngelFinPlugin :
         ISessionManager sessionManager,
         ILibraryManager libraryManager,
         ILoggerFactory loggerFactory,
-        ILogger<AngelFinPlugin> logger)
+        ILogger<AngelFinPlugin> logger,
+        IMediaEncoder? mediaEncoder = null)
         : base(applicationPaths, xmlSerializer)
     {
         _logger = logger;
@@ -145,13 +147,25 @@ public class AngelFinPlugin :
         var synchronizationSubtitleSource = BuildSynchronizationSubtitleSource(
             Configuration, syncPathResolver, logger, synchronizationWarn);
         Api.AngelFinRuntime.SynchronizationSubtitleSource = synchronizationSubtitleSource;
+
+        // Wave 5: optional audio sample provider (disabled by default behind
+        // settings.EnableAudioAnalysis). Resolves Jellyfin's FFmpeg through
+        // IMediaEncoder.EncoderPath and falls back to the configurable
+        // ffmpegPath setting; the provider is only ever called from the
+        // analysis path, never from playback.
+        var synchronizationAudioSamples = new Synchronization.Audio.FfmpegAudioSampleProvider(
+            () => mediaEncoder?.EncoderPath,
+            () => synchronizationStore.LoadSettings().FfmpegPath,
+            synchronizationWarn);
+
         var synchronizationService = new Synchronization.FilterSynchronizationService(
             synchronizationStore,
             settings: null,
             warn: synchronizationWarn,
             subtitleSource: synchronizationSubtitleSource,
             pathResolver: syncPathResolver,
-            runtimeResolver: syncRuntimeResolver);
+            runtimeResolver: syncRuntimeResolver,
+            audioSamples: synchronizationAudioSamples);
         Api.AngelFinRuntime.SynchronizationStore = synchronizationStore;
         Api.AngelFinRuntime.SynchronizationService = synchronizationService;
 

@@ -57,6 +57,11 @@ public sealed class SynchronizationQueueEntry
     [JsonPropertyName("reason")]
     public string? Reason { get; set; }
 
+    /// <summary>Wave 5: benchmark job id for benchmark-mode entries (null for normal analysis).</summary>
+    [JsonPropertyName("benchmarkId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BenchmarkId { get; set; }
+
     public SynchronizationKey ToKey()
     {
         Guid.TryParse(MediaItemId, out var id);
@@ -81,7 +86,8 @@ public sealed class SynchronizationQueueEntry
         FinishedAtUtc = FinishedAtUtc,
         Attempts = Attempts,
         LastError = LastError,
-        Reason = Reason
+        Reason = Reason,
+        BenchmarkId = BenchmarkId
     };
 }
 
@@ -190,16 +196,21 @@ public sealed class SynchronizationAnalysisQueue
     /// reached only an explicit reanalyze re-queues them. Done entries are
     /// re-queued only on explicit reanalyze.
     /// </summary>
-    public bool Enqueue(SynchronizationKey key, string? reason = null, bool explicitReanalyze = false)
+    public bool Enqueue(
+        SynchronizationKey key,
+        string? reason = null,
+        bool explicitReanalyze = false,
+        string? benchmarkId = null)
     {
         if (key is null)
         {
             return false;
         }
 
+        var cleanBenchmarkId = Clean(benchmarkId);
         lock (_sync)
         {
-            var existing = FindLocked(key);
+            var existing = FindLocked(key, cleanBenchmarkId);
             var now = _clock();
             if (existing is not null)
             {
@@ -265,7 +276,8 @@ public sealed class SynchronizationAnalysisQueue
                 State = SynchronizationQueueState.Queued,
                 EnqueuedAtUtc = now,
                 Attempts = 0,
-                Reason = Clean(reason)
+                Reason = Clean(reason),
+                BenchmarkId = cleanBenchmarkId
             };
             _entries.Add(entry);
             SaveLocked();
@@ -307,11 +319,11 @@ public sealed class SynchronizationAnalysisQueue
         }
     }
 
-    public bool Complete(SynchronizationKey key)
+    public bool Complete(SynchronizationKey key, string? benchmarkId = null)
     {
         lock (_sync)
         {
-            var entry = FindLocked(key);
+            var entry = FindLocked(key, Clean(benchmarkId));
             if (entry is null || entry.State != SynchronizationQueueState.Running)
             {
                 return false;
@@ -325,11 +337,11 @@ public sealed class SynchronizationAnalysisQueue
         }
     }
 
-    public bool Fail(SynchronizationKey key, string? error)
+    public bool Fail(SynchronizationKey key, string? error, string? benchmarkId = null)
     {
         lock (_sync)
         {
-            var entry = FindLocked(key);
+            var entry = FindLocked(key, Clean(benchmarkId));
             if (entry is null || entry.State != SynchronizationQueueState.Running)
             {
                 return false;
@@ -345,11 +357,11 @@ public sealed class SynchronizationAnalysisQueue
     }
 
     /// <summary>Cancellation path: claimed Running entry returns to Queued without counting an attempt.</summary>
-    public bool Requeue(SynchronizationKey key)
+    public bool Requeue(SynchronizationKey key, string? benchmarkId = null)
     {
         lock (_sync)
         {
-            var entry = FindLocked(key);
+            var entry = FindLocked(key, Clean(benchmarkId));
             if (entry is null || entry.State != SynchronizationQueueState.Running)
             {
                 return false;
@@ -417,7 +429,7 @@ public sealed class SynchronizationAnalysisQueue
         }
     }
 
-    public bool HasEntry(SynchronizationKey key)
+    public bool HasEntry(SynchronizationKey key, string? benchmarkId = null)
     {
         if (key is null)
         {
@@ -426,7 +438,7 @@ public sealed class SynchronizationAnalysisQueue
 
         lock (_sync)
         {
-            return FindLocked(key) is not null;
+            return FindLocked(key, Clean(benchmarkId)) is not null;
         }
     }
 
@@ -466,16 +478,18 @@ public sealed class SynchronizationAnalysisQueue
         return new SynchronizationQueueCounts(queued, running, done, failed, canceled, _entries.Count);
     }
 
-    private SynchronizationQueueEntry? FindLocked(SynchronizationKey key)
+    private SynchronizationQueueEntry? FindLocked(SynchronizationKey key, string? benchmarkId = null)
     {
         var itemId = key.MediaItemId.ToString("D");
+        var targetBenchmark = benchmarkId ?? string.Empty;
         foreach (var entry in _entries)
         {
             if (string.Equals(entry.MediaItemId, itemId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(entry.MediaSourceId ?? string.Empty, key.MediaSourceId ?? string.Empty, StringComparison.Ordinal)
                 && string.Equals(entry.EpisodeKey ?? string.Empty, key.EpisodeKey ?? string.Empty, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(entry.FilterId ?? string.Empty, key.FilterId ?? string.Empty, StringComparison.Ordinal)
-                && string.Equals(entry.RevisionId ?? string.Empty, key.RevisionId ?? string.Empty, StringComparison.Ordinal))
+                && string.Equals(entry.RevisionId ?? string.Empty, key.RevisionId ?? string.Empty, StringComparison.Ordinal)
+                && string.Equals(entry.BenchmarkId ?? string.Empty, targetBenchmark, StringComparison.Ordinal))
             {
                 return entry;
             }

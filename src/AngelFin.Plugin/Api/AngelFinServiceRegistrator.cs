@@ -186,7 +186,27 @@ public sealed class AngelFinServiceRegistrator : IPluginServiceRegistrator
                 sp.GetRequiredService<Synchronization.SynchronizationAnalysisQueue>(),
                 Api.AngelFinRuntime.SynchronizationService,
                 sp.GetRequiredService<Synchronization.SynchronizationAnalysisStatsStore>(),
-                warn);
+                warn,
+                benchmark: sp.GetService<Synchronization.SyncBenchmarkCoordinator>());
+        });
+        serviceCollection.AddSingleton<Synchronization.SyncBenchmarkCoordinator>(sp =>
+        {
+            if (Api.AngelFinRuntime.SynchronizationBenchmark is { } existing)
+            {
+                return existing;
+            }
+
+            var warn = new Action<string>(
+                msg => sp.GetRequiredService<ILogger<AngelFinPlugin>>().LogWarning(
+                    "AngelFin synchronization: {Message}", msg));
+            var directory = Path.Combine(
+                sp.GetRequiredService<IServerApplicationPaths>().DataPath,
+                "angelfin",
+                "synchronization",
+                "benchmark");
+            var coordinator = new Synchronization.SyncBenchmarkCoordinator(directory, warn);
+            Api.AngelFinRuntime.SynchronizationBenchmark = coordinator;
+            return coordinator;
         });
         serviceCollection.AddAngelFinScheduledTask<Synchronization.SynchronizationAnalysisTask>();
 

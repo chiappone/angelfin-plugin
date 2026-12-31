@@ -182,6 +182,11 @@
               <div class="field-row"><label for="afSyncCfg-driftSnapTolerance">Drift snap tolerance</label><input type="number" step="any" id="afSyncCfg-driftSnapTolerance" min="0" max="0.01"></div>
               <div class="field-row"><label for="afSyncCfg-timingOnlyMaxConfidence">Timing-only max confidence</label><input type="number" step="any" id="afSyncCfg-timingOnlyMaxConfidence" min="0" max="1"></div>
               <div class="field-row"><label for="afSyncCfg-fingerprintMinMatchedAnchors">Fingerprint min matched windows</label><input type="number" id="afSyncCfg-fingerprintMinMatchedAnchors" min="1" max="32"></div>
+              <div class="field-row"><label for="afSyncCfg-ffmpegPath">FFmpeg path (optional)</label><input type="text" id="afSyncCfg-ffmpegPath" placeholder="Server FFmpeg executable path"></div>
+              <div class="field-row"><label for="afSyncCfg-audioMinConfidence">Audio min confidence</label><input type="number" step="any" id="afSyncCfg-audioMinConfidence" min="0" max="1"></div>
+              <div class="field-row"><label for="afSyncCfg-audioWindowCount">Audio window count</label><input type="number" id="afSyncCfg-audioWindowCount" min="1" max="16"></div>
+              <div class="field-row"><label for="afSyncCfg-audioWindowSeconds">Audio window seconds</label><input type="number" id="afSyncCfg-audioWindowSeconds" min="5" max="120"></div>
+              <div class="field-row"><label for="afSyncCfg-audioValidationToleranceMs">Audio validation tolerance (ms)</label><input type="number" id="afSyncCfg-audioValidationToleranceMs" min="50" max="2000"></div>
             </div>
             <div id="afSyncCfgSaveBar">
               <span id="AfSyncCfgStatus"></span>

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Pipeline;
+using AngelFin.Plugin.Synchronization.Audio;
 
 namespace AngelFin.Plugin.Synchronization;
 
@@ -49,6 +50,19 @@ public interface IFilterSynchronizationService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Wave 5: benchmark-mode analysis (same analyzer, optional audio, no
+    /// result-cache writes). Default implementation falls back to
+    /// <see cref="AnalyzeAsync"/> for third-party/fake services; the concrete
+    /// service skips <c>SaveResult</c> and cache invalidation.
+    /// </summary>
+    Task<SynchronizationResult> AnalyzeBenchmarkAsync(
+        SynchronizationKey key,
+        Guid itemId,
+        long? runtimeMs,
+        CancellationToken cancellationToken = default) =>
+        AnalyzeAsync(key, itemId, runtimeMs, cancellationToken);
+
+    /// <summary>
     /// Wave 2: approve the stored automatic result for playback enforcement
     /// (sets <see cref="SynchronizationResult.ApprovedForEnforcement"/> and
     /// persists). Returns null when no cached result exists.
@@ -82,6 +96,7 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
     private readonly Func<Guid, string?>? _pathResolver;
     private readonly Func<Guid, long?>? _runtimeResolver;
     private readonly Func<DateTimeOffset>? _clock;
+    private readonly IAudioSampleProvider? _audioSamples;
 
     public FilterSynchronizationService(
         ISynchronizationStore store,
@@ -90,7 +105,8 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
         ILocalSubtitleSource? subtitleSource = null,
         Func<Guid, string?>? pathResolver = null,
         Func<DateTimeOffset>? clock = null,
-        Func<Guid, long?>? runtimeResolver = null)
+        Func<Guid, long?>? runtimeResolver = null,
+        IAudioSampleProvider? audioSamples = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _fixedSettings = settings;
@@ -99,6 +115,7 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
         _pathResolver = pathResolver;
         _clock = clock;
         _runtimeResolver = runtimeResolver;
+        _audioSamples = audioSamples;
     }
 
     public SynchronizationSettings Settings
@@ -482,11 +499,26 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
 
     // ---- Wave 2: analysis entry point, approval, invalidation ----
 
-    public async Task<SynchronizationResult> AnalyzeAsync(
+    public Task<SynchronizationResult> AnalyzeAsync(
         SynchronizationKey key,
         Guid itemId,
         long? runtimeMs,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AnalyzeCoreAsync(key, itemId, runtimeMs, persistResult: true, cancellationToken);
+
+    public Task<SynchronizationResult> AnalyzeBenchmarkAsync(
+        SynchronizationKey key,
+        Guid itemId,
+        long? runtimeMs,
+        CancellationToken cancellationToken = default) =>
+        AnalyzeCoreAsync(key, itemId, runtimeMs, persistResult: false, cancellationToken);
+
+    private async Task<SynchronizationResult> AnalyzeCoreAsync(
+        SynchronizationKey key,
+        Guid itemId,
+        long? runtimeMs,
+        bool persistResult,
+        CancellationToken cancellationToken)
     {
         if (key is null)
         {
@@ -502,7 +534,11 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
             cancellationToken.ThrowIfCancellationRequested();
 
             // Invalidate any cached result first so a stale Approved flag never survives a re-run.
-            Invalidate(key);
+            // Benchmark mode never touches live cached results or manual records.
+            if (persistResult)
+            {
+                Invalidate(key);
+            }
 
             var effectiveItemId = itemId != Guid.Empty ? itemId : key.MediaItemId;
             var subtitleSource = _subtitleSource ?? Api.AngelFinRuntime.SynchronizationSubtitleSource;
@@ -531,6 +567,34 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
             }
 
             var cues = subtitleSet?.Cues ?? (IReadOnlyList<SubtitleCue>)Array.Empty<SubtitleCue>();
+
+            // Wave 5: optional audio fingerprint evidence, only on the analysis
+            // path and only when audio analysis is explicitly enabled. Never
+            // runs from playback.
+            AudioAlignmentObservation? audioObservation = null;
+            AudioSyncProvider? audioProvider = null;
+            if (settings.EnableAudioAnalysis && _audioSamples is not null && !string.IsNullOrWhiteSpace(path))
+            {
+                audioProvider = new AudioSyncProvider(_audioSamples);
+                var audioFingerprint = timeline.Meta?.Synchronization;
+                if (audioFingerprint is not null)
+                {
+                    var alignment = await audioProvider.TryAlignToReferenceAudio(
+                        path, audioFingerprint, settings, cancellationToken).ConfigureAwait(false);
+                    if (alignment is not null)
+                    {
+                        audioObservation = new AudioAlignmentObservation(
+                            alignment.OffsetMs,
+                            alignment.Confidence,
+                            alignment.PeakCorrelation,
+                            alignment.PeakRatio,
+                            alignment.WindowsUsed,
+                            alignment.WindowsEvaluated,
+                            alignment.TemporalCoverage);
+                    }
+                }
+            }
+
             var request = new SynchronizationAnalysisRequest(
                 key,
                 timeline,
@@ -539,21 +603,51 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                 SubtitleKey: subtitleSet?.SubtitleKey ?? string.Empty,
                 AudioTrackKey: string.Empty,
                 FileIdentity: string.IsNullOrWhiteSpace(path) ? string.Empty : FileIdentity.Compute(path),
-                LocalRuntimeFingerprint: string.Empty);
+                LocalRuntimeFingerprint: string.Empty,
+                AudioAlignment: audioObservation);
 
             var analyzer = new SynchronizationAnalyzer(_clock);
             var outcome = analyzer.Analyze(request, settings, cancellationToken);
 
-            try
+            // Wave 5: subtitle-audio validation runs only after subtitle
+            // analysis produced a result, only when audio is enabled, and can
+            // only validate (never establish reference alignment).
+            if (audioProvider is not null
+                && cues.Count > 0
+                && outcome?.Result is not null
+                && outcome.Result.Status != SynchronizationState.Failed
+                && (outcome.Result.Method is SynchronizationMethod.SubtitleAnchors
+                    or SynchronizationMethod.SubtitleTimingFingerprint))
             {
-                _store.SaveResult(outcome.Result);
-            }
-            catch (Exception ex)
-            {
-                _warn?.Invoke($"synchronization result save failed ({ex.GetType().Name}: {ex.Message})");
+                var validation = await audioProvider.TryValidateSubtitleAlignment(
+                    path, cues, effectiveRuntimeMs ?? timeline.Edition?.RuntimeMs ?? 0, settings, cancellationToken)
+                    .ConfigureAwait(false);
+                var validated = AudioEvidenceCombiner.ApplyValidation(outcome, ToValidation(validation), settings);
+                if (validated?.Result is not null)
+                {
+                    outcome = validated;
+                }
             }
 
-            return outcome.Result;
+            if (outcome?.Result is null)
+            {
+                return BuildServiceFailure(key, settings, "analysis failed");
+            }
+
+            var result = outcome.Result;
+            if (persistResult)
+            {
+                try
+                {
+                    _store.SaveResult(result);
+                }
+                catch (Exception ex)
+                {
+                    _warn?.Invoke($"synchronization result save failed ({ex.GetType().Name}: {ex.Message})");
+                }
+            }
+
+            return result;
         }
         catch (OperationCanceledException)
         {
@@ -569,6 +663,15 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
             gate.Release();
         }
     }
+
+    private static SubtitleAudioValidation ToValidation(SubtitleAudioValidationResult result) => new(
+        result.Outcome,
+        result.AudioPeakOffsetMs,
+        result.Confidence,
+        result.WindowsEvaluated,
+        result.WindowsUsed,
+        result.WindowsConsistent,
+        result.WindowsConflicting);
 
     public Task<SynchronizationResult?> ApproveAsync(SynchronizationKey key)
     {

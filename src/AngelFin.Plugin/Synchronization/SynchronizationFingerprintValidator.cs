@@ -23,6 +23,7 @@ public static class SynchronizationFingerprintValidator
 {
     public const int CurrentVersion = 1;
     public const string MethodSubtitleTiming = "subtitle-timing";
+    public const string MethodAudioLandmarks = "audio-landmarks";
     public const int MinWindows = 4;
     public const int MaxWindows = 32;
     public const int MinCuesPerWindow = 4;
@@ -32,6 +33,13 @@ public static class SynchronizationFingerprintValidator
     public const long MaxDurationMs = 30_000;
     public const int MaxSerializedBytes = 16 * 1024;
     public const double RuntimeToleranceFraction = 0.01;
+
+    // Wave 5 audio-landmarks variant bounds.
+    public const int MinAudioOnsetsPerWindow = 1;
+    public const int MaxAudioOnsetsPerWindow = 64;
+    public const int AudioOnsetQuantisationMs = 10;
+    public const long MaxAudioOnsetMs = 30_000;
+    public const int MaxWindowEnergyPoints = 100;
 
     private static readonly FingerprintValidationResult ValidResult = new(true, null);
 
@@ -78,7 +86,8 @@ public static class SynchronizationFingerprintValidator
                 return Fail("fingerprint serialized size exceeds cap");
             }
 
-            if (!string.Equals(fp.Method, MethodSubtitleTiming, StringComparison.Ordinal))
+            if (!string.Equals(fp.Method, MethodSubtitleTiming, StringComparison.Ordinal)
+                && !string.Equals(fp.Method, MethodAudioLandmarks, StringComparison.Ordinal))
             {
                 return Fail("unsupported fingerprint method");
             }
@@ -104,79 +113,148 @@ public static class SynchronizationFingerprintValidator
                 return Fail("windows count out of range");
             }
 
-            long previousReference = -1;
-            for (var w = 0; w < windows.Count; w++)
-            {
-                var window = windows[w];
-                if (window is null)
-                {
-                    return Fail("null window");
-                }
-
-                if (window.ReferenceTimeMs < 0)
-                {
-                    return Fail("referenceTimeMs must be non-negative");
-                }
-
-                if (window.ReferenceTimeMs <= previousReference)
-                {
-                    return Fail("windows not sorted or not distinct");
-                }
-
-                previousReference = window.ReferenceTimeMs;
-
-                var deltas = window.CueDeltasMs;
-                var durations = window.CueDurationsMs;
-                if (deltas is null || durations is null)
-                {
-                    return Fail("window cue lists missing");
-                }
-
-                if (deltas.Count < MinCuesPerWindow || deltas.Count > MaxCuesPerWindow)
-                {
-                    return Fail("cue deltas count out of range");
-                }
-
-                if (durations.Count != deltas.Count)
-                {
-                    return Fail("cueDurationsMs length mismatch");
-                }
-
-                long previousDelta = long.MinValue;
-                for (var i = 0; i < deltas.Count; i++)
-                {
-                    var delta = deltas[i];
-                    var duration = durations[i];
-                    if (delta < 0 || delta > MaxDeltaMs)
-                    {
-                        return Fail("cue delta out of range");
-                    }
-
-                    if (delta <= previousDelta)
-                    {
-                        return Fail("cue deltas not strictly ascending");
-                    }
-
-                    previousDelta = delta;
-
-                    if (duration < MinDurationMs || duration > MaxDurationMs)
-                    {
-                        return Fail("cue duration out of range");
-                    }
-
-                    if (delta + duration > MaxDeltaMs)
-                    {
-                        return Fail("cue delta + duration exceeds bound");
-                    }
-                }
-            }
-
-            return ValidResult;
+            return string.Equals(fp.Method, MethodAudioLandmarks, StringComparison.Ordinal)
+                ? ValidateAudioLandmarks(windows)
+                : ValidateSubtitleTiming(windows);
         }
         catch
         {
             return Fail("fingerprint validation failed");
         }
+    }
+
+    private static FingerprintValidationResult ValidateSubtitleTiming(
+        List<SynchronizationFingerprintWindow> windows)
+    {
+        long previousReference = -1;
+        for (var w = 0; w < windows.Count; w++)
+        {
+            var window = windows[w];
+            if (window is null)
+            {
+                return Fail("null window");
+            }
+
+            if (window.ReferenceTimeMs < 0)
+            {
+                return Fail("referenceTimeMs must be non-negative");
+            }
+
+            if (window.ReferenceTimeMs <= previousReference)
+            {
+                return Fail("windows not sorted or not distinct");
+            }
+
+            previousReference = window.ReferenceTimeMs;
+
+            var deltas = window.CueDeltasMs;
+            var durations = window.CueDurationsMs;
+            if (deltas is null || durations is null)
+            {
+                return Fail("window cue lists missing");
+            }
+
+            if (deltas.Count < MinCuesPerWindow || deltas.Count > MaxCuesPerWindow)
+            {
+                return Fail("cue deltas count out of range");
+            }
+
+            if (durations.Count != deltas.Count)
+            {
+                return Fail("cueDurationsMs length mismatch");
+            }
+
+            long previousDelta = long.MinValue;
+            for (var i = 0; i < deltas.Count; i++)
+            {
+                var delta = deltas[i];
+                var duration = durations[i];
+                if (delta < 0 || delta > MaxDeltaMs)
+                {
+                    return Fail("cue delta out of range");
+                }
+
+                if (delta <= previousDelta)
+                {
+                    return Fail("cue deltas not strictly ascending");
+                }
+
+                previousDelta = delta;
+
+                if (duration < MinDurationMs || duration > MaxDurationMs)
+                {
+                    return Fail("cue duration out of range");
+                }
+
+                if (delta + duration > MaxDeltaMs)
+                {
+                    return Fail("cue delta + duration exceeds bound");
+                }
+            }
+        }
+
+        return ValidResult;
+    }
+
+    private static FingerprintValidationResult ValidateAudioLandmarks(
+        List<SynchronizationFingerprintWindow> windows)
+    {
+        long previousReference = -1;
+        for (var w = 0; w < windows.Count; w++)
+        {
+            var window = windows[w];
+            if (window is null)
+            {
+                return Fail("null window");
+            }
+
+            if (window.ReferenceTimeMs < 0)
+            {
+                return Fail("referenceTimeMs must be non-negative");
+            }
+
+            if (window.ReferenceTimeMs <= previousReference)
+            {
+                return Fail("windows not sorted or not distinct");
+            }
+
+            previousReference = window.ReferenceTimeMs;
+
+            var onsets = window.OnsetMs;
+            if (onsets is null || onsets.Count < MinAudioOnsetsPerWindow || onsets.Count > MaxAudioOnsetsPerWindow)
+            {
+                return Fail("onsetMs count out of range");
+            }
+
+            long previousOnset = -1;
+            foreach (var onset in onsets)
+            {
+                if (onset < 0 || onset > MaxAudioOnsetMs)
+                {
+                    return Fail("onsetMs value out of range");
+                }
+
+                if (onset % AudioOnsetQuantisationMs != 0)
+                {
+                    return Fail("onsetMs value not quantised to 10 ms");
+                }
+
+                if (onset <= previousOnset)
+                {
+                    return Fail("onsetMs not strictly ascending");
+                }
+
+                previousOnset = onset;
+            }
+
+            var energy = window.WindowEnergyDb;
+            if (energy is not null && energy.Count > MaxWindowEnergyPoints)
+            {
+                return Fail("windowEnergyDb count out of range");
+            }
+        }
+
+        return ValidResult;
     }
 
     private static FingerprintValidationResult Fail(string reason) => new(false, reason);

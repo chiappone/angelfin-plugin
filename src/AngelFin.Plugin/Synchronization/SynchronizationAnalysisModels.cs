@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Pipeline;
+using AngelFin.Plugin.Synchronization.Audio;
 
 namespace AngelFin.Plugin.Synchronization;
 
@@ -163,7 +164,9 @@ public sealed record SynchronizationAnalysisRequest(
     string SubtitleKey = "",
     string AudioTrackKey = "",
     string FileIdentity = "",
-    string LocalRuntimeFingerprint = "");
+    string LocalRuntimeFingerprint = "",
+    AudioAlignmentObservation? AudioAlignment = null,
+    SubtitleAudioValidation? AudioValidation = null);
 
 /// <summary>Analyzer outcome: always a result record plus an optional human error.</summary>
 public sealed record SynchronizationAnalysisOutcome(SynchronizationResult Result, string? Error);

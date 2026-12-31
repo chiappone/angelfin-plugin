@@ -35,8 +35,17 @@ public sealed class SynchronizationAnalyzer
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
         settings ??= new SynchronizationSettings().Clamp();
+        var outcome = AnalyzeCore(request, settings, cancellationToken);
+        return Audio.AudioEvidenceCombiner.Apply(request, settings, outcome);
+    }
+
+    private SynchronizationAnalysisOutcome AnalyzeCore(
+        SynchronizationAnalysisRequest request,
+        SynchronizationSettings settings,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (request is null || request.Key is null || request.Timeline is null)
         {

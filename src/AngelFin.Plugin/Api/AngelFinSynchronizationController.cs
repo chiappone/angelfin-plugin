@@ -152,6 +152,21 @@ public sealed class AngelFinSynchronizationController : ControllerBase
 
         [JsonPropertyName("fingerprintMinMatchedAnchors")]
         public int? FingerprintMinMatchedAnchors { get; set; }
+
+        [JsonPropertyName("ffmpegPath")]
+        public string? FfmpegPath { get; set; }
+
+        [JsonPropertyName("audioMinConfidence")]
+        public double? AudioMinConfidence { get; set; }
+
+        [JsonPropertyName("audioWindowCount")]
+        public int? AudioWindowCount { get; set; }
+
+        [JsonPropertyName("audioWindowSeconds")]
+        public int? AudioWindowSeconds { get; set; }
+
+        [JsonPropertyName("audioValidationToleranceMs")]
+        public long? AudioValidationToleranceMs { get; set; }
     }
 
     private ISynchronizationStore? Store => AngelFinRuntime.SynchronizationStore;
@@ -650,6 +665,11 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 if (patch.DriftSnapTolerance is double driftSnapTolerance) settings.DriftSnapTolerance = driftSnapTolerance;
                 if (patch.TimingOnlyMaxConfidence is double timingOnlyMaxConfidence) settings.TimingOnlyMaxConfidence = timingOnlyMaxConfidence;
                 if (patch.FingerprintMinMatchedAnchors is int fingerprintMinMatchedAnchors) settings.FingerprintMinMatchedAnchors = fingerprintMinMatchedAnchors;
+                if (patch.FfmpegPath is not null) settings.FfmpegPath = patch.FfmpegPath;
+                if (patch.AudioMinConfidence is double audioMinConfidence) settings.AudioMinConfidence = audioMinConfidence;
+                if (patch.AudioWindowCount is int audioWindowCount) settings.AudioWindowCount = audioWindowCount;
+                if (patch.AudioWindowSeconds is int audioWindowSeconds) settings.AudioWindowSeconds = audioWindowSeconds;
+                if (patch.AudioValidationToleranceMs is long audioValidationToleranceMs) settings.AudioValidationToleranceMs = audioValidationToleranceMs;
             }
 
             settings.Clamp();
@@ -659,6 +679,319 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         catch
         {
             return Ok(new { ok = false, error = "synchronization settings update failed" });
+        }
+    }
+
+    // ---- 10. Wave 5: benchmark / diagnostic endpoints ----
+
+    public sealed class SyncBenchmarkGroundTruthEntry
+    {
+        [JsonPropertyName("filterId")]
+        public string? FilterId { get; set; }
+
+        [JsonPropertyName("itemId")]
+        public string? ItemId { get; set; }
+
+        [JsonPropertyName("mediaSourceId")]
+        public string? MediaSourceId { get; set; }
+
+        [JsonPropertyName("episodeKey")]
+        public string? EpisodeKey { get; set; }
+
+        [JsonPropertyName("offsetMs")]
+        public long? OffsetMs { get; set; }
+
+        [JsonPropertyName("scale")]
+        public double? Scale { get; set; }
+    }
+
+    public sealed class SyncBenchmarkRequest
+    {
+        [JsonPropertyName("limit")]
+        public int? Limit { get; set; }
+
+        [JsonPropertyName("filterIds")]
+        public List<string>? FilterIds { get; set; }
+
+        [JsonPropertyName("scope")]
+        public string? Scope { get; set; }
+
+        [JsonPropertyName("dryRun")]
+        public bool? DryRun { get; set; }
+
+        [JsonPropertyName("groundTruths")]
+        public List<SyncBenchmarkGroundTruthEntry>? GroundTruths { get; set; }
+    }
+
+    [HttpPost("benchmark")]
+    public async Task<IActionResult> RunBenchmark()
+    {
+        return RunBenchmarkCore(await ReadBenchmarkRequestAsync().ConfigureAwait(false));
+    }
+
+    [NonAction]
+    public IActionResult RunBenchmarkCore(SyncBenchmarkRequest? request)
+    {
+        try
+        {
+            var queue = AngelFinRuntime.SynchronizationAnalysisQueue;
+            var coordinator = AngelFinRuntime.SynchronizationBenchmark;
+            if (queue is null || coordinator is null)
+            {
+                return Ok(new { ok = false, error = "synchronization benchmark unavailable" });
+            }
+
+            var limit = Math.Clamp(
+                request?.Limit ?? SyncBenchmarkRunner.DefaultLimit, 1, SyncBenchmarkRunner.MaxLimit);
+            var filterIds = new HashSet<string>(StringComparer.Ordinal);
+            if (request?.FilterIds is not null)
+            {
+                foreach (var id in request.FilterIds)
+                {
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        filterIds.Add(id.Trim());
+                    }
+                }
+            }
+
+            var loaded = AngelFinRuntime.Filters?.LoadFromDirectory().Loaded;
+            var items = new List<SyncBenchmarkJobItem>();
+            if (loaded is not null)
+            {
+                foreach (var entry in loaded)
+                {
+                    var doc = entry?.Document;
+                    if (doc is null)
+                    {
+                        continue;
+                    }
+
+                    if (filterIds.Count > 0 && !filterIds.Contains(doc.FilterId ?? string.Empty))
+                    {
+                        continue;
+                    }
+
+                    foreach (var candidate in ResolveMediaCandidates(doc).Take(MaxMediaCandidates))
+                    {
+                        if (items.Count >= limit)
+                        {
+                            break;
+                        }
+
+                        var key = new SynchronizationKey(
+                            candidate.ItemId,
+                            candidate.MediaSourceId ?? string.Empty,
+                            candidate.EpisodeKey ?? string.Empty,
+                            doc.FilterId ?? string.Empty,
+                            doc.RevisionId);
+                        var groundTruth = FindGroundTruth(request?.GroundTruths, key);
+                        string? pathHash = null;
+                        if (!string.IsNullOrWhiteSpace(candidate.Path))
+                        {
+                            var identity = FileIdentity.Compute(candidate.Path);
+                            pathHash = string.IsNullOrWhiteSpace(identity) ? null : identity;
+                        }
+
+                        items.Add(new SyncBenchmarkJobItem
+                        {
+                            Key = key.ToStorageKey(),
+                            FilterId = key.FilterId,
+                            MediaItemId = key.MediaItemId.ToString("D"),
+                            MediaSourceId = key.MediaSourceId,
+                            EpisodeKey = key.EpisodeKey,
+                            RevisionId = key.RevisionId,
+                            RuntimeMs = candidate.RuntimeMs,
+                            GroundTruthOffsetMs = groundTruth?.OffsetMs,
+                            GroundTruthScale = groundTruth?.Scale,
+                            PathHash = pathHash
+                        });
+                    }
+
+                    if (items.Count >= limit)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            var job = coordinator.CreateJob(items, limit);
+            var enqueued = 0;
+            foreach (var item in items)
+            {
+                if (!Guid.TryParse(item.MediaItemId, out var itemGuid))
+                {
+                    continue;
+                }
+
+                var key = new SynchronizationKey(
+                    itemGuid, item.MediaSourceId, item.EpisodeKey, item.FilterId, item.RevisionId);
+                if (queue.Enqueue(key, "benchmark", explicitReanalyze: true, benchmarkId: job.BenchmarkId))
+                {
+                    enqueued++;
+                }
+            }
+
+            if (enqueued > 0)
+            {
+                KickAnalysisTask();
+            }
+
+            return Ok(new
+            {
+                ok = true,
+                benchmarkId = job.BenchmarkId,
+                total = job.TotalItems,
+                enqueued,
+                dryRun = true,
+                status = job.Status,
+                reportFile = (string?)null,
+                note = SyncBenchmarkRunner.ReportNote
+            });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization benchmark request failed" });
+        }
+    }
+
+    [HttpGet("benchmark/{id}")]
+    public IActionResult GetBenchmark([FromRoute] string? id)
+    {
+        try
+        {
+            var coordinator = AngelFinRuntime.SynchronizationBenchmark;
+            if (coordinator is null)
+            {
+                return Ok(new { ok = false, error = "synchronization benchmark unavailable" });
+            }
+
+            if (!SyncBenchmarkCoordinator.IsSafeJobId(id))
+            {
+                return BadRequest(new { ok = false, error = "invalid benchmark id" });
+            }
+
+            var job = coordinator.GetJob(id);
+            if (job is null)
+            {
+                return NotFound(new { ok = false, error = "benchmark not found" });
+            }
+
+            return Ok(new
+            {
+                ok = true,
+                benchmarkId = job.BenchmarkId,
+                status = job.Status,
+                totalItems = job.TotalItems,
+                completedItems = job.CompletedItems,
+                createdAtUtc = job.CreatedAtUtc,
+                finishedAtUtc = job.FinishedAtUtc,
+                reportFile = job.ReportFile,
+                dryRun = true,
+                playbackChanged = false,
+                summary = job.Summary,
+                summaryText = SyncBenchmarkRunner.Summarize(job.Summary),
+                note = SyncBenchmarkRunner.ReportNote
+            });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization benchmark status failed" });
+        }
+    }
+
+    private static SyncBenchmarkGroundTruthEntry? FindGroundTruth(
+        List<SyncBenchmarkGroundTruthEntry>? groundTruths,
+        SynchronizationKey key)
+    {
+        if (groundTruths is null || groundTruths.Count == 0)
+        {
+            return null;
+        }
+
+        var itemId = key.MediaItemId.ToString("D");
+        foreach (var entry in groundTruths)
+        {
+            if (entry is null)
+            {
+                continue;
+            }
+
+            if (!string.Equals(entry.FilterId?.Trim(), key.FilterId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.Equals(entry.ItemId?.Trim(), itemId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.MediaSourceId)
+                && !string.Equals(entry.MediaSourceId, key.MediaSourceId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.EpisodeKey)
+                && !string.Equals(entry.EpisodeKey, key.EpisodeKey, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return entry;
+        }
+
+        return null;
+    }
+
+    private async Task<SyncBenchmarkRequest?> ReadBenchmarkRequestAsync()
+    {
+        if (HttpContext is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (Request.HasFormContentType)
+            {
+                var form = await Request.ReadFormAsync().ConfigureAwait(false);
+                var request = new SyncBenchmarkRequest();
+                var rawLimit = form["limit"].ToString();
+                if (int.TryParse(rawLimit, NumberStyles.Integer, CultureInfo.InvariantCulture, out var limit))
+                {
+                    request.Limit = limit;
+                }
+
+                var filterIds = new List<string>();
+                foreach (var value in form["filterIds"])
+                {
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        foreach (var part in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            filterIds.Add(part);
+                        }
+                    }
+                }
+
+                if (filterIds.Count > 0)
+                {
+                    request.FilterIds = filterIds;
+                }
+
+                var scope = form["scope"].ToString();
+                request.Scope = string.IsNullOrWhiteSpace(scope) ? null : scope;
+                return request;
+            }
+
+            return await Request.ReadFromJsonAsync<SyncBenchmarkRequest>().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException
+                                       or System.IO.IOException)
+        {
+            return null;
         }
     }
 
@@ -1532,6 +1865,12 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 patch.DriftSnapTolerance = Double("driftSnapTolerance");
                 patch.TimingOnlyMaxConfidence = Double("timingOnlyMaxConfidence");
                 patch.FingerprintMinMatchedAnchors = Int("fingerprintMinMatchedAnchors");
+                var rawFfmpegPath = form["ffmpegPath"].ToString();
+                patch.FfmpegPath = string.IsNullOrEmpty(rawFfmpegPath) ? null : rawFfmpegPath;
+                patch.AudioMinConfidence = Double("audioMinConfidence");
+                patch.AudioWindowCount = Int("audioWindowCount");
+                patch.AudioWindowSeconds = Int("audioWindowSeconds");
+                patch.AudioValidationToleranceMs = Long("audioValidationToleranceMs");
                 return patch;
             }
 
