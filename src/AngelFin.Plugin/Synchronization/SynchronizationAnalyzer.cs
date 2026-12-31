@@ -77,86 +77,157 @@ public sealed class SynchronizationAnalyzer
             }
 
             var anchors = AnchorExtractor.Extract(request.Timeline);
-            if (anchors.Count == 0)
+            var labelAnchors = new List<AnchorCandidate>(anchors.Count);
+            var termAnchors = new List<AnchorCandidate>();
+            foreach (var anchor in anchors)
             {
-                if (settings.EnableTimingOnlyMatching)
+                if (anchor.Kind == AnchorKind.TermToken)
                 {
-                    var timingOnlyOnGenericTimeline = TimingOnlyMatcher.Match(
-                        request.Timeline, request.LocalCues, request.RuntimeMs);
-                    if (timingOnlyOnGenericTimeline is not null)
-                    {
-                        return TimingOnlyResult(request, settings, timingOnlyOnGenericTimeline, 0);
-                    }
-                }
-
-                return Insufficient(request, settings, "no usable anchors extracted", totalAnchors: 0, method: SynchronizationMethod.SubtitleAnchors);
-            }
-
-            var matchSet = SubtitleAnchorMatcher.Match(anchors, request.LocalCues, MatchToleranceMs);
-            if (matchSet.Matched.Count == 0)
-            {
-                if (settings.EnableTimingOnlyMatching)
-                {
-                    var timingOnly = TimingOnlyMatcher.Match(request.Timeline, request.LocalCues, request.RuntimeMs);
-                    if (timingOnly is not null)
-                    {
-                        return TimingOnlyResult(request, settings, timingOnly, anchors.Count);
-                    }
-                }
-
-                return Insufficient(
-                    request,
-                    settings,
-                    "no anchors matched the local subtitle cues",
-                    anchors.Count,
-                    SynchronizationMethod.SubtitleAnchors);
-            }
-
-            var points = new List<(long OffsetMs, double Weight)>(matchSet.Matched.Count);
-            var orderedAnchors = new List<DriftAnchor>(matchSet.Matched.Count);
-            var anyLowerConfidence = false;
-            var hasWordlistAnchor = false;
-            foreach (var match in matchSet.Matched)
-            {
-                points.Add((match.OffsetMs, match.Weight));
-                orderedAnchors.Add(new DriftAnchor(
-                    match.Anchor.ReferenceAnchorMs, match.LocalMs, match.Weight));
-                if (match.Anchor.LowerConfidence)
-                {
-                    anyLowerConfidence = true;
+                    termAnchors.Add(anchor);
                 }
                 else
                 {
-                    hasWordlistAnchor = true;
+                    labelAnchors.Add(anchor);
                 }
             }
 
-            var estimate = OffsetEstimator.Estimate(points, points, OffsetEstimationOptions.From(settings));
-            if (!estimate.Sufficient)
+            SynchronizationAnalysisOutcome? labelOutcome = null;
+            SynchronizationAnalysisOutcome? termOutcome = null;
+            var labelFailure = labelAnchors.Count == 0
+                ? "no usable anchors extracted"
+                : "no anchors matched the local subtitle cues";
+
+            if (labelAnchors.Count > 0)
             {
-                return Insufficient(
-                    request,
-                    settings,
-                    "offset estimation produced no consensus",
-                    anchors.Count,
-                    SynchronizationMethod.SubtitleAnchors);
+                var matchSet = SubtitleAnchorMatcher.Match(labelAnchors, request.LocalCues, MatchToleranceMs);
+                if (matchSet.Matched.Count > 0)
+                {
+                    var points = new List<(long OffsetMs, double Weight)>(matchSet.Matched.Count);
+                    var orderedAnchors = new List<DriftAnchor>(matchSet.Matched.Count);
+                    var anyLowerConfidence = false;
+                    var hasWordlistAnchor = false;
+                    foreach (var match in matchSet.Matched)
+                    {
+                        points.Add((match.OffsetMs, match.Weight));
+                        orderedAnchors.Add(new DriftAnchor(
+                            match.Anchor.ReferenceAnchorMs, match.LocalMs, match.Weight));
+                        if (match.Anchor.LowerConfidence)
+                        {
+                            anyLowerConfidence = true;
+                        }
+                        else
+                        {
+                            hasWordlistAnchor = true;
+                        }
+                    }
+
+                    var estimate = OffsetEstimator.Estimate(points, points, OffsetEstimationOptions.From(settings));
+                    if (!estimate.Sufficient)
+                    {
+                        labelFailure = "offset estimation produced no consensus";
+                    }
+                    else
+                    {
+                        labelOutcome = EvaluateEvidence(
+                            request,
+                            settings,
+                            orderedAnchors,
+                            estimate,
+                            matchSet.Matched.Count,
+                            labelAnchors.Count,
+                            matchSet.AmbiguousDropped,
+                            matchSet.DuplicateCueDropped,
+                            anyLowerConfidence,
+                            hasWordlistAnchor,
+                            SynchronizationMethod.SubtitleAnchors,
+                            fingerprintEvidence: false,
+                            diagnosticsSource: null,
+                            out var labelPassed);
+                        if (labelPassed)
+                        {
+                            return labelOutcome;
+                        }
+                    }
+                }
             }
 
-            return EvaluateEvidence(
+            // Wave 6: imported/JCF filters carry masked profanity-term labels
+            // (single tokens) that the text-anchor matcher cannot use. When the
+            // label path yields no passing model, try the term matcher and feed
+            // its matches into the SAME estimator/confidence/drift pipeline.
+            if (termAnchors.Count > 0)
+            {
+                var termSet = ProfanityTermMatcher.Match(
+                    termAnchors, request.LocalCues, request.RuntimeMs, settings);
+                if (termSet.Matched.Count > 0)
+                {
+                    var points = new List<(long OffsetMs, double Weight)>(termSet.Matched.Count);
+                    var orderedAnchors = new List<DriftAnchor>(termSet.Matched.Count);
+                    var anyLowerConfidence = false;
+                    foreach (var match in termSet.Matched)
+                    {
+                        points.Add((match.OffsetMs, match.Weight));
+                        orderedAnchors.Add(new DriftAnchor(
+                            match.Anchor.ReferenceAnchorMs, match.LocalMs, match.Weight));
+                        if (match.Anchor.LowerConfidence)
+                        {
+                            anyLowerConfidence = true;
+                        }
+                    }
+
+                    var estimate = OffsetEstimator.Estimate(points, points, OffsetEstimationOptions.From(settings));
+                    if (estimate.Sufficient)
+                    {
+                        var termExtra = BuildTermDiagnostics(termSet, settings);
+                        termOutcome = EvaluateEvidence(
+                            request,
+                            settings,
+                            orderedAnchors,
+                            estimate,
+                            termSet.Matched.Count,
+                            termSet.TotalAnchors,
+                            termSet.AmbiguousDropped,
+                            termSet.DuplicateCueDropped,
+                            anyLowerConfidence,
+                            hasHighConfidenceEvidence: false,
+                            SynchronizationMethod.SubtitleAnchors,
+                            fingerprintEvidence: false,
+                            diagnosticsSource: "term-anchors",
+                            out var termPassed,
+                            extraDiagnostics: termExtra);
+                        if (termPassed)
+                        {
+                            return termOutcome;
+                        }
+                    }
+                }
+            }
+
+            if (labelOutcome is not null)
+            {
+                return labelOutcome;
+            }
+
+            if (termOutcome is not null)
+            {
+                return termOutcome;
+            }
+
+            if (settings.EnableTimingOnlyMatching)
+            {
+                var timingOnly = TimingOnlyMatcher.Match(request.Timeline, request.LocalCues, request.RuntimeMs);
+                if (timingOnly is not null)
+                {
+                    return TimingOnlyResult(request, settings, timingOnly, anchors.Count);
+                }
+            }
+
+            return Insufficient(
                 request,
                 settings,
-                orderedAnchors,
-                estimate,
-                matchSet.Matched.Count,
+                labelFailure,
                 anchors.Count,
-                matchSet.AmbiguousDropped,
-                matchSet.DuplicateCueDropped,
-                anyLowerConfidence,
-                hasWordlistAnchor,
-                SynchronizationMethod.SubtitleAnchors,
-                fingerprintEvidence: false,
-                diagnosticsSource: null,
-                out _);
+                SynchronizationMethod.SubtitleAnchors);
         }
         catch (OperationCanceledException)
         {
@@ -240,7 +311,8 @@ public sealed class SynchronizationAnalyzer
         SynchronizationMethod method,
         bool fingerprintEvidence,
         string? diagnosticsSource,
-        out bool passedGates)
+        out bool passedGates,
+        JsonObject? extraDiagnostics = null)
     {
         passedGates = false;
 
@@ -326,7 +398,8 @@ public sealed class SynchronizationAnalyzer
             passedGates = true;
             return EditionResult(
                 request, settings, confidence, drift, edition, estimate,
-                matchedAnchors, totalAnchors, temporalCoverage, method, diagnosticsSource);
+                matchedAnchors, totalAnchors, temporalCoverage, method, diagnosticsSource,
+                extraDiagnostics);
         }
 
         if (drift.LinearWins)
@@ -346,7 +419,8 @@ public sealed class SynchronizationAnalyzer
                 method,
                 fingerprintEvidence,
                 diagnosticsSource,
-                out passedGates);
+                out passedGates,
+                extraDiagnostics);
         }
 
         var reviewReasons = new List<string>();
@@ -404,13 +478,26 @@ public sealed class SynchronizationAnalyzer
             ReviewReason = reviewReasons.Count > 0 ? string.Join("; ", reviewReasons) : null,
             DiagnosticsJson = BuildDiagnostics(
                 confidence.DiagnosticsJson, confidence.Status.ToString(), drift, edition,
-                includeEdition: false, sourceMarker: diagnosticsSource)
+                includeEdition: false, sourceMarker: diagnosticsSource, extraDiagnostics: extraDiagnostics)
         };
 
         passedGates = confidence.Status is SynchronizationState.AlreadyAligned
             or SynchronizationState.ConstantOffset;
         return new SynchronizationAnalysisOutcome(result, null);
     }
+
+    private static JsonObject BuildTermDiagnostics(TermMatchResult termSet, SynchronizationSettings settings) => new()
+    {
+        ["evidenceSource"] = "term-anchors",
+        ["termPeakSupport"] = termSet.PeakSupport,
+        ["termSecondPeakSupport"] = termSet.SecondPeakSupport,
+        ["termPeakRatio"] = Math.Round(termSet.PeakRatio, 4),
+        ["termSearchRangeMs"] = settings.TermAnchorSearchRangeMs,
+        ["termAnchors"] = termSet.TotalAnchors,
+        ["resolvedTokens"] = termSet.ResolvedTokens,
+        ["unresolvedTokens"] = termSet.UnresolvedTokens,
+        ["termMatchPass"] = termSet.PassUsed
+    };
 
     private static bool PiecewiseQualifies(
         DriftStudyResult drift,
@@ -510,7 +597,8 @@ public sealed class SynchronizationAnalyzer
         int totalAnchors,
         double temporalCoverage,
         SynchronizationMethod method,
-        string? diagnosticsSource)
+        string? diagnosticsSource,
+        JsonObject? extraDiagnostics)
     {
         var referenceMs = edition.ReferenceMs ?? 0;
         var deltaMs = edition.DeltaMs ?? 0;
@@ -556,7 +644,8 @@ public sealed class SynchronizationAnalyzer
                 drift,
                 edition,
                 includeEdition: true,
-                sourceMarker: diagnosticsSource),
+                sourceMarker: diagnosticsSource,
+                extraDiagnostics: extraDiagnostics),
             DiscontinuityReferenceMs = referenceMs,
             DiscontinuityLocalMs = localMs,
             DiscontinuityDeltaMs = deltaMs,
@@ -581,7 +670,8 @@ public sealed class SynchronizationAnalyzer
         SynchronizationMethod method,
         bool fingerprintEvidence,
         string? diagnosticsSource,
-        out bool passedGates)
+        out bool passedGates,
+        JsonObject? extraDiagnostics)
     {
         var linear = drift.Linear;
         var metrics = new ConfidenceMetrics
@@ -676,7 +766,7 @@ public sealed class SynchronizationAnalyzer
             ReviewReason = reviewReasons.Count > 0 ? string.Join("; ", reviewReasons) : null,
             DiagnosticsJson = BuildDiagnostics(
                 confidence.DiagnosticsJson, status.ToString(), drift, edition,
-                includeEdition: false, sourceMarker: diagnosticsSource)
+                includeEdition: false, sourceMarker: diagnosticsSource, extraDiagnostics: extraDiagnostics)
         };
 
         passedGates = status == SynchronizationState.LinearDrift;
@@ -689,7 +779,8 @@ public sealed class SynchronizationAnalyzer
         DriftStudyResult drift,
         EditionChangeResult edition,
         bool includeEdition,
-        string? sourceMarker = null)
+        string? sourceMarker = null,
+        JsonObject? extraDiagnostics = null)
     {
         try
         {
@@ -711,6 +802,14 @@ public sealed class SynchronizationAnalyzer
             if (!string.IsNullOrWhiteSpace(sourceMarker))
             {
                 root["source"] = sourceMarker;
+            }
+
+            if (extraDiagnostics is not null)
+            {
+                foreach (var pair in extraDiagnostics)
+                {
+                    root[pair.Key] = pair.Value?.DeepClone();
+                }
             }
 
             var driftNode = new JsonObject
@@ -783,6 +882,14 @@ public sealed class SynchronizationAnalyzer
             if (!string.IsNullOrWhiteSpace(sourceMarker))
             {
                 minimal["source"] = sourceMarker;
+            }
+
+            if (extraDiagnostics is not null)
+            {
+                foreach (var pair in extraDiagnostics)
+                {
+                    minimal[pair.Key] = pair.Value?.DeepClone();
+                }
             }
             if (includeEdition && root["editionChange"] is JsonNode editionNode)
             {

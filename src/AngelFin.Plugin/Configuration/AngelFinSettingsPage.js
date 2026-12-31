@@ -1449,7 +1449,7 @@ export default function (view, params) {
         'enableSubtitlecatFallbackForSync', 'driftMinAnchorsPerThird',
         'editionChangeMinJumpMs', 'editionChangeMinAnchorsPerSegment',
         'editionChangeMinSegments', 'driftSnapTolerance', 'timingOnlyMaxConfidence',
-        'fingerprintMinMatchedAnchors', 'ffmpegPath', 'audioMinConfidence',
+        'fingerprintMinMatchedAnchors', 'termAnchorSearchRangeMs', 'ffmpegPath', 'audioMinConfidence',
         'audioWindowCount', 'audioWindowSeconds', 'audioValidationToleranceMs'
     ];
     const AF_SYNC_CONFIG_BOOLS = {

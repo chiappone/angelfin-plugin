@@ -212,7 +212,7 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
                      "enableSubtitlecatFallbackForSync", "driftMinAnchorsPerThird",
                      "editionChangeMinJumpMs", "editionChangeMinAnchorsPerSegment",
                      "editionChangeMinSegments", "driftSnapTolerance", "timingOnlyMaxConfidence",
-                     "fingerprintMinMatchedAnchors", "ffmpegPath", "audioMinConfidence",
+                     "fingerprintMinMatchedAnchors", "termAnchorSearchRangeMs", "ffmpegPath", "audioMinConfidence",
                      "audioWindowCount", "audioWindowSeconds", "audioValidationToleranceMs"
                  })
         {
@@ -253,6 +253,7 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("driftSnapTolerance", settingsJs);
         Assert.Contains("timingOnlyMaxConfidence", settingsJs);
         Assert.Contains("fingerprintMinMatchedAnchors", settingsJs);
+        Assert.Contains("termAnchorSearchRangeMs", settingsJs);
         Assert.Contains("ffmpegPath", settingsJs);
         Assert.Contains("audioMinConfidence", settingsJs);
         Assert.Contains("audioWindowCount", settingsJs);

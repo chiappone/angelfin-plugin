@@ -241,6 +241,7 @@ public sealed class SynchronizationStoreTests : IDisposable
         Assert.Equal(1, defaults.AlgorithmVersion);
         Assert.Equal(1, defaults.SettingsVersion);
         Assert.Equal(6, defaults.FingerprintMinMatchedAnchors);
+        Assert.Equal(120_000, defaults.TermAnchorSearchRangeMs);
 
         var custom = new SynchronizationSettings
         {
@@ -253,7 +254,8 @@ public sealed class SynchronizationStoreTests : IDisposable
             ManualOffsetLimitMs = 10_000,
             ExcessiveClippingEntryRatio = 0.25,
             AlgorithmVersion = 3,
-            SettingsVersion = 4
+            SettingsVersion = 4,
+            TermAnchorSearchRangeMs = 250_000
         };
         store.SaveSettings(custom);
 
@@ -268,10 +270,12 @@ public sealed class SynchronizationStoreTests : IDisposable
         Assert.Equal(0.25, loaded.ExcessiveClippingEntryRatio);
         Assert.Equal(3, loaded.AlgorithmVersion);
         Assert.Equal(4, loaded.SettingsVersion);
+        Assert.Equal(250_000, loaded.TermAnchorSearchRangeMs);
 
         var settingsJson = File.ReadAllText(Path.Combine(_dir, "settings.json"));
         Assert.Contains("\"reportOnly\"", settingsJson);
         Assert.Contains("\"manualOffsetLimitMs\"", settingsJson);
+        Assert.Contains("\"termAnchorSearchRangeMs\"", settingsJson);
     }
 
     [Fact]
@@ -285,7 +289,8 @@ public sealed class SynchronizationStoreTests : IDisposable
             BackgroundAnalysisConcurrency = 9,
             ManualOffsetLimitMs = 99_999_999,
             ExcessiveClippingEntryRatio = -1,
-            FingerprintMinMatchedAnchors = 99
+            FingerprintMinMatchedAnchors = 99,
+            TermAnchorSearchRangeMs = 999_999
         }.Clamp();
 
         Assert.Equal(0, settings.MaxAutomaticOffsetMs);
@@ -295,6 +300,7 @@ public sealed class SynchronizationStoreTests : IDisposable
         Assert.Equal(3_600_000, settings.ManualOffsetLimitMs);
         Assert.Equal(0, settings.ExcessiveClippingEntryRatio);
         Assert.Equal(32, settings.FingerprintMinMatchedAnchors);
+        Assert.Equal(600_000, settings.TermAnchorSearchRangeMs);
 
         var low = new SynchronizationSettings
         {
@@ -302,13 +308,15 @@ public sealed class SynchronizationStoreTests : IDisposable
             MinConfidence = -0.5,
             BackgroundAnalysisConcurrency = 0,
             ManualOffsetLimitMs = -5,
-            FingerprintMinMatchedAnchors = 0
+            FingerprintMinMatchedAnchors = 0,
+            TermAnchorSearchRangeMs = 1
         }.Clamp();
         Assert.Equal(0, low.MaxAutomaticScaleDelta);
         Assert.Equal(0, low.MinConfidence);
         Assert.Equal(1, low.BackgroundAnalysisConcurrency);
         Assert.Equal(0, low.ManualOffsetLimitMs);
         Assert.Equal(1, low.FingerprintMinMatchedAnchors);
+        Assert.Equal(10_000, low.TermAnchorSearchRangeMs);
     }
 
     [Fact]

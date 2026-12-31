@@ -6,6 +6,22 @@ using AngelFin.Plugin.Synchronization.Audio;
 
 namespace AngelFin.Plugin.Synchronization;
 
+/// <summary>Evidence origin of an extracted anchor candidate.</summary>
+public enum AnchorKind
+{
+    /// <summary>Full/partial dialogue label (wordlist or LLM) matched as text.</summary>
+    LabelText,
+
+    /// <summary>Descriptive non-language label (visual/action description).</summary>
+    DescriptionLabel,
+
+    /// <summary>
+    /// Wave 6: single masked/plain profanity-term token from a language entry;
+    /// matched by the term matcher against local cue words.
+    /// </summary>
+    TermToken
+}
+
 /// <summary>
 /// One extracted dialogue anchor candidate from a filter timeline (spec §5).
 /// <see cref="ReferenceAnchorMs"/> is the reference cue START: for wordlist
@@ -23,7 +39,8 @@ public sealed record AnchorCandidate(
     int TokenCount,
     double Weight,
     bool LowerConfidence,
-    string? ProvenanceSource);
+    string? ProvenanceSource,
+    AnchorKind Kind = AnchorKind.LabelText);
 
 /// <summary>One accepted anchor ↔ local cue correspondence.</summary>
 public sealed record AnchorMatch(

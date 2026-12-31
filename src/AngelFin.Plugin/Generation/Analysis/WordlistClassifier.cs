@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Pipeline;
@@ -33,6 +34,40 @@ public static class WordlistClassifier
     /// (<c>entry.StartMs + CuePadMs</c>) instead of guessing a pad.
     /// </summary>
     public const int CuePadMs = 120;
+
+    /// <summary>
+    /// Read-only base vocabulary from the reviewed wordlist (multi-word terms
+    /// split into individual words, lowercased, distinct, ordinal-sorted).
+    /// Exposed for <c>MaskedTokenResolver</c>; does not change matching.
+    /// </summary>
+    public static IReadOnlyList<string> Vocabulary => VocabularyWords.Value;
+
+    private static readonly Lazy<IReadOnlyList<string>> VocabularyWords = new(BuildVocabulary);
+
+    private static IReadOnlyList<string> BuildVocabulary()
+    {
+        var words = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var list in Wordlist.Values)
+        {
+            foreach (var entry in list)
+            {
+                foreach (var part in entry.Split(
+                    new[] { ' ', '-', '\'', '’' },
+                    StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var lower = part.ToLowerInvariant();
+                    if (lower.Length > 0)
+                    {
+                        words.Add(lower);
+                    }
+                }
+            }
+        }
+
+        var ordered = words.ToList();
+        ordered.Sort(StringComparer.Ordinal);
+        return ordered;
+    }
 
     private const string Category = "language";
     private const string Subcategory = "profanity";

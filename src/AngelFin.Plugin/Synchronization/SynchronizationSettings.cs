@@ -110,6 +110,11 @@ public sealed class SynchronizationSettings
     [JsonPropertyName("fingerprintMinMatchedAnchors")]
     public int FingerprintMinMatchedAnchors { get; set; } = 6;
 
+    // ---- Wave 6: profanity-term anchor candidate search range ----
+
+    [JsonPropertyName("termAnchorSearchRangeMs")]
+    public long TermAnchorSearchRangeMs { get; set; } = 120_000;
+
     // ---- Wave 5: optional audio provider (disabled by default) ----
 
     [JsonPropertyName("ffmpegPath")]
@@ -154,6 +159,7 @@ public sealed class SynchronizationSettings
         DriftSnapTolerance = Math.Clamp(DriftSnapTolerance, 0.0, 0.01);
         TimingOnlyMaxConfidence = Math.Clamp(TimingOnlyMaxConfidence, 0.0, 1.0);
         FingerprintMinMatchedAnchors = Math.Clamp(FingerprintMinMatchedAnchors, 1, 32);
+        TermAnchorSearchRangeMs = Math.Clamp(TermAnchorSearchRangeMs, 10_000, 600_000);
         FfmpegPath = (FfmpegPath ?? string.Empty).Trim();
         if (FfmpegPath.Length > 1024)
         {
@@ -202,6 +208,7 @@ public sealed class SynchronizationSettings
         DriftSnapTolerance = DriftSnapTolerance,
         TimingOnlyMaxConfidence = TimingOnlyMaxConfidence,
         FingerprintMinMatchedAnchors = FingerprintMinMatchedAnchors,
+        TermAnchorSearchRangeMs = TermAnchorSearchRangeMs,
         FfmpegPath = FfmpegPath,
         AudioMinConfidence = AudioMinConfidence,
         AudioWindowCount = AudioWindowCount,

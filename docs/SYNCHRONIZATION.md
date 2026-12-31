@@ -1,4 +1,4 @@
-# AngelFin Filter Synchronization (Waves 1–5 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling)
+# AngelFin Filter Synchronization (Waves 1–6 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling, profanity-term anchors)
 
 > Scope: Wave 1 (spec Priority 1) manual timing correction, Wave 2 (spec Priority 2)
 > subtitle-anchor synchronization analysis, Wave 3 (spec Priority 3) linear drift
@@ -42,8 +42,10 @@ Pure engines live in `src/AngelFin.Plugin/Synchronization/` and carry **no
 | `SynchronizationStatusFormatter.cs` | Pure UI label/format helpers (status, timing/speed adjustment, anchors, residuals, edition differences) |
 | `FileIdentity.cs` | Local file identity hash (`path|size|mtime`, SHA-256; empty when unavailable) |
 | `TextNormalizer.cs` | Wave 2: canonical normalization + wildcard/elongation/truncation matching |
-| `AnchorExtractor.cs` | Wave 2: filter entries -> dialogue anchor candidates (wordlist pad recovery, generic-label rejection) |
+| `AnchorExtractor.cs` | Wave 2/6: filter entries -> dialogue anchor candidates (wordlist pad recovery, generic-label rejection, `LabelText` / `DescriptionLabel` / `TermToken` kinds) |
 | `SubtitleAnchorMatcher.cs` | Wave 2: anchor <-> local cue matching, ambiguity disambiguation, chronology/duplicate rules |
+| `MaskedTokenResolver.cs` | Wave 6: masked profanity token -> candidate canonical words (exact length + fixed letters vs wordlist vocabulary + curated supplement) |
+| `ProfanityTermMatcher.cs` | Wave 6: profanity-term anchor consensus matcher (100 ms distinct-anchor histogram, peak-ratio gate, refined offset, chronology/duplicate rules) |
 | `OffsetEstimator.cs` | Wave 2: weighted median, MAD, inlier consensus, residual percentiles, holdout validation |
 | `ConfidenceModel.cs` | Wave 2: explainable confidence components, hard gates, status mapping, diagnostics JSON |
 | `TimingOnlyMatcher.cs` | Wave 2: weaker wordlist timing-pattern matcher (report-only) |
@@ -261,6 +263,7 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 | `enableTimingOnlyMatching` | false | W2: allow timing-only fallback |
 | `enableSubtitlecatFallbackForSync` | false | W2: allow network subtitle fallback |
 | `fingerprintMinMatchedAnchors` | 6 | W4: matched-window gate for fingerprint evidence (clamp 1..32) |
+| `termAnchorSearchRangeMs` | 120000 | W6: profanity-term anchor candidate offset search range (clamp 10000..600000) |
 | `ffmpegPath` | `""` | W5: optional FFmpeg executable path fallback when the server media encoder path is unavailable |
 | `audioMinConfidence` | 0.5 | W5: minimum composite audio alignment confidence (clamp 0..1); below = no result |
 | `audioWindowCount` | 8 | W5: distributed audio windows per alignment/validation pass (clamp 1..16) |
@@ -346,6 +349,10 @@ analyzer is pure/deterministic (no `MediaBrowser.*` references).
   string — normalized length ≥ 8 characters, ≥ 2 alphanumeric tokens, and not a
   generic label (`profanity`, `language`, `strong language`, `dialogue`, `mute`,
   `swearing`, `language - profanity`, `sexual references`).
+- `AnchorKind` distinguishes evidence origin: language dialogue labels are
+  `LabelText`; distinctive non-language descriptive labels (visual/action
+  descriptions from imports) are `DescriptionLabel`; Wave 6 masked/plain profanity
+  single-term labels are `TermToken`.
 - `provenance.source == "wordlist"`: the label IS the exact cue text and the entry was
   built as `cue.StartMs - 120 .. cue.EndMs + 120`; `WordlistClassifier.CuePadMs` (120)
   is public and the reference cue start is `entry.StartMs + CuePadMs`. Weight =
@@ -353,6 +360,14 @@ analyzer is pure/deterministic (no `MediaBrowser.*` references).
 - Other provenance (llm, vision-sweep, imported, review, null): the label may be a
   summary, not cue text — flagged `LowerConfidence`, weight 0.5, reference start is
   the entry's own start (no pad assumed).
+- Wave 6 `TermToken` anchors: a `language` entry whose label is 1–2 tokens of letters
+  plus mask characters `* @ # $ %` (single token ≥ 3 chars, two tokens each ≥ 2 chars,
+  at least one letter, never a generic label), e.g. `G*d`, `Sh*t`, `F*ck`, `A**hole`,
+  `B**ch`, `d*mn`, `th* h*ll`. Weight 0.6, `LowerConfidence = true`, reference start =
+  `entry.StartMs` (no pad) for imported/unknown provenance, or
+  `entry.StartMs + CuePadMs` for wordlist provenance. Plain single-token profanity
+  labels (e.g. `god`, `damn`, `fuck`, `fuck me`) also qualify when the category is
+  `language`; full multi-token dialogue labels still use the `LabelText` path.
 - Anchors are ordered by reference time (deterministic tie-breaks); fewer than the
   configured minimum still runs and records `TotalAnchors`.
 
@@ -443,7 +458,12 @@ fingerprint → `FingerprintMatcher` → shared `OffsetEstimator` / drift / edit
 anchors** (`AnchorExtractor` → `SubtitleAnchorMatcher`; 0 matches and
 `enableTimingOnlyMatching` ⇒ `TimingOnlyMatcher`) → `OffsetEstimator` →
 `ConfidenceModel` → `SynchronizationResult` with `Method = SubtitleAnchors`,
-`ScaleFactor = 1.0`, analyzer settings versions and `AnalyzedAtUtc`. Never writes to
+`ScaleFactor = 1.0`, analyzer settings versions and `AnalyzedAtUtc`; if the label
+path yields no passing model and `TermToken` anchors exist, Wave 6 runs
+`ProfanityTermMatcher` and feeds its matches through the SAME estimator /
+confidence / drift / edition pipeline (`Method = SubtitleAnchors`, diagnostics
+`"evidenceSource":"term-anchors"` + term metrics); a passing label model is
+preferred. Never writes to
 the store (the service persists via `SaveResult`), never mutates the filter document,
 never throws except caller cancellation. `RequiresReview` is true for LowConfidence /
 InsufficientEvidence / PossibleDifferentEdition, a failed holdout gate, or when no
@@ -998,9 +1018,513 @@ benchmark runner) — NEVER in playback (`ApplyForPlayback` never touches audio)
   benchmark results require running `scripts/sync-benchmark.py` against local media.
 - **No live Jellyfin deployment/restart was performed for Wave 5**; the FFmpeg
   adapter was verified with process-level fake scripts, not a live media file.
-- Audio-to-audio fine PCM alignment API is implemented and tested but the provider
+- **Audio-to-audio fine PCM alignment API is implemented and tested but the provider
   uses coarse envelope + parabolic refinement (fingerprint carries no raw PCM to
-  refine against).
+  refine against).**
+- **Profanity-term anchors are lower-confidence evidence.** Every `TermToken`
+  anchor has `LowerConfidence = true`, so `ConfidenceModel` applies its existing
+  `anyLowerConfidenceAnchor` × 0.85 multiplier (ceiling ≈ 0.85 raw 1.0); results
+  therefore carry `RequiresReview = true` with reason `only lower-confidence
+  (non-wordlist) anchors` and stay report-only/approval-gated like other lower
+  confidence evidence. Repeated profanity is disambiguated only by the distinct
+  anchor peak (≥ `minMatchedAnchors`, ≥ 1.5 × second peak outside ±500 ms),
+  refined median ±200 ms, one-cue-per-anchor, chronology, coverage/inlier/holdout
+  gates; adversarial uniform-spacing fixtures fail the peak ratio rather than
+  guessing. Masked tokens resolve only via exact length + fixed letters against the
+  reviewed vocabulary + curated supplement; unresolved tokens use an exact-length
+  wildcard (`[a-z]` per mask character) and a flexible `{k-1,k,k+1}` fallback pass
+  only when the exact pass finds no peak.
+
+## Wave 6 — profanity-term anchors for imported/JCF filters (spec §5)
+
+### Why
+
+JCF/VidAngel imports carry language entries whose labels are single masked
+profanity terms (`G*d`, `Sh*t`, `F*ck`, `*ssh*l*`, `th* h*ll`, …) rather than full
+dialogue lines. Before Wave 6 the text extractor rejected single-token labels
+(min 8 chars / 2 tokens), so only descriptive visual labels became anchors and
+almost none matched subtitle text (live Wake Up Dead Man 2025: 0/114 matched →
+`InsufficientEvidence`). Spec §5 explicitly requires specific profanity terms as
+anchors with repeated-word disambiguation via surrounding timing patterns.
+
+### Mask scheme and `MaskedTokenResolver`
+
+- VidAngel/JCF masks preserve word length: one mask character (`* @ # $ %`) stands
+  for exactly ONE masked letter (`G*d` = God, `Sh*t` = Shit, `B**ch`/`B*tch` =
+  Bitch). Exact-length mask patterns compile a run of `k` masks to `[a-z]{k}`; a
+  second-chance flexible `{k-1,k,k+1}` pass runs only when the exact pass finds no
+  peak and the pass used is recorded in diagnostics (`termMatchPass`).
+- `MaskedTokenResolver.Resolve(token)` intersects the token's exact length + fixed
+  letters with (a) the reviewed `WordlistClassifier.Vocabulary` (new public
+  read-only accessor over the base/reviewed wordlist words; multi-word terms split
+  to words; matching behaviour unchanged) and (b) a minimal curated supplement
+  justified by the host imported-filter token scan: `arse, balls, bloody, boobs,
+  bollocks, bugger, butt, christ, crap, damn, dumb, fag, faggot, god, hell, idiot,
+  jesus, kraut, lord, naked, nigger, nude, nuts, pussy, retard, screw, sex, stupid,
+  the, tits, tit, vagina`. A token with exactly one candidate resolves to that word;
+  several candidates stay an exact-word candidate set capped at 8; none falls back
+  to the exact-length wildcard. Matching compares whole cue tokens for exact
+  equality with a canonical candidate (no stemming, no substring).
+- Diagnostics persist counts only (`termAnchors`, `resolvedTokens`,
+  `unresolvedTokens`, `termMatchPass`, `termPeakSupport`, `termSecondPeakSupport`,
+  `termPeakRatio`, `termSearchRangeMs`, `evidenceSource: "term-anchors"`) — never
+  cue text.
+
+### Catalog of observed masked tokens (host imported/JCF scan)
+
+Read-only scan of the 1,272 imported/JCF filter documents (2,799 documents total)
+under the Jellyfin host's `data/angelfin/filters/*.json`: every `language` entry
+label from entries with `provenance.source == "imported"` was tokenized on
+whitespace/punctuation; tokens containing a mask character `* @ # $ %` were counted.
+396 distinct masked tokens were observed; 105 resolve to canonical words via the
+vocabulary + supplement and 291 fall back to exact-length wildcards. The full
+token → resolved-word map (token:count and resolved canonical word(s)) is the
+documented contract below. Top observed tokens: `g*d` (16,589 → god), `sh*t`
+(16,290 → shit), `d*mn` (6,873 → damn), `h*ll` (6,613 → hell), `*ss` (5,735 → ass),
+`b*tch` (3,170 → bitch), `j*sus` (3,009 → jesus), `chr*st` (1,769 → christ),
+`n*gg*r` (1,245 → nigger), `f*ck` (1,060 → fuck).
+
+### `ProfanityTermMatcher` consensus algorithm
+
+1. `TermToken` anchors (weight 0.6, `LowerConfidence = true`) compile to
+   case-insensitive whole-word patterns over normalized cue text: resolved tokens
+   use exact candidate alternation; unresolved tokens use exact-length wildcards;
+   two-token labels (e.g. `th* h*ll`) require adjacent tokens. Candidate cue indices
+   are capped at 400 per anchor.
+2. Candidate offsets = `cue.StartMs − anchor.ReferenceAnchorMs`, kept inside
+   ±`termAnchorSearchRangeMs` (default 120,000 ms, clamp 10,000..600,000).
+3. Consensus histogram: 100 ms bins with ±1-bin smoothing; support counts DISTINCT
+   anchors (never candidate pairs, so one repeated word cannot inflate the peak).
+   The peak must have support ≥ `minMatchedAnchors` AND ≥ 1.5 × the best bin outside
+   ±500 ms of the peak centre; otherwise a second-chance windowed cluster pass
+   (radius `max(250 ms, 2 × minInlierToleranceMs)`, still requiring ≥
+   `minMatchedAnchors` distinct anchors and ≥ 1.5 × the best raw 100 ms bin outside
+   ±500 ms) handles coarse imported/JCF timing jitter (profanity word inside a 1–6 s
+   mute window / subtitle line). If neither pass qualifies, empty (no guess). The
+   diagnostics `termMatchPass` records `exact`, `cluster-exact`, `flexible` or
+   `cluster-flexible`.
+4. Refine: median of inlier offsets within ±200 ms of the peak bin centre; each
+   anchor picks its closest candidate cue within `max(200 ms, 2 × minInlierToleranceMs)`;
+   one cue per anchor (heavier / earlier anchor wins a shared cue), strictly
+   increasing local times in reference order, duplicate cues across anchors dropped.
+5. Results feed the same `OffsetEstimator` / `ConfidenceModel` / `DriftEstimator` /
+   `EditionChangeDetector` pipeline (`Method = SubtitleAnchors`,
+   `evidenceSource = term-anchors`). A passing label-anchor model is preferred;
+   term anchors run only when the label path yields no passing model, and
+   timing-only remains the last path.
+
+### Adversarial limits
+
+- All `TermToken` anchors are lower-confidence: the existing
+  `anyLowerConfidenceAnchor` × 0.85 multiplier caps confidence at ~0.85 (raw 1.0)
+  and flags `RequiresReview = true` (`only lower-confidence (non-wordlist) anchors`).
+  Observed good Wake-shaped synthetic result: 0.85 confidence, still above the
+  default `minConfidence` 0.80; do not raise `minConfidence` to compensate.
+- Repeated profanity (same term in dozens of cues) is disambiguated by
+  distinct-anchor peak support, the 1.5× second-peak ratio, coverage, inlier and
+  holdout gates. Uniform-spacing fixtures where profanity appears in nearly every
+  cue fail the peak ratio and return empty instead of a high-confidence guess.
+
+### Wave 6 observed token map
+
+| Token | Count | Resolved canonical word(s) |
+|---|---:|---|
+| `g*d` | 16589 | god |
+| `sh*t` | 16290 | shit |
+| `d*mn` | 6873 | damn |
+| `h*ll` | 6613 | hell |
+| `*ss` | 5735 | ass |
+| `b*tch` | 3170 | bitch |
+| `j*sus` | 3009 | jesus |
+| `chr*st` | 1769 | christ |
+| `n*gg*r` | 1245 | nigger |
+| `f*ck` | 1060 | fuck |
+| `b*st*rd` | 908 | bastard |
+| `f*ck*ng` | 888 | fucking |
+| `scr*w` | 671 | screw |
+| `bl**dy` | 610 | bloody |
+| `p*ss` | 474 | piss |
+| `l*rd` | 440 | lord |
+| `p*ssy` | 414 | pussy |
+| `b*lls` | 407 | balls |
+| `g*dd*mn` | 165 | goddamn |
+| `p*ss*d` | 162 | pissed |
+| `th*` | 156 | the |
+| `*h` | 136 | (unresolved → exact-length wildcard) |
+| `st*pid` | 134 | stupid |
+| `b*tt` | 113 | butt |
+| `bug**r` | 108 | bugger |
+| `n*ts` | 107 | nuts |
+| `m*` | 100 | (unresolved → exact-length wildcard) |
+| `p*n*s` | 81 | (unresolved → exact-length wildcard) |
+| `b*llsh*t` | 77 | bullshit |
+| `f*gg*t` | 74 | faggot |
+| `b*ll*cks` | 72 | bollocks |
+| `p*ssed` | 67 | pissed |
+| `*rse` | 66 | arse |
+| `*ssh*l*` | 65 | asshole |
+| `m*th*rf*ck*r` | 64 | motherfucker |
+| `f*ck*d` | 59 | fucked |
+| `t*ts` | 54 | tits |
+| `t*t` | 51 | tit |
+| `j*p` | 50 | (unresolved → exact-length wildcard) |
+| `f*g` | 48 | fag |
+| `kr*ut` | 48 | kraut |
+| `v*g*n*` | 39 | vagina |
+| `cr*p` | 38 | crap |
+| `j*s*s` | 35 | jesus |
+| `cr*ck*r` | 34 | (unresolved → exact-length wildcard) |
+| `d*mb` | 34 | dumb |
+| `b**bs` | 32 | boobs |
+| `r*t*rd` | 31 | retard |
+| `p*ss*ng` | 28 | pissing |
+| `s*d` | 27 | (unresolved → exact-length wildcard) |
+| `scr*w*d` | 22 | (unresolved → exact-length wildcard) |
+| `sh*tt*` | 22 | shitty |
+| `b*m` | 21 | (unresolved → exact-length wildcard) |
+| `f*ck*n` | 20 | fuckin |
+| `g*sh` | 19 | (unresolved → exact-length wildcard) |
+| `p*ll*ck` | 19 | (unresolved → exact-length wildcard) |
+| `sk*nk` | 19 | (unresolved → exact-length wildcard) |
+| `m*th*rf*ck*rs` | 18 | motherfuckers |
+| `n*gr*` | 18 | (unresolved → exact-length wildcard) |
+| `n*t` | 18 | (unresolved → exact-length wildcard) |
+| `b**b` | 17 | (unresolved → exact-length wildcard) |
+| `b*tch*s` | 17 | bitches |
+| `f*ck*r` | 17 | fucker |
+| `b*ll` | 16 | (unresolved → exact-length wildcard) |
+| `f*rt` | 16 | (unresolved → exact-length wildcard) |
+| `*ssh*l*s` | 15 | assholes |
+| `n*ppl*s` | 15 | (unresolved → exact-length wildcard) |
+| `n*ppl*` | 14 | (unresolved → exact-length wildcard) |
+| `*p` | 13 | (unresolved → exact-length wildcard) |
+| `*ss*s` | 13 | asses |
+| `m*th*rf*ck*ng` | 13 | motherfucking |
+| `b*st*rds` | 12 | bastards |
+| `d*ke` | 12 | (unresolved → exact-length wildcard) |
+| `do*che` | 12 | douche |
+| `g**k` | 12 | (unresolved → exact-length wildcard) |
+| `bl*m*y` | 11 | (unresolved → exact-length wildcard) |
+| `f*cks` | 11 | fucks |
+| `k*ke` | 11 | (unresolved → exact-length wildcard) |
+| `p*ck*r` | 11 | (unresolved → exact-length wildcard) |
+| `s*ck` | 11 | (unresolved → exact-length wildcard) |
+| `b*tthead` | 10 | (unresolved → exact-length wildcard) |
+| `fr*tz` | 10 | (unresolved → exact-length wildcard) |
+| `p*ss*` | 10 | pussy |
+| `w*p` | 10 | (unresolved → exact-length wildcard) |
+| `bl**d*` | 9 | bloody |
+| `f*ckb**` | 9 | fuckboy |
+| `t*st*cl*s` | 9 | (unresolved → exact-length wildcard) |
+| `*n*s` | 8 | (unresolved → exact-length wildcard) |
+| `all*h` | 8 | (unresolved → exact-length wildcard) |
+| `cr*k*y` | 8 | (unresolved → exact-length wildcard) |
+| `f*ck*rs` | 8 | fuckers |
+| `f*ggot` | 8 | faggot |
+| `g*dd*mm*t` | 8 | goddammit |
+| `h**` | 8 | (unresolved → exact-length wildcard) |
+| `qu**r` | 8 | (unresolved → exact-length wildcard) |
+| `t*st*cl*` | 8 | (unresolved → exact-length wildcard) |
+| `w*tback` | 8 | (unresolved → exact-length wildcard) |
+| `d*mm*t` | 7 | dammit |
+| `gu*n**` | 7 | (unresolved → exact-length wildcard) |
+| `j*w` | 7 | (unresolved → exact-length wildcard) |
+| `b*gg*r` | 6 | bugger |
+| `ch*nk` | 6 | (unresolved → exact-length wildcard) |
+| `h*m*` | 6 | (unresolved → exact-length wildcard) |
+| `p*ssing` | 6 | pissing |
+| `scr*t*m` | 6 | (unresolved → exact-length wildcard) |
+| `v*g*na` | 6 | vagina |
+| `b**n*r` | 5 | (unresolved → exact-length wildcard) |
+| `b*gg*rs` | 5 | (unresolved → exact-length wildcard) |
+| `c**n` | 5 | (unresolved → exact-length wildcard) |
+| `ch*n*m*n` | 5 | (unresolved → exact-length wildcard) |
+| `d*g*` | 5 | (unresolved → exact-length wildcard) |
+| `g**ks` | 5 | (unresolved → exact-length wildcard) |
+| `h*n` | 5 | (unresolved → exact-length wildcard) |
+| `j*nk` | 5 | (unresolved → exact-length wildcard) |
+| `m*ck` | 5 | (unresolved → exact-length wildcard) |
+| `n*ncy` | 5 | (unresolved → exact-length wildcard) |
+| `p*ss*s` | 5 | pisses |
+| `r*t*rded` | 5 | (unresolved → exact-length wildcard) |
+| `s*v*g*` | 5 | (unresolved → exact-length wildcard) |
+| `sl*pe` | 5 | (unresolved → exact-length wildcard) |
+| `***` | 4 | ass, fag, god, sex, son, the, tit |
+| `an*s` | 4 | (unresolved → exact-length wildcard) |
+| `b**b**s` | 4 | (unresolved → exact-length wildcard) |
+| `b*sh` | 4 | (unresolved → exact-length wildcard) |
+| `f*cking` | 4 | fucking |
+| `j*rry` | 4 | (unresolved → exact-length wildcard) |
+| `n*ts*ck` | 4 | (unresolved → exact-length wildcard) |
+| `p*sses` | 4 | pisses |
+| `q***r` | 4 | (unresolved → exact-length wildcard) |
+| `r*t*rt*d` | 4 | (unresolved → exact-length wildcard) |
+| `scr*w*ng` | 4 | (unresolved → exact-length wildcard) |
+| `sh*tb*g` | 4 | (unresolved → exact-length wildcard) |
+| `sh*tl*ss` | 4 | (unresolved → exact-length wildcard) |
+| `sh*ts` | 4 | shits |
+| `sl*p*` | 4 | (unresolved → exact-length wildcard) |
+| `sp**k` | 4 | (unresolved → exact-length wildcard) |
+| `st*p*d` | 4 | stupid |
+| `t*rd` | 4 | (unresolved → exact-length wildcard) |
+| `w*ll` | 4 | (unresolved → exact-length wildcard) |
+| `wh*t*y` | 4 | (unresolved → exact-length wildcard) |
+| `*d**t` | 3 | idiot |
+| `*n` | 3 | (unresolved → exact-length wildcard) |
+| `*nj*n` | 3 | (unresolved → exact-length wildcard) |
+| `b**ty` | 3 | (unresolved → exact-length wildcard) |
+| `b*ch*` | 3 | (unresolved → exact-length wildcard) |
+| `br**st` | 3 | (unresolved → exact-length wildcard) |
+| `d*g*s` | 3 | (unresolved → exact-length wildcard) |
+| `d*k*` | 3 | (unresolved → exact-length wildcard) |
+| `d*mnit` | 3 | damnit |
+| `d*psh*t` | 3 | dipshit |
+| `dyk*` | 3 | (unresolved → exact-length wildcard) |
+| `f**ry` | 3 | (unresolved → exact-length wildcard) |
+| `g**d` | 3 | (unresolved → exact-length wildcard) |
+| `gr*ng*` | 3 | (unresolved → exact-length wildcard) |
+| `inj*n` | 3 | (unresolved → exact-length wildcard) |
+| `iv*n` | 3 | (unresolved → exact-length wildcard) |
+| `k*k*` | 3 | (unresolved → exact-length wildcard) |
+| `m*therf*dger` | 3 | (unresolved → exact-length wildcard) |
+| `n*gg*rs` | 3 | (unresolved → exact-length wildcard) |
+| `n*nc*` | 3 | (unresolved → exact-length wildcard) |
+| `ohmyg*d` | 3 | (unresolved → exact-length wildcard) |
+| `p**p` | 3 | (unresolved → exact-length wildcard) |
+| `p*b*s` | 3 | (unresolved → exact-length wildcard) |
+| `p*ck*rw**d` | 3 | (unresolved → exact-length wildcard) |
+| `p*cker` | 3 | (unresolved → exact-length wildcard) |
+| `r*dsk*n` | 3 | (unresolved → exact-length wildcard) |
+| `r*ssk*` | 3 | (unresolved → exact-length wildcard) |
+| `r*t*rd*d` | 3 | (unresolved → exact-length wildcard) |
+| `r*tard` | 3 | retard |
+| `s*cks` | 3 | (unresolved → exact-length wildcard) |
+| `sh*th*l*` | 3 | shithole |
+| `sh*tt*ng` | 3 | shitting |
+| `sm*rt*ss` | 3 | smartass |
+| `sq**w` | 3 | (unresolved → exact-length wildcard) |
+| `t*ss*r` | 3 | (unresolved → exact-length wildcard) |
+| `t*tty` | 3 | (unresolved → exact-length wildcard) |
+| `th*nk` | 3 | (unresolved → exact-length wildcard) |
+| `tr*nny` | 3 | (unresolved → exact-length wildcard) |
+| `tr*sh` | 3 | (unresolved → exact-length wildcard) |
+| `wh*t*` | 3 | (unresolved → exact-length wildcard) |
+| `*rs*h*l*` | 2 | (unresolved → exact-length wildcard) |
+| `b*ddy` | 2 | (unresolved → exact-length wildcard) |
+| `b*ff*ng` | 2 | (unresolved → exact-length wildcard) |
+| `b*ttocks` | 2 | (unresolved → exact-length wildcard) |
+| `bl*mey` | 2 | (unresolved → exact-length wildcard) |
+| `br**sts` | 2 | (unresolved → exact-length wildcard) |
+| `bullsh*t` | 2 | bullshit |
+| `c*br*n` | 2 | (unresolved → exact-length wildcard) |
+| `c*brón` | 2 | (unresolved → exact-length wildcard) |
+| `d*ng` | 2 | (unresolved → exact-length wildcard) |
+| `d*nk` | 2 | (unresolved → exact-length wildcard) |
+| `d*rk` | 2 | (unresolved → exact-length wildcard) |
+| `f**l` | 2 | (unresolved → exact-length wildcard) |
+| `f*ck*bl*` | 2 | (unresolved → exact-length wildcard) |
+| `f*ckin` | 2 | fuckin |
+| `f*nny` | 2 | (unresolved → exact-length wildcard) |
+| `g**mb*h` | 2 | (unresolved → exact-length wildcard) |
+| `g**n**` | 2 | (unresolved → exact-length wildcard) |
+| `g**z` | 2 | (unresolved → exact-length wildcard) |
+| `g*dd*mn*d` | 2 | goddamned |
+| `h*m` | 2 | (unresolved → exact-length wildcard) |
+| `h*mo` | 2 | (unresolved → exact-length wildcard) |
+| `h*nky` | 2 | (unresolved → exact-length wildcard) |
+| `h*rs*sh*t` | 2 | (unresolved → exact-length wildcard) |
+| `j**z` | 2 | (unresolved → exact-length wildcard) |
+| `j*gs` | 2 | (unresolved → exact-length wildcard) |
+| `j*ws` | 2 | (unresolved → exact-length wildcard) |
+| `l*mey` | 2 | (unresolved → exact-length wildcard) |
+| `l*rdy` | 2 | (unresolved → exact-length wildcard) |
+| `m*ng*l**d` | 2 | (unresolved → exact-length wildcard) |
+| `n*ds` | 2 | (unresolved → exact-length wildcard) |
+| `n*p` | 2 | (unresolved → exact-length wildcard) |
+| `p**f` | 2 | (unresolved → exact-length wildcard) |
+| `p**ft*` | 2 | (unresolved → exact-length wildcard) |
+| `p*ck*rwood` | 2 | (unresolved → exact-length wildcard) |
+| `p*l*ck` | 2 | (unresolved → exact-length wildcard) |
+| `p*ss*nt` | 2 | pissant |
+| `s*cker` | 2 | (unresolved → exact-length wildcard) |
+| `sh*th**d` | 2 | shithead |
+| `sp*c` | 2 | (unresolved → exact-length wildcard) |
+| `t*sh` | 2 | (unresolved → exact-length wildcard) |
+| `t*st*cles` | 2 | (unresolved → exact-length wildcard) |
+| `t*tt**s` | 2 | (unresolved → exact-length wildcard) |
+| `t*tties` | 2 | (unresolved → exact-length wildcard) |
+| `v*gin*` | 2 | vagina |
+| `w*g` | 2 | (unresolved → exact-length wildcard) |
+| `w*ng*r` | 2 | (unresolved → exact-length wildcard) |
+| `wh*r*` | 2 | (unresolved → exact-length wildcard) |
+| `y*ll*w` | 2 | (unresolved → exact-length wildcard) |
+| `*f` | 1 | of |
+| `*n*l` | 1 | (unresolved → exact-length wildcard) |
+| `*nd**n` | 1 | (unresolved → exact-length wildcard) |
+| `*r` | 1 | (unresolved → exact-length wildcard) |
+| `*r**nt*l` | 1 | (unresolved → exact-length wildcard) |
+| `*rs*` | 1 | arse |
+| `*rs*h*l*s` | 1 | (unresolved → exact-length wildcard) |
+| `*sshole` | 1 | asshole |
+| `*ssholes` | 1 | assholes |
+| `*v*r` | 1 | (unresolved → exact-length wildcard) |
+| `an*l` | 1 | (unresolved → exact-length wildcard) |
+| `b**by` | 1 | (unresolved → exact-length wildcard) |
+| `b*gg*r*d` | 1 | (unresolved → exact-length wildcard) |
+| `b*h*nd` | 1 | (unresolved → exact-length wildcard) |
+| `b*ll*nd` | 1 | (unresolved → exact-length wildcard) |
+| `b*llb*g` | 1 | (unresolved → exact-length wildcard) |
+| `b*lls*ck` | 1 | (unresolved → exact-length wildcard) |
+| `b*mf*ck` | 1 | (unresolved → exact-length wildcard) |
+| `b*ne` | 1 | (unresolved → exact-length wildcard) |
+| `b*ns` | 1 | (unresolved → exact-length wildcard) |
+| `b*tch*ng` | 1 | bitching |
+| `b*ttcrack` | 1 | (unresolved → exact-length wildcard) |
+| `b*ttheads` | 1 | (unresolved → exact-length wildcard) |
+| `b*ttmuncher` | 1 | (unresolved → exact-length wildcard) |
+| `b*y` | 1 | (unresolved → exact-length wildcard) |
+| `b*z*ack` | 1 | (unresolved → exact-length wildcard) |
+| `bl*ck**` | 1 | (unresolved → exact-length wildcard) |
+| `bl*k*y` | 1 | (unresolved → exact-length wildcard) |
+| `br**d` | 1 | (unresolved → exact-length wildcard) |
+| `c**l**` | 1 | (unresolved → exact-length wildcard) |
+| `c**ns` | 1 | (unresolved → exact-length wildcard) |
+| `c**z` | 1 | (unresolved → exact-length wildcard) |
+| `c**z*` | 1 | (unresolved → exact-length wildcard) |
+| `c*cky` | 1 | (unresolved → exact-length wildcard) |
+| `ch*d*` | 1 | (unresolved → exact-length wildcard) |
+| `ch*nks` | 1 | (unresolved → exact-length wildcard) |
+| `chr*stsake` | 1 | (unresolved → exact-length wildcard) |
+| `cl*st*rf*ck` | 1 | clusterfuck |
+| `cl*t*r*s` | 1 | (unresolved → exact-length wildcard) |
+| `cr*cker` | 1 | (unresolved → exact-length wildcard) |
+| `cr*ckp*t` | 1 | (unresolved → exact-length wildcard) |
+| `d*ck` | 1 | dick |
+| `d*cky` | 1 | (unresolved → exact-length wildcard) |
+| `d*g` | 1 | (unresolved → exact-length wildcard) |
+| `d*go` | 1 | (unresolved → exact-length wildcard) |
+| `d*mn*d` | 1 | damned |
+| `d*mn*d*st` | 1 | (unresolved → exact-length wildcard) |
+| `d*ng*` | 1 | (unresolved → exact-length wildcard) |
+| `d*rk**s` | 1 | (unresolved → exact-length wildcard) |
+| `d*uch*` | 1 | douche |
+| `do*ch*` | 1 | douche |
+| `do*chebag` | 1 | douchebag |
+| `f*ck*n'` | 1 | fuckin |
+| `f*ckl**d` | 1 | (unresolved → exact-length wildcard) |
+| `f*ckn*gg*t` | 1 | (unresolved → exact-length wildcard) |
+| `f*ckw*ds` | 1 | (unresolved → exact-length wildcard) |
+| `f*ggy` | 1 | (unresolved → exact-length wildcard) |
+| `f*gs` | 1 | (unresolved → exact-length wildcard) |
+| `f*nt*st*c` | 1 | (unresolved → exact-length wildcard) |
+| `f*r*sk*n` | 1 | (unresolved → exact-length wildcard) |
+| `fr**kin'` | 1 | (unresolved → exact-length wildcard) |
+| `fr**king` | 1 | (unresolved → exact-length wildcard) |
+| `fr**t` | 1 | (unresolved → exact-length wildcard) |
+| `g**nea` | 1 | (unresolved → exact-length wildcard) |
+| `g*nz*` | 1 | (unresolved → exact-length wildcard) |
+| `g*p` | 1 | (unresolved → exact-length wildcard) |
+| `g*pp*` | 1 | (unresolved → exact-length wildcard) |
+| `g*pp*d` | 1 | (unresolved → exact-length wildcard) |
+| `g*rry` | 1 | (unresolved → exact-length wildcard) |
+| `g*y` | 1 | (unresolved → exact-length wildcard) |
+| `gl*d` | 1 | (unresolved → exact-length wildcard) |
+| `h*ck` | 1 | (unresolved → exact-length wildcard) |
+| `h*lf` | 1 | half |
+| `h*nd` | 1 | (unresolved → exact-length wildcard) |
+| `h*nk*y` | 1 | (unresolved → exact-length wildcard) |
+| `h*nkey` | 1 | (unresolved → exact-length wildcard) |
+| `h*ssy` | 1 | (unresolved → exact-length wildcard) |
+| `holysh*t` | 1 | (unresolved → exact-length wildcard) |
+| `id**t` | 1 | idiot |
+| `ins*ne` | 1 | (unresolved → exact-length wildcard) |
+| `j*ck*ss` | 1 | jackass |
+| `j*rk` | 1 | (unresolved → exact-length wildcard) |
+| `j*rk*ff` | 1 | (unresolved → exact-length wildcard) |
+| `j*z` | 1 | (unresolved → exact-length wildcard) |
+| `je*ks` | 1 | (unresolved → exact-length wildcard) |
+| `kn*b` | 1 | (unresolved → exact-length wildcard) |
+| `kr**t` | 1 | kraut |
+| `kr**ts` | 1 | (unresolved → exact-length wildcard) |
+| `l**ns` | 1 | (unresolved → exact-length wildcard) |
+| `l*m*y` | 1 | (unresolved → exact-length wildcard) |
+| `l*ng` | 1 | (unresolved → exact-length wildcard) |
+| `l*sb*` | 1 | (unresolved → exact-length wildcard) |
+| `l*sb**n` | 1 | (unresolved → exact-length wildcard) |
+| `m*f*ck*` | 1 | (unresolved → exact-length wildcard) |
+| `m*nc*r` | 1 | (unresolved → exact-length wildcard) |
+| `m*rv*ll**s` | 1 | (unresolved → exact-length wildcard) |
+| `motherf*cker` | 1 | motherfucker |
+| `mul*gn*n` | 1 | (unresolved → exact-length wildcard) |
+| `n*` | 1 | (unresolved → exact-length wildcard) |
+| `n*gget` | 1 | (unresolved → exact-length wildcard) |
+| `n*gro` | 1 | (unresolved → exact-length wildcard) |
+| `n*mn*ts` | 1 | (unresolved → exact-length wildcard) |
+| `n*rd` | 1 | (unresolved → exact-length wildcard) |
+| `n*rm*l` | 1 | (unresolved → exact-length wildcard) |
+| `p**ft*r` | 1 | (unresolved → exact-length wildcard) |
+| `p**per` | 1 | (unresolved → exact-length wildcard) |
+| `p**v*d` | 1 | (unresolved → exact-length wildcard) |
+| `p*ck*n*nny` | 1 | (unresolved → exact-length wildcard) |
+| `p*ck*n*nnys` | 1 | (unresolved → exact-length wildcard) |
+| `p*k*y` | 1 | (unresolved → exact-length wildcard) |
+| `p*n*s*s` | 1 | (unresolved → exact-length wildcard) |
+| `p*ss**s` | 1 | pissers |
+| `p*ss*r` | 1 | pisser |
+| `p*zzl*` | 1 | (unresolved → exact-length wildcard) |
+| `ph*ll*s` | 1 | (unresolved → exact-length wildcard) |
+| `ph*llus` | 1 | (unresolved → exact-length wildcard) |
+| `pr*ck` | 1 | prick |
+| `q**er` | 1 | (unresolved → exact-length wildcard) |
+| `r**s*ng` | 1 | (unresolved → exact-length wildcard) |
+| `r*dskins` | 1 | (unresolved → exact-length wildcard) |
+| `r*g*rdl*ss` | 1 | (unresolved → exact-length wildcard) |
+| `r*gh**d` | 1 | (unresolved → exact-length wildcard) |
+| `r*ght` | 1 | (unresolved → exact-length wildcard) |
+| `r*sky` | 1 | (unresolved → exact-length wildcard) |
+| `r*tarded` | 1 | (unresolved → exact-length wildcard) |
+| `r*tards` | 1 | (unresolved → exact-length wildcard) |
+| `s*ckers` | 1 | (unresolved → exact-length wildcard) |
+| `s*ns` | 1 | (unresolved → exact-length wildcard) |
+| `s*v*g*s` | 1 | (unresolved → exact-length wildcard) |
+| `sc*w` | 1 | (unresolved → exact-length wildcard) |
+| `schm*ckl*` | 1 | (unresolved → exact-length wildcard) |
+| `schv*rtz*` | 1 | (unresolved → exact-length wildcard) |
+| `scr*wed` | 1 | (unresolved → exact-length wildcard) |
+| `sh*g` | 1 | (unresolved → exact-length wildcard) |
+| `sh*st*r` | 1 | (unresolved → exact-length wildcard) |
+| `sh*t*n` | 1 | (unresolved → exact-length wildcard) |
+| `sh*th**s*` | 1 | (unresolved → exact-length wildcard) |
+| `sh*th*nd` | 1 | (unresolved → exact-length wildcard) |
+| `sh*tl**d` | 1 | (unresolved → exact-length wildcard) |
+| `sh*tsh*w` | 1 | (unresolved → exact-length wildcard) |
+| `sh*tt*st` | 1 | (unresolved → exact-length wildcard) |
+| `shm*gg*r` | 1 | (unresolved → exact-length wildcard) |
+| `sl*t` | 1 | (unresolved → exact-length wildcard) |
+| `sn*tch` | 1 | (unresolved → exact-length wildcard) |
+| `snakeb*lls` | 1 | (unresolved → exact-length wildcard) |
+| `sp*ck` | 1 | (unresolved → exact-length wildcard) |
+| `sp*cks` | 1 | (unresolved → exact-length wildcard) |
+| `sq**ds` | 1 | (unresolved → exact-length wildcard) |
+| `sq*aw` | 1 | (unresolved → exact-length wildcard) |
+| `squ*w` | 1 | (unresolved → exact-length wildcard) |
+| `st*nking` | 1 | (unresolved → exact-length wildcard) |
+| `t**t` | 1 | (unresolved → exact-length wildcard) |
+| `t*dg*r` | 1 | (unresolved → exact-length wildcard) |
+| `t*n` | 1 | (unresolved → exact-length wildcard) |
+| `t*rr*f**d` | 1 | (unresolved → exact-length wildcard) |
+| `t*st*cular` | 1 | (unresolved → exact-length wildcard) |
+| `t*st*s` | 1 | (unresolved → exact-length wildcard) |
+| `t*tt*` | 1 | (unresolved → exact-length wildcard) |
+| `th*s*` | 1 | (unresolved → exact-length wildcard) |
+| `th*t` | 1 | (unresolved → exact-length wildcard) |
+| `v*g` | 1 | (unresolved → exact-length wildcard) |
+| `v*g*nal` | 1 | (unresolved → exact-length wildcard) |
+| `v*gina` | 1 | vagina |
+| `v*lv*` | 1 | (unresolved → exact-length wildcard) |
+| `w*lly` | 1 | (unresolved → exact-length wildcard) |
+| `y**` | 1 | (unresolved → exact-length wildcard) |
+| `y*d` | 1 | (unresolved → exact-length wildcard) |
 
 ## Wave 1 scope vs remaining phases
 

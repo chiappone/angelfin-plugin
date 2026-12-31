@@ -79,6 +79,32 @@ internal static class SyntheticFilterAndSubs
         Provenance = new ProvenanceInfo { Source = source, Reviewed = false }
     };
 
+    /// <summary>Wave 6: imported/JCF language entry with a masked term label.</summary>
+    public static FilterEntry ImportedLanguageEntry(long startMs, string label, long endMs = 0) => new()
+    {
+        StartMs = startMs,
+        EndMs = endMs > 0 ? endMs : startMs + 1_000,
+        RecommendedAction = "mute",
+        Category = "language",
+        Subcategory = "profanity",
+        Severity = 4,
+        Label = label,
+        Provenance = new ProvenanceInfo { Source = "imported", Reviewed = false }
+    };
+
+    /// <summary>Wave 6: imported descriptive non-language label (visual description).</summary>
+    public static FilterEntry ImportedDescriptionEntry(long startMs, string label) => new()
+    {
+        StartMs = startMs,
+        EndMs = startMs + CueDurationMs,
+        RecommendedAction = "skip",
+        Category = "violence",
+        Subcategory = "violence",
+        Severity = 3,
+        Label = label,
+        Provenance = new ProvenanceInfo { Source = "imported", Reviewed = false }
+    };
+
     public static FilterDocument Filter(IEnumerable<FilterEntry> entries, string filterId = "flt_sync_synth") => new()
     {
         SchemaVersion = 1,

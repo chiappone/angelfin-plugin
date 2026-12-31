@@ -153,6 +153,9 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         [JsonPropertyName("fingerprintMinMatchedAnchors")]
         public int? FingerprintMinMatchedAnchors { get; set; }
 
+        [JsonPropertyName("termAnchorSearchRangeMs")]
+        public long? TermAnchorSearchRangeMs { get; set; }
+
         [JsonPropertyName("ffmpegPath")]
         public string? FfmpegPath { get; set; }
 
@@ -665,6 +668,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 if (patch.DriftSnapTolerance is double driftSnapTolerance) settings.DriftSnapTolerance = driftSnapTolerance;
                 if (patch.TimingOnlyMaxConfidence is double timingOnlyMaxConfidence) settings.TimingOnlyMaxConfidence = timingOnlyMaxConfidence;
                 if (patch.FingerprintMinMatchedAnchors is int fingerprintMinMatchedAnchors) settings.FingerprintMinMatchedAnchors = fingerprintMinMatchedAnchors;
+                if (patch.TermAnchorSearchRangeMs is long termAnchorSearchRangeMs) settings.TermAnchorSearchRangeMs = termAnchorSearchRangeMs;
                 if (patch.FfmpegPath is not null) settings.FfmpegPath = patch.FfmpegPath;
                 if (patch.AudioMinConfidence is double audioMinConfidence) settings.AudioMinConfidence = audioMinConfidence;
                 if (patch.AudioWindowCount is int audioWindowCount) settings.AudioWindowCount = audioWindowCount;
@@ -1865,6 +1869,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                 patch.DriftSnapTolerance = Double("driftSnapTolerance");
                 patch.TimingOnlyMaxConfidence = Double("timingOnlyMaxConfidence");
                 patch.FingerprintMinMatchedAnchors = Int("fingerprintMinMatchedAnchors");
+                patch.TermAnchorSearchRangeMs = Long("termAnchorSearchRangeMs");
                 var rawFfmpegPath = form["ffmpegPath"].ToString();
                 patch.FfmpegPath = string.IsNullOrEmpty(rawFfmpegPath) ? null : rawFfmpegPath;
                 patch.AudioMinConfidence = Double("audioMinConfidence");

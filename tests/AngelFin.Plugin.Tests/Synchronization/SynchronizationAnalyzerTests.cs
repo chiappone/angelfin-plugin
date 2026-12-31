@@ -409,4 +409,141 @@ public sealed class SynchronizationAnalyzerTests
         Assert.Equal(originalSnapshot, afterSnapshot);
         Assert.Equal("flt_sync_synth", timeline.FilterId);
     }
+
+    private static readonly string[] WakeMaskedLabels =
+    {
+        "G*d", "Sh*t", "d*mn", "h*ll", "*ss", "b*tch", "j*sus", "chr*st", "f*ck", "b*st*rd"
+    };
+
+    private static readonly Dictionary<string, string> WakePlainWords =
+        new(System.StringComparer.OrdinalIgnoreCase)
+    {
+        ["G*d"] = "god",
+        ["Sh*t"] = "shit",
+        ["d*mn"] = "damn",
+        ["h*ll"] = "hell",
+        ["*ss"] = "ass",
+        ["b*tch"] = "bitch",
+        ["j*sus"] = "jesus",
+        ["chr*st"] = "christ",
+        ["f*ck"] = "fuck",
+        ["b*st*rd"] = "bastard"
+    };
+
+    private static FilterDocument WakeShapeTimeline()
+    {
+        var starts = SyntheticFilterAndSubs.BuildReferenceStarts(15, 180_000, 6_800_000);
+        var entries = new List<FilterEntry>();
+        for (var i = 0; i < starts.Length; i++)
+        {
+            entries.Add(SyntheticFilterAndSubs.ImportedLanguageEntry(
+                starts[i], WakeMaskedLabels[i % WakeMaskedLabels.Length]));
+        }
+
+        // Imported descriptive visual labels (match no subtitle cue).
+        for (var i = 0; i < 10; i++)
+        {
+            entries.Add(SyntheticFilterAndSubs.ImportedDescriptionEntry(
+                250_000 + i * 600_000, $"A man punches another man in the face x{i}"));
+        }
+
+        return SyntheticFilterAndSubs.Filter(entries, filterId: "flt_a6k496fdp28bcye5st23ejyd");
+    }
+
+    private static List<SubtitleCue> WakeShapeProfanityCues(long offsetMs)
+    {
+        var timeline = WakeShapeTimeline();
+        var anchors = AnchorExtractor.Extract(timeline)
+            .Where(a => a.Kind == AnchorKind.TermToken)
+            .ToList();
+        var cues = new List<SubtitleCue>();
+        var index = 1;
+        foreach (var anchor in anchors)
+        {
+            var word = WakePlainWords[anchor.MatchForm];
+            var start = anchor.ReferenceAnchorMs + offsetMs;
+            cues.Add(new SubtitleCue(index, start, start + 1_500, $"we say {word} again"));
+            index++;
+        }
+
+        cues.Sort(static (a, b) => a.StartMs.CompareTo(b.StartMs));
+        for (var i = 0; i < cues.Count; i++)
+        {
+            cues[i] = cues[i] with { Index = i + 1 };
+        }
+
+        return cues;
+    }
+
+    [Fact]
+    public void WakeShape_ImportedMaskedProfanityTerms_ConstantOffset_WithTermEvidence()
+    {
+        var timeline = WakeShapeTimeline();
+        var cues = WakeShapeProfanityCues(2_400);
+
+        var outcome = SyntheticFilterAndSubs.Analyze(timeline, cues);
+
+        Assert.Null(outcome.Error);
+        Assert.Equal(SynchronizationState.ConstantOffset, outcome.Result.Status);
+        Assert.Equal(SynchronizationMethod.SubtitleAnchors, outcome.Result.Method);
+        Assert.InRange(outcome.Result.OffsetMs, 2_399, 2_401);
+        Assert.Equal(15, outcome.Result.MatchedAnchors);
+        Assert.Equal(15, outcome.Result.TotalAnchors);
+        Assert.True(outcome.Result.Confidence >= 0.80 && outcome.Result.Confidence <= 0.86);
+        Assert.Contains("\"evidenceSource\":\"term-anchors\"", outcome.Result.DiagnosticsJson);
+        Assert.Contains("\"termPeakSupport\":15", outcome.Result.DiagnosticsJson);
+        Assert.Contains("\"termPeakRatio\":", outcome.Result.DiagnosticsJson);
+        Assert.Contains("\"termSearchRangeMs\":120000", outcome.Result.DiagnosticsJson);
+        Assert.Contains("\"resolvedTokens\":", outcome.Result.DiagnosticsJson);
+        Assert.True(outcome.Result.RequiresReview);
+        Assert.Contains("lower-confidence", outcome.Result.ReviewReason);
+    }
+
+    [Fact]
+    public void WakeShape_UnrelatedCues_InsufficientEvidence()
+    {
+        var timeline = WakeShapeTimeline();
+        var cues = new List<SubtitleCue>();
+        for (var i = 0; i < 12; i++)
+        {
+            var start = 200_000 + i * 500_000;
+            cues.Add(new SubtitleCue(i + 1, start, start + 1_500, $"the weather is pleasant today x{i}"));
+        }
+
+        var outcome = SyntheticFilterAndSubs.Analyze(timeline, cues);
+
+        Assert.Equal(SynchronizationState.InsufficientEvidence, outcome.Result.Status);
+        Assert.True(outcome.Result.RequiresReview);
+    }
+
+    [Fact]
+    public void LabelPathPasses_PreferredOverTermAnchors()
+    {
+        var starts = SyntheticFilterAndSubs.BuildReferenceStarts(15, 120_000, 6_800_000);
+        var entries = new List<FilterEntry>();
+        var cues = new List<SubtitleCue>();
+        var cueIndex = 1;
+        for (var i = 0; i < starts.Length; i++)
+        {
+            entries.Add(SyntheticFilterAndSubs.WordlistEntry(starts[i], SyntheticFilterAndSubs.LabelFor(i)));
+            var local = starts[i] + 2_400;
+            cues.Add(new SubtitleCue(cueIndex, local, local + 1_500, SyntheticFilterAndSubs.LabelFor(i)));
+            cueIndex++;
+            entries.Add(SyntheticFilterAndSubs.ImportedLanguageEntry(starts[i], "G*d"));
+        }
+
+        var timeline = SyntheticFilterAndSubs.Filter(entries);
+        cues.Sort(static (a, b) => a.StartMs.CompareTo(b.StartMs));
+        for (var i = 0; i < cues.Count; i++)
+        {
+            cues[i] = cues[i] with { Index = i + 1 };
+        }
+
+        var outcome = SyntheticFilterAndSubs.Analyze(timeline, cues);
+
+        Assert.Equal(SynchronizationState.ConstantOffset, outcome.Result.Status);
+        Assert.Equal(15, outcome.Result.MatchedAnchors);
+        Assert.Equal(15, outcome.Result.TotalAnchors);
+        Assert.DoesNotContain("\"evidenceSource\":\"term-anchors\"", outcome.Result.DiagnosticsJson);
+    }
 }
