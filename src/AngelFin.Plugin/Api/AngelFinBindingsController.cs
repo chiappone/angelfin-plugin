@@ -86,7 +86,10 @@ public sealed class AngelFinBindingsController : ControllerBase
             {
                 RuntimeMs = revision?.EditionRuntimeMs,
                 ItemRuntimeMs = candidate.DetectedRuntimeMs,
-                Label = revision?.EditionLabel
+                Label = revision?.EditionLabel,
+                // PLG-022 revalidation compares edition.tmdbId against the document's
+                // work.tmdbId; omitting it made every user-accepted binding look STALE.
+                TmdbId = candidate.DetectedTmdbId
             }
         });
 

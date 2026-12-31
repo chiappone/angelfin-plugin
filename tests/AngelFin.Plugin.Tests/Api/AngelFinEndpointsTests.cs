@@ -94,6 +94,34 @@ public class AngelFinEndpointsTests : IDisposable
         Assert.Equal(MatchOutcome.Unconfirmed, binding.MatchOutcome); // user-accepted despite mismatch
         Assert.Equal(7_200_000, binding.Edition?.RuntimeMs);
         Assert.Equal(7_200_500, binding.Edition?.ItemRuntimeMs);
+        Assert.Equal("12345", binding.Edition?.TmdbId);
+    }
+
+    [Fact]
+    public void Accept_PersistsDetectedTmdbId_SoBindingRevalidates()
+    {
+        // Regression: AcceptCore used to omit edition.tmdbId, so IsBindingValid's
+        // tmdb comparison (null vs document work.tmdbId) made the accepted binding
+        // look STALE on the very next session and enforcement stayed report-only.
+        SurfaceCandidate();
+        var controller = new AngelFinBindingsController();
+        Assert.IsType<OkObjectResult>(controller.AcceptCore(
+            new AngelFinBindingsController.BindingDecisionRequest(ItemId, "f1")));
+
+        var binding = _bindings.Get(ItemId, "ms-1");
+        Assert.NotNull(binding);
+        Assert.Equal("12345", binding!.Edition?.TmdbId);
+
+        var document = new AngelFin.Plugin.Filters.FilterDocument
+        {
+            SchemaVersion = 1,
+            FilterId = "f1",
+            RevisionId = "rev-1",
+            Work = new AngelFin.Plugin.Filters.WorkInfo { TmdbId = 12345, Title = "Test Movie", Year = 2026 },
+            Edition = new AngelFin.Plugin.Filters.EditionInfo { Name = "theatrical", RuntimeMs = 7_200_000 }
+        };
+        Assert.True(AngelFin.Plugin.Matching.EditionMatchService.IsBindingValid(
+            binding, document, "12345", 7_200_500));
     }
 
     [Fact]
