@@ -38,4 +38,12 @@ public sealed class FilterEpisode
     [JsonPropertyName("analysis")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FilterAnalysis? Analysis { get; set; }
+
+    /// <summary>
+    /// Optional per-episode timing synchronization fingerprint (same shape as
+    /// movie <c>meta.synchronization</c>). Absent on legacy episode blocks.
+    /// </summary>
+    [JsonPropertyName("synchronization")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FilterSynchronizationFingerprint? Synchronization { get; set; }
 }

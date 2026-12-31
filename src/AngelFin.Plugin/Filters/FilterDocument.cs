@@ -191,6 +191,53 @@ public sealed class FilterMeta
     [JsonPropertyName("analysis")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FilterAnalysis? Analysis { get; set; }
+
+    /// <summary>
+    /// Wave 4: optional lightweight, versioned timing synchronization
+    /// fingerprint (subtitle cue timing patterns: relative deltas and
+    /// durations only — no cue text, paths or media ids). Absent on legacy
+    /// documents; an unknown version/method is treated as absent by
+    /// <c>SynchronizationFingerprintValidator</c>.
+    /// </summary>
+    [JsonPropertyName("synchronization")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FilterSynchronizationFingerprint? Synchronization { get; set; }
+}
+
+/// <summary>
+/// Timing synchronization fingerprint (spec §9): compact relative cue timing
+/// patterns from the reference subtitle track. Contains NO raw subtitle text,
+/// audio samples, video frames or reversible media representation.
+/// </summary>
+public sealed class FilterSynchronizationFingerprint
+{
+    [JsonPropertyName("version")]
+    public int Version { get; set; } = 1;
+
+    [JsonPropertyName("method")]
+    public string Method { get; set; } = "subtitle-timing";
+
+    [JsonPropertyName("sourceRuntimeMs")]
+    public long SourceRuntimeMs { get; set; }
+
+    [JsonPropertyName("sourceFrameRate")]
+    public double? SourceFrameRate { get; set; }
+
+    [JsonPropertyName("windows")]
+    public List<SynchronizationFingerprintWindow> Windows { get; set; } = new();
+}
+
+/// <summary>One fingerprint timing window: cue start deltas and cue durations (ms).</summary>
+public sealed class SynchronizationFingerprintWindow
+{
+    [JsonPropertyName("referenceTimeMs")]
+    public long ReferenceTimeMs { get; set; }
+
+    [JsonPropertyName("cueDeltasMs")]
+    public List<long> CueDeltasMs { get; set; } = new();
+
+    [JsonPropertyName("cueDurationsMs")]
+    public List<long> CueDurationsMs { get; set; } = new();
 }
 
 /// <summary>
