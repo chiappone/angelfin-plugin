@@ -424,6 +424,7 @@ public static class SeriesDraftAssembler
                 },
                 Coverage = draft.Coverage,
                 Analysis = draft.Meta?.Analysis,
+                Synchronization = draft.Meta?.Synchronization,
                 Entries = item.Entries
             });
             draftsInOrder.Add(draft);
@@ -840,6 +841,11 @@ public static class SeriesDraftAssembler
             obj["analysis"] = BuildAnalysisJson(episode.Analysis);
         }
 
+        if (episode.Synchronization is not null)
+        {
+            obj["synchronization"] = BuildSynchronizationJson(episode.Synchronization);
+        }
+
         var entries = new JsonArray();
         foreach (var entry in episode.Entries ?? new List<FilterEntry>())
         {
@@ -882,6 +888,39 @@ public static class SeriesDraftAssembler
             };
         }
 
+        return obj;
+    }
+
+    private static JsonObject BuildSynchronizationJson(FilterSynchronizationFingerprint sync)
+    {
+        var obj = new JsonObject
+        {
+            ["version"] = sync.Version,
+            ["method"] = sync.Method,
+            ["sourceRuntimeMs"] = sync.SourceRuntimeMs
+        };
+        if (sync.SourceFrameRate is double frameRate)
+        {
+            obj["sourceFrameRate"] = frameRate;
+        }
+
+        var windows = new JsonArray();
+        foreach (var window in sync.Windows ?? new List<SynchronizationFingerprintWindow>())
+        {
+            if (window is null)
+            {
+                continue;
+            }
+
+            windows.Add(new JsonObject
+            {
+                ["referenceTimeMs"] = window.ReferenceTimeMs,
+                ["cueDeltasMs"] = JsonSerializer.SerializeToNode(window.CueDeltasMs, NodeJsonOptions),
+                ["cueDurationsMs"] = JsonSerializer.SerializeToNode(window.CueDurationsMs, NodeJsonOptions)
+            });
+        }
+
+        obj["windows"] = windows;
         return obj;
     }
 

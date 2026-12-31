@@ -9,6 +9,7 @@ using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Tests.Generation.GateMatrix;
+using AngelFin.Plugin.Tests.Synchronization;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -939,6 +940,39 @@ public sealed class SeriesDraftAssemblerTests : IDisposable
         Assert.Equal("angelfin-llm-vision", parsed.Meta!.GeneratedBy!.Pipeline);
         Assert.Equal("model-a", parsed.Meta.GeneratedBy.Model);
         Assert.Equal("2026-12-18T12:00:00.0000000+00:00", parsed.Meta.GeneratedBy.GeneratedAt);
+    }
+
+    [Fact]
+    public void EpisodeMetaSynchronization_RidesIntoEpisodeBlock_AndSerializedJson()
+    {
+        var draft = JsonSerializer.Deserialize<FilterDocument>(
+            EpisodeDraft("Pilot", runtimeMs: 3_480_000),
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var fp = FingerprintTestFixtures.ValidFingerprint(runtimeMs: 3_480_000, windowCount: 4);
+        draft.Meta!.Synchronization = fp;
+        var draftPath = WriteJobDraft("job-fp-ep", JsonSerializer.Serialize(draft));
+
+        var batch = SeriesBatch(
+            "batch-fp",
+            [new SeriesBatchEpisode("item-ep1", 1, 1, "Pilot", "job-fp-ep", Reused: false)]);
+        var job = Job("job-fp-ep", "item-ep1", GenerationJobStatus.Completed, draftPath, FixedNow);
+
+        var result = SeriesDraftAssembler.Assemble(batch, [batch], [job], null, FixedNow);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.NotNull(result.DraftJson);
+        using var doc = JsonDocument.Parse(result.DraftJson!);
+        var episodeJson = doc.RootElement.GetProperty("episodes")[0];
+        Assert.True(episodeJson.TryGetProperty("synchronization", out var syncJson));
+        Assert.Equal(1, syncJson.GetProperty("version").GetInt32());
+        Assert.Equal("subtitle-timing", syncJson.GetProperty("method").GetString());
+        Assert.Equal(3_480_000, syncJson.GetProperty("sourceRuntimeMs").GetInt64());
+        Assert.Equal(4, syncJson.GetProperty("windows").GetArrayLength());
+
+        var parsedEpisode = result.Document!.Episodes![0];
+        Assert.NotNull(parsedEpisode.Synchronization);
+        Assert.Equal(3_480_000, parsedEpisode.Synchronization!.SourceRuntimeMs);
+        Assert.Equal(4, parsedEpisode.Synchronization.Windows.Count);
     }
 
     private static Dictionary<string, object?> Entry(

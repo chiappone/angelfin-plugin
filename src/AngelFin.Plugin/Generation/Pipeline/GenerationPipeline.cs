@@ -14,6 +14,7 @@ using AngelFin.Plugin.Generation.Analysis.Vision;
 using AngelFin.Plugin.Generation.Config;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Generation.Subtitles;
+using AngelFin.Plugin.Synchronization;
 using Microsoft.Extensions.Logging;
 
 namespace AngelFin.Plugin.Generation.Pipeline;
@@ -515,6 +516,11 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 visionDisclosure: DetermineVisionDisclosure(context.WorkingDirectory, normalized))
         };
 
+        // Wave 4: attach a text-free timing fingerprint when the reference
+        // subtitle evidence is valid (quality gate passed AND the 0.97–1.03
+        // runtime-ratio gate). Generator gates failing → omitted silently.
+        doc.Meta!.Synchronization = BuildTimingFingerprint(context, subtitleAnalysis, runtimeMs);
+
         var draftPath = Path.Combine(context.WorkingDirectory, DraftFileName);
         File.WriteAllText(draftPath, JsonSerializer.Serialize(doc, ArtifactJson));
 
@@ -543,6 +549,37 @@ public sealed class GenerationPipeline : IGenerationPipeline
     }
 
     // ---- helpers ----------------------------------------------------------
+
+    private static FilterSynchronizationFingerprint? BuildTimingFingerprint(
+        GenerationStageContext context,
+        SubtitleAnalysis? subtitles,
+        long runtimeMs)
+    {
+        try
+        {
+            if (subtitles is null || !subtitles.ChecksPassed || runtimeMs <= 0)
+            {
+                return null;
+            }
+
+            var cues = ReadArtifact<SubtitleCue[]>(context.WorkingDirectory, "cues.json");
+            if (cues is null || cues.Length == 0)
+            {
+                return null;
+            }
+
+            return TimingFingerprintGenerator.Generate(
+                cues,
+                runtimeMs,
+                sourceFrameRate: null,
+                subtitleRuntimeRatio: subtitles.RuntimeRatio ?? double.NaN);
+        }
+        catch
+        {
+            // Fingerprint attachment is best-effort; never fail draft assembly.
+            return null;
+        }
+    }
 
     private GenerationItemInfo RequireItem(GenerationStageContext context)
     {

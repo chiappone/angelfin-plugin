@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text.Json;
 using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
+using AngelFin.Plugin.Tests.Synchronization;
 using Xunit;
 
 namespace AngelFin.Plugin.Tests.Generation.Runner;
@@ -230,5 +231,48 @@ public sealed class CommunityIngestMapperTests
 
         Assert.False(CommunityIngestMapper.TryBuildSeriesIngestDocument("{\"schemaVersion\":3}", SeriesItem, out _, out var noWorkError));
         Assert.Contains("missing the work object", noWorkError);
+    }
+
+    // ---- Wave 4: synchronization fingerprint carry-through ----------------
+
+    [Fact]
+    public void MovieMapper_CarriesMetaSynchronizationBlockIntoRegistryPayload()
+    {
+        var syncJson = JsonSerializer.Serialize(
+            FingerprintTestFixtures.ValidFingerprint(runtimeMs: 6_241_083));
+        var draft = DraftJson.Replace(
+            "\"entries\":",
+            $"\"meta\":{{\"synchronization\":{syncJson}}},\"entries\":");
+
+        var ok = CommunityIngestMapper.TryBuildIngestDocument(draft, Item, out var json, out var error);
+
+        Assert.True(ok, error);
+        using var doc = JsonDocument.Parse(json);
+        var sync = doc.RootElement.GetProperty("meta").GetProperty("synchronization");
+        Assert.Equal(1, sync.GetProperty("version").GetInt32());
+        Assert.Equal("subtitle-timing", sync.GetProperty("method").GetString());
+        Assert.Equal(6_241_083, sync.GetProperty("sourceRuntimeMs").GetInt64());
+        Assert.Equal(4, sync.GetProperty("windows").GetArrayLength());
+    }
+
+    [Fact]
+    public void SeriesMapper_CarriesEpisodeSynchronizationBlockIntoRegistryPayload()
+    {
+        var syncJson = JsonSerializer.Serialize(
+            FingerprintTestFixtures.ValidFingerprint(runtimeMs: 3_480_000));
+        var draft = SeriesDraftJson.Replace(
+            "\"coverage\":{\"language\":\"complete\"},",
+            $"\"coverage\":{{\"language\":\"complete\"}},\"synchronization\":{syncJson},");
+
+        var ok = CommunityIngestMapper.TryBuildSeriesIngestDocument(
+            draft, SeriesItem, out var json, out var error);
+
+        Assert.True(ok, error);
+        using var doc = JsonDocument.Parse(json);
+        var sync = doc.RootElement.GetProperty("episodes")[0].GetProperty("synchronization");
+        Assert.Equal(1, sync.GetProperty("version").GetInt32());
+        Assert.Equal("subtitle-timing", sync.GetProperty("method").GetString());
+        Assert.Equal(3_480_000, sync.GetProperty("sourceRuntimeMs").GetInt64());
+        Assert.Equal(4, sync.GetProperty("windows").GetArrayLength());
     }
 }
