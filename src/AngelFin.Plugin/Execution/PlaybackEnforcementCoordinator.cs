@@ -469,6 +469,19 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                         snapshot.SessionId, applied.State, applied.Method, applied.OffsetMs, applied.ScaleFactor,
                         applied.Note ?? string.Empty);
                 }
+
+                // Wave 7: when a match has no current analysis result, queue it
+                // for background analysis (cheap; never analyzes inline).
+                try
+                {
+                    _synchronization.TryEnqueueForPlayback(syncContext, timeline, episodeKey, document);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex,
+                        "AngelFin synchronization playback enqueue failed for session {SessionId}",
+                        snapshot.SessionId);
+                }
             }
 
             var filterTitle = episode is not null

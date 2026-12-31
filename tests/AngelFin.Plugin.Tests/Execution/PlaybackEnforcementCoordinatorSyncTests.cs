@@ -268,6 +268,96 @@ public sealed class PlaybackEnforcementCoordinatorSyncTests : IDisposable
         Assert.Contains(7_200_500L, _adapter.Seeks);
     }
 
+    [Fact]
+    public void PlaybackMatch_AutoEnqueuesAnalysis_OnceWhenNoResult()
+    {
+        var queue = new SynchronizationAnalysisQueue(_syncDir);
+        var kicks = 0;
+        var store = new JsonSynchronizationStore(_syncDir, _ => { });
+        var sync = new FilterSynchronizationService(
+            store,
+            warn: _ => { },
+            analysisQueue: queue,
+            analysisTaskKicker: () => kicks++);
+        using var coordinator = NewCoordinator(sync: sync);
+        coordinator.Start();
+
+        Start(ItemA, "sess-1");
+        Progress(ItemA, "sess-1", 1_000);
+        Progress(ItemA, "sess-1", 65_000);
+
+        Assert.Equal(1, queue.Counts().Total);
+        Assert.Equal(1, kicks);
+    }
+
+    [Fact]
+    public void PlaybackMatch_AutoEnqueue_SkippedWhenCurrentResultExists()
+    {
+        var queue = new SynchronizationAnalysisQueue(_syncDir);
+        var kicks = 0;
+        var store = new JsonSynchronizationStore(_syncDir, _ => { });
+        var key = new SynchronizationKey(ItemA, string.Empty, string.Empty, "sync-filter", null);
+        store.SaveResult(new SynchronizationResult
+        {
+            MediaItemId = ItemA.ToString("D"),
+            MediaSourceId = string.Empty,
+            EpisodeKey = string.Empty,
+            FilterId = "sync-filter",
+            RevisionId = null,
+            Status = SynchronizationState.ConstantOffset,
+            AlgorithmVersion = 1,
+            SettingsVersion = 1
+        });
+        var sync = new FilterSynchronizationService(
+            store,
+            warn: _ => { },
+            analysisQueue: queue,
+            analysisTaskKicker: () => kicks++);
+        using var coordinator = NewCoordinator(sync: sync);
+        coordinator.Start();
+
+        Start(ItemA, "sess-1");
+
+        Assert.Equal(0, queue.Counts().Total);
+        Assert.Equal(0, kicks);
+        Assert.NotNull(store.GetResult(key));
+    }
+
+    [Fact]
+    public void PlaybackMatch_AutoEnqueue_SkippedWhenAutoAnalyzeOnMatchFalse()
+    {
+        var queue = new SynchronizationAnalysisQueue(_syncDir);
+        var kicks = 0;
+        var store = new JsonSynchronizationStore(_syncDir, _ => { });
+        store.SaveSettings(new SynchronizationSettings { AutoAnalyzeOnMatch = false }.Clamp());
+        var sync = new FilterSynchronizationService(
+            store,
+            warn: _ => { },
+            analysisQueue: queue,
+            analysisTaskKicker: () => kicks++);
+        using var coordinator = NewCoordinator(sync: sync);
+        coordinator.Start();
+
+        Start(ItemA, "sess-1");
+
+        Assert.Equal(0, queue.Counts().Total);
+        Assert.Equal(0, kicks);
+    }
+
+    [Fact]
+    public void PlaybackMatch_CallsTryEnqueueForPlayback_OncePerSession()
+    {
+        var counting = new CountingSyncService(NewSyncService());
+        using var coordinator = NewCoordinator(sync: counting);
+        coordinator.Start();
+
+        Start(ItemA, "sess-1");
+        Progress(ItemA, "sess-1", 1_000);
+        Progress(ItemA, "sess-1", 65_000);
+
+        Assert.Equal(1, counting.EnqueueCalls);
+    }
+
     private sealed class FakeAdapter : IPlaybackCommandAdapter
     {
         public List<string> Mutes { get; } = new();
@@ -287,12 +377,20 @@ public sealed class PlaybackEnforcementCoordinatorSyncTests : IDisposable
 
         public int Calls { get; private set; }
 
+        public int EnqueueCalls { get; private set; }
+
         public SynchronizationSettings Settings => Inner.Settings;
 
         public SynchronizationApplication ApplyForPlayback(SyncContext context, FilterDocument timeline)
         {
             Calls++;
             return Inner.ApplyForPlayback(context, timeline);
+        }
+
+        public void TryEnqueueForPlayback(
+            SyncContext context, FilterDocument timeline, string? episodeKey, FilterDocument document)
+        {
+            EnqueueCalls++;
         }
 
         public ManualTimingAdjustment SetManualOffset(SynchronizationKey key, long offsetMs, long? localRuntimeMs, string fileIdentity) =>

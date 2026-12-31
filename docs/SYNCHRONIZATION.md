@@ -1,12 +1,14 @@
-# AngelFin Filter Synchronization (Waves 1–6 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling, profanity-term anchors)
+# AngelFin Filter Synchronization (Waves 1–7 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling, profanity-term anchors, automatic mode)
 
 > Scope: Wave 1 (spec Priority 1) manual timing correction, Wave 2 (spec Priority 2)
 > subtitle-anchor synchronization analysis, Wave 3 (spec Priority 3) linear drift
 > estimation, edition-change detection, the scheduled analysis task and automation
 > settings, Wave 4 (spec Priority 4) versioned timing fingerprints + Community
-> contract, and Wave 5 (spec Priority 5) optional isolated audio provider,
+> contract, Wave 5 (spec Priority 5) optional isolated audio provider,
 > audio-landmark fingerprints, subtitle-audio validation, benchmark/diagnostic
-> tooling and the final architecture/limitations assessment.
+> tooling and the final architecture/limitations assessment, Wave 6 masked-token
+> term anchors, and Wave 7 automatic mode (default), auto-binding, auto-enqueue
+> on playback match and one-click Fix timing.
 >
 > Backward-compatibility assessment: see `docs/BACKWARD-COMPATIBILITY.md`.
 
@@ -66,6 +68,7 @@ Pure engines live in `src/AngelFin.Plugin/Synchronization/` and carry **no
 | `Synchronization/Audio/FfmpegAudioSampleProvider.cs` | Wave 5: Jellyfin/FFmpeg window-decode adapter (timeout, bounded buffer, kill on cancel/timeout) |
 | `Synchronization/SyncBenchmarkRunner.cs` | Wave 5: pure benchmark aggregation (counts, median/p95 error, false-positive rate, bounded report) |
 | `Synchronization/SyncBenchmarkCoordinator.cs` | Wave 5: benchmark job files + final bounded report writer (never touches live results) |
+| `Synchronization/AutoBindingService.cs` | Wave 7: pure decision + binding-store write that auto-accepts an `EditionBinding` (with `tmdbId`) when a passing timing result and a > 60 s runtime gap indicate an unconfirmed edition match |
 
 Jellyfin-touching adapters live outside the Synchronization namespace:
 
@@ -101,8 +104,10 @@ session event
   → IFilterSynchronizationService.ApplyForPlayback(ctx, timeline)   ← Wave 1 hook
        ├─ settings.enabled gate
        ├─ manual record (precedence; disabled / stale-runtime checks)
-       ├─ cached automatic result (opt-in gates) or identity
+       ├─ cached automatic result (automatic-mode gates) or identity
        └─ TimelineTransformer.Transform(...) → new FilterDocument COPY
+  → IFilterSynchronizationService.TryEnqueueForPlayback(...)         ← Wave 7 hook
+       └─ cheap: queue background analysis when no current result exists
   → PlaybackPlanCompiler.Compile(enforceTimeline, ...)
   → mute/skip engines → adapter
 ```
@@ -192,13 +197,17 @@ move filter events **later**; precision is 1 ms.
 3. Else cached automatic `SynchronizationResult`:
    - version mismatch ⇒ not applied (`"stale algorithm version"`);
    - automatic application requires `ReportOnly == false && AutoApplyHighConfidence
-     == true`; otherwise identity with note
-     `report-only: automatic correction <offset> ms not applied`;
-   - gates: status ∈ {AlreadyAligned, ConstantOffset, LinearDrift}, not
-     `RequiresReview`, confidence ≥ `MinConfidence`, |offset| ≤
-     `MaxAutomaticOffsetMs`, |scale − 1| ≤ `MaxAutomaticScaleDelta` (automatic
-     application limit only — never an analysis-validity gate), scaled result
-     requires `EnableDriftCorrection`, runtime freshness ≤ 1500 ms;
+     == true` (the default `automatic` mode satisfies both); otherwise identity with
+     note `report-only: automatic correction <offset> ms not applied`;
+   - gates: status ∈ {AlreadyAligned, ConstantOffset, LinearDrift}, confidence ≥
+     `MinConfidence`, |offset| ≤ `MaxAutomaticOffsetMs`, |scale − 1| ≤
+     `MaxAutomaticScaleDelta` (automatic application limit only — never an
+     analysis-validity gate), scaled result requires `EnableDriftCorrection`,
+     runtime freshness ≤ 1500 ms;
+   - **`RequiresReview` is advisory for automatic application (Wave 7):** it still
+     surfaces in the dashboard and result record, but does not block applying when
+     status and numeric gates pass (`LowConfidence` / `InsufficientEvidence` /
+     `PossibleDifferentEdition` / `Failed` are already excluded by the status gate);
    - `AlreadyAligned` ⇒ `Applied = false` but `State = AlreadyAligned` (no copy).
 4. Else identity (`State = NotAnalyzed`).
 
@@ -238,15 +247,18 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 
 | Property | Default | Meaning |
 |---|---|---|
+| `mode` | `"automatic"` | W7 preset: `off` / `analyze` (report-only analysis) / `automatic` (analyze + apply + auto-bind). New/missing settings and legacy files without `mode` start in `automatic` |
 | `enabled` | true | master switch; false = no correction ever applied |
-| `reportOnly` | true | automatic corrections analyzed/stored but not applied until opted in |
-| `autoAnalyzeOnDownload` | false | analyze downloaded filters automatically (W2/W3) |
-| `autoApplyHighConfidence` | false | apply high-confidence automatic results when reportOnly=false (W3) |
-| `enableDriftCorrection` | false | allow linear scale corrections (W3) |
+| `reportOnly` | false (automatic preset) | automatic corrections analyzed/stored but not applied until opted in |
+| `autoAnalyzeOnDownload` | true (automatic preset) | analyze downloaded filters automatically (W2/W3) |
+| `autoAnalyzeOnMatch` | true (automatic preset) | W7: enqueue background analysis when a playback match has no current result |
+| `autoAcceptBinding` | true (automatic preset) | W7: auto-accept the edition binding when a passing timing result + > 60 s runtime gap indicate an unconfirmed edition |
+| `autoApplyHighConfidence` | true (automatic preset) | apply high-confidence automatic results when reportOnly=false (W3/W7) |
+| `enableDriftCorrection` | true (automatic preset) | allow linear scale corrections (W3/W7) |
 | `enableAudioAnalysis` | false | optional audio provider (W5) |
 | `maxAutomaticOffsetMs` | 30000 | reject automatic offsets beyond this |
 | `maxAutomaticScaleDelta` | 0.06 | automatic-application limit only: reject applying \|scaleFactor−1\| beyond this (not an analysis-validity gate) |
-| `minConfidence` | 0.80 | minimum automatic confidence to apply |
+| `minConfidence` | 0.75 | minimum automatic confidence to apply (W7 default lowered from 0.80) |
 | `backgroundAnalysisConcurrency` | 1 | scheduled analysis worker concurrency (W3) |
 | `manualOffsetLimitMs` | 300000 | sanity bound for manual numeric entry |
 | `excessiveClippingEntryRatio` | 0.10 | fraction of clipped/dropped entries that flags review |
@@ -293,6 +305,8 @@ max ≥ min), Wave-3 fields per the table above.
 | POST | `/AngelFin/synchronization/disable` | toggle per-record disable flag (`{ ok, manual }`) |
 | GET | `/AngelFin/synchronization/preview` | summary + ≤ 12 original/adjusted sample entries |
 | GET/POST | `/AngelFin/synchronization/settings` | read / partial update + `Clamp()` |
+| POST | `/AngelFin/synchronization/analyze` / `reanalyze` / `approve` | W2: run analysis (invalidating cached result first), re-run, or approve the stored automatic result |
+| POST | `/AngelFin/synchronization/fix` | W7 one-click Fix timing: validates identity, runs analysis, and if the stored result passes the automatic gates (status applicable, confidence ≥ `minConfidence`, offset/scale limits) approves it + auto-accepts the edition binding → `{ ok, action: "applied", result }`; otherwise `{ ok, action: "review", reason, result }` |
 | GET | `/AngelFin/synchronization/queue` | JSON `{ ok, paused, autoAnalyzeOnDownload, counts {queued,running,done,failed,canceled,total}, stats }` |
 | POST | `/AngelFin/synchronization/queue/pause` | persist `paused = true` (`{ ok, paused }`) |
 | POST | `/AngelFin/synchronization/queue/resume` | persist `paused = false` (`{ ok, paused }`) |
@@ -327,12 +341,19 @@ plugin's global authorization convention applies too).
 - Panel queue block (`Background analysis`): queue counts + last-run summary line,
   plus `Pause analysis`, `Resume analysis`, `Cancel pending` and `Analyze unprocessed
   filters` buttons (`data-af-queue-action`, delegated in `bindSync`).
-- Timing settings section hosts the admin `Filter synchronization` block with an input
-  for every synchronization setting (`afSyncCfg-<camelCaseKey>` ids), its OWN
-  `Save synchronization settings` button posting JSON to
-  `POST /AngelFin/synchronization/settings` (no PluginConfiguration/footer involvement),
-  and a report-only helper line. No new nav section: nav order stays connection →
-  dashboard → enforcement → timing → categories → generation → users → advanced.
+- Panel action row includes Wave 7 `Fix timing` (`data-af-sync-action='fix'`,
+  delegated POST `/AngelFin/synchronization/fix`, then panel refresh + outcome note).
+- Timing settings section hosts the admin `Filter synchronization` block with a
+  Wave 7 `Mode` select (`afSyncCfg-mode`: Off / Analyze only / Automatic) at the top,
+  the two new switches (`afSyncCfg-autoAnalyzeOnMatch`, `afSyncCfg-autoAcceptBinding`),
+  an input for every other synchronization setting (`afSyncCfg-<camelCaseKey>` ids),
+  its OWN `Save synchronization settings` button posting JSON to
+  `POST /AngelFin/synchronization/settings` (no PluginConfiguration/footer
+  involvement), and a helper line describing the default automatic mode. Selecting a
+  mode also updates the per-field checkboxes to the preset in the browser; the
+  server applies the preset on a mode patch before any explicit per-field overrides.
+  No new nav section: nav order stays connection → dashboard → enforcement → timing →
+  categories → generation → users → advanced.
 - CSS lives in `AngelFinDashboard.css` and is mirrored inside the settings page's
   embedded `<style>` block scoped under `#AngelFinSettingsPage .af-embed`.
 
@@ -1117,9 +1138,10 @@ documented contract below. Top observed tokens: `g*d` (16,589 → god), `sh*t`
 
 - All `TermToken` anchors are lower-confidence: the existing
   `anyLowerConfidenceAnchor` × 0.85 multiplier caps confidence at ~0.85 (raw 1.0)
-  and flags `RequiresReview = true` (`only lower-confidence (non-wordlist) anchors`).
-  Observed good Wake-shaped synthetic result: 0.85 confidence, still above the
-  default `minConfidence` 0.80; do not raise `minConfidence` to compensate.
+  and  flags `RequiresReview = true` (`only lower-confidence (non-wordlist) anchors`).
+  Observed good Wake-shaped synthetic result: 0.85 confidence (Wake Up Dead Man's
+  live 0.7778 passes the Wave 7 `minConfidence` default of 0.75); do not raise
+  `minConfidence` to compensate.
 - Repeated profanity (same term in dozens of cues) is disambiguated by
   distinct-anchor peak support, the 1.5× second-peak ratio, coverage, inlier and
   holdout gates. Uniform-spacing fixtures where profanity appears in nearly every
@@ -1525,6 +1547,91 @@ documented contract below. Top observed tokens: `g*d` (16,589 → god), `sh*t`
 | `w*lly` | 1 | (unresolved → exact-length wildcard) |
 | `y**` | 1 | (unresolved → exact-length wildcard) |
 | `y*d` | 1 | (unresolved → exact-length wildcard) |
+
+## Wave 7 — automatic mode (default), auto-binding, auto-enqueue and Fix timing
+
+Goal: a title whose filter edition differs from the local copy (the Wake Up Dead
+Man scenario: runtime gap 114.9 s, term-anchor ConstantOffset +1958 ms, confidence
+0.7778) resolves with **no user clicks**.
+
+### Mode presets and settings
+
+- `mode`: `off` / `analyze` / `automatic` — default **`automatic`**.
+  - `off`: `Enabled=false`, report-only flags off, drift off.
+  - `analyze`: enabled + report-only; auto-analyze on download/match on; auto-bind
+    off; drift correction on.
+  - `automatic` (default): enabled, `ReportOnly=false`, `AutoApplyHighConfidence=true`,
+    `AutoAnalyzeOnDownload=true`, `AutoAnalyzeOnMatch=true`,
+    `AutoAcceptBinding=true`, `EnableDriftCorrection=true`.
+- `ApplyModePreset()` applies the preset; `SaveSettingsCore` applies the preset when
+  `mode` is patched, then applies explicit per-field overrides, then `Clamp()`.
+- Default `minConfidence` is **0.75** (Wake Up Dead Man's 0.7778 passes);
+  `maxAutomaticOffsetMs` stays 30,000 and `maxAutomaticScaleDelta` 0.06.
+- **Legacy migration:** a `settings.json` with no `mode` property is treated as
+  legacy and flips to `automatic` + preset on first load (covers the current host
+  file). Files that set `mode` explicitly are not overridden. `settingsVersion` /
+  `algorithmVersion` stay 1 so existing stored results remain valid.
+
+### Automatic application and advisory review
+
+- Automatic results apply on playback when `AutoApplyHighConfidence` is true and the
+  result is already aligned / ConstantOffset / LinearDrift, not stale (algorithm /
+  settings version, runtime ≤ 1500 ms drift), confidence ≥ `minConfidence`,
+  |offset| ≤ `maxAutomaticOffsetMs`, |scale−1| ≤ `maxAutomaticScaleDelta`, and
+  scaled results require `EnableDriftCorrection`.
+- **`RequiresReview` is advisory for automatic application:** it still appears in
+  the dashboard and result JSON, but does not block applying once status and
+  numeric gates pass. `LowConfidence` / `InsufficientEvidence` /
+  `PossibleDifferentEdition` / `Failed` remain excluded by the status gate.
+- Manual precedence and the explicit `ApprovedForEnforcement` path are unchanged.
+
+### Behavior on download / match / analysis
+
+- **On playback match:** after `ApplyForPlayback`, the coordinator calls
+  `TryEnqueueForPlayback(ctx, timeline, episodeKey, document)`. It is cheap: when
+  `AutoAnalyzeOnMatch` is true and no current result exists for the key, it
+  dedupes into `SynchronizationAnalysisQueue` (`reason: "playback-match"`) and
+  kicks `SynchronizationAnalysisJellyfinTask` through the injected
+  `ITaskManager`. It never analyzes inline in the playback path and never throws.
+  Session 1 enqueues (report-only until corrected); the background task analyzes
+  within seconds; auto-binding is written; session 2 enforces the corrected plan.
+- **On analysis (and approval):** `AnalyzeAsync` after persisting a result (and
+  `ApproveAsync` after approving) calls `AutoBindingService.TryAccept(...)`.
+- **Auto-binding safeguards (`Synchronization/AutoBindingService.cs`):**
+  - requires `AutoAcceptBinding`, applicable status, `filterTmdbId` present,
+    `itemTmdbId` known **and equal** to the filter tmdb id (never guesses),
+    confidence ≥ `minConfidence`, offset/scale within limits, drift gate, versions
+    match, runtime fresh, and local runtime known;
+  - only binds when |localRuntime − edition.runtimeMs| **> 60 s** (within tolerance
+    the Confirmed match already enforces, no binding needed);
+  - writes `EditionBinding` with `MatchOutcome = Unconfirmed`, `Edition.RuntimeMs`,
+    `ItemRuntimeMs`, `Label`, and **`TmdbId = filterTmdbId`** (required for
+    `EditionMatchService.IsBindingValid`); idempotent when a valid binding exists;
+    never overwrites an existing binding for a different filter; never throws;
+  - logs `AngelFin sync: auto-accepted edition binding for item {ItemId} filter
+    {FilterId} ({Status}, {OffsetMs} ms, conf {Confidence:0.###})`.
+- **RequiresReview** stays advisory in automatic mode; numbers gate application.
+
+### One-click Fix timing
+
+- `POST /AngelFin/synchronization/fix` with the standard identity fields runs
+  analysis (invalidating cached results first); if the stored result is eligible
+  under the automatic rules it approves it (`ApproveAsync`) + attempts auto-binding
+  and returns `{ ok, action: "applied", result }`; otherwise no approval and
+  `{ ok, action: "review", reason, result }`.
+- The Timing panel renders `Fix timing` (`data-af-sync-action='fix'`) next to
+  Analyze/Reanalyze; the settings JS posts `/fix`, shows the outcome, and refreshes
+  the panel (delegated button, no nested forms).
+
+### Backward compatibility (Wave 7)
+
+Existing installs' settings files have no `mode` key and flip to `automatic` on
+first load via the legacy-mode migration; explicit `mode` files are left as-is.
+`settingsVersion` and `algorithmVersion` stay 1, so cached results/manual records
+remain valid. New booleans (`autoAnalyzeOnMatch`, `autoAcceptBinding`) default true
+and are additive camelCase JSON. Manual offsets still win over automatic results.
+Rolling back to the pre-W7 DLL leaves the extra fields unknown-but-ignored, though
+the old build reverts to report-only automatic application until opted in.
 
 ## Wave 1 scope vs remaining phases
 

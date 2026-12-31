@@ -148,11 +148,20 @@
           <div id="afSyncCfgBlock" class="af-sync-cfg">
             <h3>Filter synchronization</h3>
             <p class="section-desc">Automatic timing calibration for local media copies, background analysis queue and edition-change detection.</p>
-            <div class="af-callout"><span class="callout-lead">Defaults:</span> Automatic corrections are analyzed but not applied until report-only is disabled and high-confidence auto-apply is enabled.</div>
+            <div class="af-callout"><span class="callout-lead">Defaults:</span> <strong>Automatic</strong> mode analyzes matched titles in the background, applies corrections that pass the confidence and offset gates, and accepts edition bindings automatically. Off disables synchronization; Analyze only reports without applying.</div>
+            <div class="field-row"><label for="afSyncCfg-mode">Mode</label>
+              <select id="afSyncCfg-mode">
+                <option value="off">Off</option>
+                <option value="analyze">Analyze only</option>
+                <option value="automatic">Automatic</option>
+              </select>
+            </div>
             <div class="check-grid">
               <div class="check-row"><input type="checkbox" id="afSyncCfg-enabled"><label for="afSyncCfg-enabled">Enable synchronization</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-reportOnly"><label for="afSyncCfg-reportOnly">Report-only (do not apply automatic corrections)</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAnalyzeOnDownload"><label for="afSyncCfg-autoAnalyzeOnDownload">Auto-analyze on download</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAnalyzeOnMatch"><label for="afSyncCfg-autoAnalyzeOnMatch">Auto-analyze on playback match</label></div>
+              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAcceptBinding"><label for="afSyncCfg-autoAcceptBinding">Auto-accept edition binding when timing matches</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-autoApplyHighConfidence"><label for="afSyncCfg-autoApplyHighConfidence">Auto-apply high-confidence corrections</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-enableDriftCorrection"><label for="afSyncCfg-enableDriftCorrection">Enable linear drift correction</label></div>
               <div class="check-row"><input type="checkbox" id="afSyncCfg-enableAudioAnalysis"><label for="afSyncCfg-enableAudioAnalysis">Enable audio analysis</label></div>

@@ -71,6 +71,20 @@ public interface IFilterSynchronizationService
 
     /// <summary>Wave 2: delete the cached automatic RESULT for a key (manual records untouched).</summary>
     bool Invalidate(SynchronizationKey key);
+
+    /// <summary>
+    /// Wave 7: cheap playback-path hook called when a filter match is found.
+    /// Enqueues background analysis when no current result exists and
+    /// <c>autoAnalyzeOnMatch</c> is enabled. Never analyzes inline and never
+    /// throws; default implementation is a no-op for fakes.
+    /// </summary>
+    void TryEnqueueForPlayback(
+        SynchronizationContext context,
+        FilterDocument timeline,
+        string? episodeKey,
+        FilterDocument document)
+    {
+    }
 }
 
 /// <summary>
@@ -97,6 +111,9 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
     private readonly Func<Guid, long?>? _runtimeResolver;
     private readonly Func<DateTimeOffset>? _clock;
     private readonly IAudioSampleProvider? _audioSamples;
+    private readonly Func<Guid, string?>? _tmdbResolver;
+    private readonly SynchronizationAnalysisQueue? _analysisQueue;
+    private readonly Action? _analysisTaskKicker;
 
     public FilterSynchronizationService(
         ISynchronizationStore store,
@@ -106,7 +123,10 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
         Func<Guid, string?>? pathResolver = null,
         Func<DateTimeOffset>? clock = null,
         Func<Guid, long?>? runtimeResolver = null,
-        IAudioSampleProvider? audioSamples = null)
+        IAudioSampleProvider? audioSamples = null,
+        Func<Guid, string?>? tmdbResolver = null,
+        SynchronizationAnalysisQueue? analysisQueue = null,
+        Action? analysisTaskKicker = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _fixedSettings = settings;
@@ -116,6 +136,9 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
         _clock = clock;
         _runtimeResolver = runtimeResolver;
         _audioSamples = audioSamples;
+        _tmdbResolver = tmdbResolver;
+        _analysisQueue = analysisQueue;
+        _analysisTaskKicker = analysisTaskKicker;
     }
 
     public SynchronizationSettings Settings
@@ -265,11 +288,6 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                 return SynchronizationApplication.Identity(
                     timeline,
                     $"automatic status {result.Status} is not applicable");
-            }
-
-            if (result.RequiresReview && !result.ApprovedForEnforcement)
-            {
-                return SynchronizationApplication.Identity(timeline, "automatic result requires review");
             }
 
             if (result.Confidence < settings.MinConfidence)
@@ -645,6 +663,8 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
                 {
                     _warn?.Invoke($"synchronization result save failed ({ex.GetType().Name}: {ex.Message})");
                 }
+
+                TryAutoAcceptBinding(key, timeline, result, effectiveRuntimeMs, settings);
             }
 
             return result;
@@ -690,6 +710,21 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
 
             stored.ApprovedForEnforcement = true;
             _store.SaveResult(stored);
+            try
+            {
+                var document = FindDocument(key.FilterId);
+                var timeline = document is null ? null : ResolveTimeline(document, key.EpisodeKey, out _);
+                if (document is not null && timeline is not null)
+                {
+                    var runtimeMs = ResolveMediaRuntime(key.MediaItemId);
+                    TryAutoAcceptBinding(key, timeline, stored, runtimeMs, Settings);
+                }
+            }
+            catch
+            {
+                // Auto-binding is best-effort; approval must not fail because of it.
+            }
+
             return Task.FromResult<SynchronizationResult?>(stored);
         }
         catch (Exception ex)
@@ -715,6 +750,132 @@ public sealed class FilterSynchronizationService : IFilterSynchronizationService
             _warn?.Invoke($"synchronization invalidate failed ({ex.GetType().Name}: {ex.Message})");
             return false;
         }
+    }
+
+    // ---- Wave 7: playback-match auto-enqueue + auto binding acceptance ----
+
+    public void TryEnqueueForPlayback(
+        SynchronizationContext context,
+        FilterDocument timeline,
+        string? episodeKey,
+        FilterDocument document)
+    {
+        try
+        {
+            if (context is null || document is null)
+            {
+                return;
+            }
+
+            var settings = Settings;
+            if (settings is null || !settings.Enabled || !settings.AutoAnalyzeOnMatch)
+            {
+                return;
+            }
+
+            if (string.Equals(settings.Mode, "off", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var effectiveContext = string.IsNullOrWhiteSpace(episodeKey)
+                ? context
+                : context with { EpisodeKey = episodeKey };
+            var key = SynchronizationKey.For(effectiveContext, document);
+            if (key.MediaItemId == Guid.Empty || string.IsNullOrWhiteSpace(key.FilterId))
+            {
+                return;
+            }
+
+            var existing = GetResult(key);
+            if (existing is not null
+                && existing.AlgorithmVersion == settings.AlgorithmVersion
+                && existing.SettingsVersion == settings.SettingsVersion)
+            {
+                return; // Current result already cached — nothing to do.
+            }
+
+            var queue = _analysisQueue ?? Api.AngelFinRuntime.SynchronizationAnalysisQueue;
+            if (queue is null)
+            {
+                return;
+            }
+
+            if (queue.Enqueue(key, "playback-match"))
+            {
+                try
+                {
+                    _analysisTaskKicker?.Invoke();
+                }
+                catch
+                {
+                    // Fail-open: the interval trigger still drains the queue.
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _warn?.Invoke($"synchronization playback enqueue failed ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
+    private void TryAutoAcceptBinding(
+        SynchronizationKey key,
+        FilterDocument timeline,
+        SynchronizationResult result,
+        long? localRuntimeMs,
+        SynchronizationSettings settings)
+    {
+        try
+        {
+            var filterTmdbId = timeline.Work?.TmdbId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+            var itemTmdbId = ResolveItemTmdbId(key.MediaItemId);
+            var accepted = AutoBindingService.TryAccept(
+                key,
+                timeline,
+                result,
+                localRuntimeMs,
+                filterTmdbId,
+                itemTmdbId,
+                settings,
+                msg => _warn?.Invoke(msg));
+            if (accepted)
+            {
+                _warn?.Invoke(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"AngelFin sync: auto-accepted edition binding for item {key.MediaItemId:D} filter {key.FilterId} ({result.Status}, {result.OffsetMs} ms, conf {result.Confidence:0.###})"));
+            }
+        }
+        catch (Exception ex)
+        {
+            _warn?.Invoke($"synchronization auto-binding failed ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
+    private string? ResolveItemTmdbId(Guid itemId)
+    {
+        if (itemId == Guid.Empty)
+        {
+            return null;
+        }
+
+        if (_tmdbResolver is not null)
+        {
+            try
+            {
+                var resolved = _tmdbResolver(itemId);
+                if (!string.IsNullOrWhiteSpace(resolved))
+                {
+                    return resolved;
+                }
+            }
+            catch
+            {
+                // Resolver is best-effort.
+            }
+        }
+
+        return null;
     }
 
     private static SemaphoreSlim GateFor(int concurrency)

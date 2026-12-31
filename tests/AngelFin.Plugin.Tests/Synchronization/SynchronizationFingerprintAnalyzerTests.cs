@@ -224,21 +224,21 @@ public sealed class SynchronizationFingerprintAnalyzerTests : IDisposable
             AnalyzedAtUtc = DateTimeOffset.UtcNow
         });
 
-        // Default: report-only → identity, not applied.
-        var reportOnlyService = new FilterSynchronizationService(store, new SynchronizationSettings().Clamp());
+        // Explicit report-only → identity, not applied.
+        var reportOnlySettings = new SynchronizationSettings
+        {
+            ReportOnly = true,
+            AutoApplyHighConfidence = false
+        }.Clamp();
+        var reportOnlyService = new FilterSynchronizationService(store, reportOnlySettings);
         var reportOnly = reportOnlyService.ApplyForPlayback(context, timeline);
         Assert.False(reportOnly.Applied);
         Assert.Same(timeline, reportOnly.Document);
         Assert.Contains("report-only", reportOnly.Note);
 
-        // Explicit opt-in → fingerprint result applies like SubtitleAnchors.
-        var optInSettings = new SynchronizationSettings
-        {
-            ReportOnly = false,
-            AutoApplyHighConfidence = true
-        }.Clamp();
-        var optInService = new FilterSynchronizationService(store, optInSettings);
-        var applied = optInService.ApplyForPlayback(context, timeline);
+        // Default (automatic mode) → fingerprint result applies like SubtitleAnchors.
+        var defaultService = new FilterSynchronizationService(store, new SynchronizationSettings().Clamp());
+        var applied = defaultService.ApplyForPlayback(context, timeline);
         Assert.True(applied.Applied);
         Assert.Equal(SynchronizationMethod.SubtitleTimingFingerprint, applied.Method);
         Assert.Equal(102_400, applied.Document.Entries[0].StartMs);

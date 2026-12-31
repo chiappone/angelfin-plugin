@@ -1439,7 +1439,8 @@ export default function (view, params) {
     // /AngelFin/synchronization/settings (NOT PluginConfiguration), so the
     // block has its own Save button and never touches the footer save bar.
     const AF_SYNC_CONFIG_KEYS = [
-        'enabled', 'reportOnly', 'autoAnalyzeOnDownload', 'autoApplyHighConfidence',
+        'mode', 'enabled', 'reportOnly', 'autoAnalyzeOnDownload', 'autoAnalyzeOnMatch', 'autoAcceptBinding',
+        'autoApplyHighConfidence',
         'enableDriftCorrection', 'enableAudioAnalysis', 'maxAutomaticOffsetMs',
         'maxAutomaticScaleDelta', 'minConfidence', 'backgroundAnalysisConcurrency',
         'manualOffsetLimitMs', 'excessiveClippingEntryRatio', 'minMatchedAnchors',
@@ -1454,11 +1455,17 @@ export default function (view, params) {
     ];
     const AF_SYNC_CONFIG_BOOLS = {
         enabled: true, reportOnly: true, autoAnalyzeOnDownload: true,
+        autoAnalyzeOnMatch: true, autoAcceptBinding: true,
         autoApplyHighConfidence: true, enableDriftCorrection: true,
         enableAudioAnalysis: true, enableTimingOnlyMatching: true,
         enableSubtitlecatFallbackForSync: true
     };
-    const AF_SYNC_CONFIG_STRINGS = { ffmpegPath: true };
+    const AF_SYNC_CONFIG_STRINGS = { ffmpegPath: true, mode: true };
+    const AF_SYNC_MODE_PRESETS = {
+        off: { enabled: false, reportOnly: true, autoApplyHighConfidence: false, autoAnalyzeOnDownload: false, autoAnalyzeOnMatch: false, autoAcceptBinding: false, enableDriftCorrection: false },
+        analyze: { enabled: true, reportOnly: true, autoApplyHighConfidence: false, autoAnalyzeOnDownload: true, autoAnalyzeOnMatch: true, autoAcceptBinding: false, enableDriftCorrection: true },
+        automatic: { enabled: true, reportOnly: false, autoApplyHighConfidence: true, autoAnalyzeOnDownload: true, autoAnalyzeOnMatch: true, autoAcceptBinding: true, enableDriftCorrection: true }
+    };
     let syncCfgBaseline = null;
 
     function afSyncCfgInput(key) {
@@ -1579,6 +1586,19 @@ export default function (view, params) {
         });
         const saveBtn = el('afSyncCfgSaveBtn');
         if (saveBtn) saveBtn.addEventListener('click', saveSyncSettings);
+        const modeSelect = el('afSyncCfg-mode');
+        if (modeSelect) {
+            modeSelect.addEventListener('change', function () {
+                const preset = AF_SYNC_MODE_PRESETS[modeSelect.value];
+                if (preset) {
+                    Object.keys(preset).forEach(function (key) {
+                        const input = afSyncCfgInput(key);
+                        if (input) input.checked = !!preset[key];
+                    });
+                }
+                markSyncCfgDirty();
+            });
+        }
     }
 
     function afSyncQueueAction(btn, scope) {
@@ -1664,6 +1684,26 @@ export default function (view, params) {
                     afSyncRefreshPanel(card, scope);
                 })
                 .catch(function (err) { afSyncSetNote(scope, 'Analysis failed: ' + (err && err.message ? err.message : err)); });
+            return;
+        }
+
+        if (action === 'fix') {
+            afSyncSetNote(scope, 'Fixing timing…');
+            afSyncJsonPost('/AngelFin/synchronization/fix', identity)
+                .then(function (res) {
+                    if (!res.ok || !res.body || !res.body.ok) {
+                        afSyncSetNote(scope, (res.body && res.body.error) || 'Fix failed.');
+                        return;
+                    }
+                    const status = res.body.result && res.body.result.status;
+                    if (res.body.action === 'applied') {
+                        afSyncSetNote(scope, 'Timing fixed and applied: ' + (status || 'done') + '.');
+                    } else {
+                        afSyncSetNote(scope, 'Needs review: ' + (res.body.reason || status || 'review') + '.');
+                    }
+                    afSyncRefreshPanel(card, scope);
+                })
+                .catch(function (err) { afSyncSetNote(scope, 'Fix failed: ' + (err && err.message ? err.message : err)); });
             return;
         }
 

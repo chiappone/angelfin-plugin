@@ -1,10 +1,39 @@
 # AngelFin Filter Synchronization — Backward-Compatibility Assessment
 
-Scope: Waves 1–5 of filter synchronization (plugin `angelfin-plugin` and the
+Scope: Waves 1–7 of filter synchronization (plugin `angelfin-plugin` and the
 Community registry `angelfin-community`). This document records what stays
 compatible, what degrades when the feature is disabled, and how rollback behaves.
 All statements are backed by the deterministic test suite; no live-service
 migration is required.
+
+## Wave 7 automatic mode — compatibility
+
+- **Existing installations flip to automatic on first load:** a `settings.json`
+  without a `mode` property (all pre-W7 files, including the live host file) is
+  migrated by `SynchronizationSettingsStore.Load` to `mode = "automatic"` and its
+  preset (`Enabled=true`, `ReportOnly=false`, `AutoApplyHighConfidence=true`,
+  `AutoAnalyzeOnDownload=true`, `AutoAnalyzeOnMatch=true`,
+  `AutoAcceptBinding=true`, `EnableDriftCorrection=true`). Files that already set
+  `mode` explicitly are not overridden.
+- **Versions unchanged:** `settingsVersion` and `algorithmVersion` stay `1`, so
+  existing cached results and manual records remain valid; no recalculation is
+  forced on upgrade.
+- **Additive fields:** `mode`, `autoAnalyzeOnMatch`, `autoAcceptBinding` are
+  camelCase JSON keys in the separate synchronization settings store; old readers
+  ignore unknown keys and missing keys default per the automatic preset.
+- **`RequiresReview` is now advisory** for automatic application: results that
+  previously stayed report-only because of the flag (e.g. lower-confidence term
+  anchors above `minConfidence`) now apply when status and numeric gates pass.
+  `minConfidence` default drops from 0.80 to 0.75, so a 0.7778 term-anchor result
+  is auto-applicable under default settings.
+- **Auto-binding:** bindings are written only when the item tmdb id is known and
+  matches the filter work tmdb id and the runtime gap exceeds 60 s; existing valid
+  bindings are idempotent no-ops and bindings for a different filter are never
+  overwritten. `EditionDetails.TmdbId` is always populated so revalidation passes.
+- **Rollback:** restoring the pre-W7 DLL is a file swap; the extra JSON keys are
+  ignored, manual records/results remain readable, and the old build reverts to
+  report-only automatic application (still honoring `reportOnly` /
+  `autoApplyHighConfidence` from the migrated settings file).
 
 ## Plugin — documents and playback
 
@@ -27,12 +56,13 @@ migration is required.
   `IAudioSampleProvider`, verified by test). Manual records always win over
   automatic results; stale runtime (> 1500 ms) still holds records back for
   re-confirmation.
-- **Feature disabled**: `SynchronizationSettings.Enabled` defaults true with
-  `ReportOnly` true (nothing automatically applied); Wave 5 audio is disabled by
-  default (`EnableAudioAnalysis = false`) and every audio entry point
-  short-circuits without calling FFmpeg or a provider. An installation that never
-  enables audio behaves exactly as pre-W5 for analysis, queue, playback and
-  dashboard.
+- **Feature disabled**: `SynchronizationSettings.Enabled` defaults true (Wave 7
+  `automatic` mode; `ReportOnly` default false as part of that preset); setting the
+  mode to `off` disables everything, and an explicit `reportOnly=true` still keeps
+  corrections report-only. Wave 5 audio is disabled by default
+  (`EnableAudioAnalysis = false`) and every audio entry point short-circuits without
+  calling FFmpeg or a provider. An installation that never enables audio behaves
+  exactly as pre-W5 for analysis, queue, playback and dashboard.
 - **Settings additions**: new W5 fields (`ffmpegPath`, `audioMinConfidence`,
   `audioWindowCount`, `audioWindowSeconds`, `audioValidationToleranceMs`) are
   additive camelCase JSON keys in the separate synchronization settings store

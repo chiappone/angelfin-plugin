@@ -51,7 +51,8 @@ public class AngelFinPlugin :
         ILibraryManager libraryManager,
         ILoggerFactory loggerFactory,
         ILogger<AngelFinPlugin> logger,
-        IMediaEncoder? mediaEncoder = null)
+        IMediaEncoder? mediaEncoder = null,
+        MediaBrowser.Model.Tasks.ITaskManager? taskManager = null)
         : base(applicationPaths, xmlSerializer)
     {
         _logger = logger;
@@ -144,6 +145,37 @@ public class AngelFinPlugin :
 
             return null;
         };
+        Func<Guid, string?> syncTmdbResolver = id =>
+        {
+            try
+            {
+                var providerIds = libraryManager?.GetItemById(id)?.ProviderIds;
+                if (providerIds is null)
+                {
+                    return null;
+                }
+
+                if (providerIds.TryGetValue("Tmdb", out var tmdb) && !string.IsNullOrWhiteSpace(tmdb))
+                {
+                    return tmdb;
+                }
+
+                foreach (var pair in providerIds)
+                {
+                    if (string.Equals(pair.Key, "tmdb", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(pair.Value))
+                    {
+                        return pair.Value;
+                    }
+                }
+            }
+            catch
+            {
+                // TMDB id resolution is best-effort.
+            }
+
+            return null;
+        };
         var synchronizationSubtitleSource = BuildSynchronizationSubtitleSource(
             Configuration, syncPathResolver, logger, synchronizationWarn);
         Api.AngelFinRuntime.SynchronizationSubtitleSource = synchronizationSubtitleSource;
@@ -165,7 +197,20 @@ public class AngelFinPlugin :
             subtitleSource: synchronizationSubtitleSource,
             pathResolver: syncPathResolver,
             runtimeResolver: syncRuntimeResolver,
-            audioSamples: synchronizationAudioSamples);
+            audioSamples: synchronizationAudioSamples,
+            tmdbResolver: syncTmdbResolver,
+            analysisQueue: Api.AngelFinRuntime.SynchronizationAnalysisQueue,
+            analysisTaskKicker: () =>
+            {
+                try
+                {
+                    taskManager?.QueueScheduledTask<SynchronizationAnalysisJellyfinTask>();
+                }
+                catch
+                {
+                    // Fail-open: the interval trigger still drains the queue.
+                }
+            });
         Api.AngelFinRuntime.SynchronizationStore = synchronizationStore;
         Api.AngelFinRuntime.SynchronizationService = synchronizationService;
 

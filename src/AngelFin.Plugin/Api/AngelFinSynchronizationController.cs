@@ -57,6 +57,9 @@ public sealed class AngelFinSynchronizationController : ControllerBase
 
     public sealed class SynchronizationSettingsPatch
     {
+        [JsonPropertyName("mode")]
+        public string? Mode { get; set; }
+
         [JsonPropertyName("enabled")]
         public bool? Enabled { get; set; }
 
@@ -65,6 +68,12 @@ public sealed class AngelFinSynchronizationController : ControllerBase
 
         [JsonPropertyName("autoAnalyzeOnDownload")]
         public bool? AutoAnalyzeOnDownload { get; set; }
+
+        [JsonPropertyName("autoAnalyzeOnMatch")]
+        public bool? AutoAnalyzeOnMatch { get; set; }
+
+        [JsonPropertyName("autoAcceptBinding")]
+        public bool? AutoAcceptBinding { get; set; }
 
         [JsonPropertyName("autoApplyHighConfidence")]
         public bool? AutoApplyHighConfidence { get; set; }
@@ -476,6 +485,184 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         }
     }
 
+    // ---- 5c. Wave 7: one-click Fix timing (analyze + auto-approve when eligible) ----
+
+    [HttpPost("fix")]
+    public async Task<IActionResult> Fix()
+    {
+        return await FixCore(await ReadIdentityAsync()).ConfigureAwait(false);
+    }
+
+    [NonAction]
+    public async Task<IActionResult> FixCore(SynchronizationIdentityRequest? request)
+    {
+        try
+        {
+            if (!ValidateIdentity(request, out var key, out _, out var error))
+            {
+                return BadRequest(new { ok = false, error });
+            }
+
+            var service = Service;
+            if (service is null)
+            {
+                return StatusCode(503, new { ok = false, error = "synchronization service unavailable" });
+            }
+
+            var doc = FindDocument(request!.FilterId);
+            if (doc is null)
+            {
+                return NotFound(new { ok = false, error = "filter not found" });
+            }
+
+            service.Invalidate(key);
+            var (runtimeMs, _) = ResolveCandidateFile(request, key);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(
+                HttpContext?.RequestAborted ?? CancellationToken.None);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
+
+            var result = await service.AnalyzeAsync(key, key.MediaItemId, runtimeMs, timeoutCts.Token)
+                .ConfigureAwait(false);
+            if (result.Status == SynchronizationState.Failed)
+            {
+                return Ok(new { ok = false, error = result.ReviewReason ?? "analysis failed", result });
+            }
+
+            var settings = CurrentSettings();
+            if (!IsAutomaticEligible(result, settings, runtimeMs))
+            {
+                return Ok(new
+                {
+                    ok = true,
+                    action = "review",
+                    reason = result.ReviewReason ?? "does not meet automatic timing gates",
+                    result
+                });
+            }
+
+            var approved = await service.ApproveAsync(key).ConfigureAwait(false) ?? result;
+            try
+            {
+                var timeline = ResolveTimeline(doc, key.EpisodeKey);
+                if (timeline is not null)
+                {
+                    var filterTmdbId = timeline.Work?.TmdbId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+                    var itemTmdbId = ResolveItemTmdbId(key.MediaItemId);
+                    AutoBindingService.TryAccept(
+                        key,
+                        timeline,
+                        approved,
+                        runtimeMs,
+                        filterTmdbId,
+                        itemTmdbId,
+                        settings,
+                        _ => { });
+                }
+            }
+            catch
+            {
+                // Auto-binding is best-effort; the approval still stands.
+            }
+
+            return Ok(new { ok = true, action = "applied", result = approved });
+        }
+        catch (OperationCanceledException)
+        {
+            return StatusCode(503, new { ok = false, error = "analysis canceled" });
+        }
+        catch
+        {
+            return Ok(new { ok = false, error = "synchronization fix failed" });
+        }
+    }
+
+    private static bool IsAutomaticEligible(
+        SynchronizationResult result, SynchronizationSettings settings, long? localRuntimeMs)
+    {
+        if (result.Status is not (SynchronizationState.AlreadyAligned
+            or SynchronizationState.ConstantOffset
+            or SynchronizationState.LinearDrift))
+        {
+            return false;
+        }
+
+        if (result.Confidence < settings.MinConfidence)
+        {
+            return false;
+        }
+
+        if (Math.Abs(result.OffsetMs) > settings.MaxAutomaticOffsetMs)
+        {
+            return false;
+        }
+
+        if (Math.Abs(result.ScaleFactor - 1.0) > settings.MaxAutomaticScaleDelta)
+        {
+            return false;
+        }
+
+        if (result.ScaleFactor != 1.0 && !settings.EnableDriftCorrection)
+        {
+            return false;
+        }
+
+        if (result.AlgorithmVersion != settings.AlgorithmVersion
+            || result.SettingsVersion != settings.SettingsVersion)
+        {
+            return false;
+        }
+
+        if (result.LocalRuntimeMs is long resultRuntime
+            && localRuntimeMs is long runtime
+            && Math.Abs(resultRuntime - runtime) > 1500)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private string? ResolveItemTmdbId(Guid itemId)
+    {
+        try
+        {
+            var inventoryService = HttpContext?.RequestServices?.GetService(typeof(LibraryInventoryService))
+                as LibraryInventoryService;
+            var inventory = inventoryService?.Current;
+            if (inventory?.Items is not null
+                && inventory.Items.TryGetValue(itemId.ToString("D"), out var item)
+                && !string.IsNullOrWhiteSpace(item?.TmdbId))
+            {
+                return item!.TmdbId;
+            }
+
+            var libraryManager = HttpContext?.RequestServices?.GetService(typeof(ILibraryManager)) as ILibraryManager;
+            var jfItem = libraryManager?.GetItemById(itemId);
+            if (jfItem?.ProviderIds is not null)
+            {
+                if (jfItem.ProviderIds.TryGetValue("Tmdb", out var tmdb) && !string.IsNullOrWhiteSpace(tmdb))
+                {
+                    return tmdb;
+                }
+
+                foreach (var pair in jfItem.ProviderIds)
+                {
+                    if (string.Equals(pair.Key, "tmdb", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(pair.Value))
+                    {
+                        return pair.Value;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort only.
+        }
+
+        return null;
+    }
+
     // ---- 6. POST /AngelFin/synchronization/disable ----
 
     [HttpPost("disable")]
@@ -636,9 +823,19 @@ public sealed class AngelFinSynchronizationController : ControllerBase
             var settings = store.LoadSettings() ?? new SynchronizationSettings();
             if (patch is not null)
             {
+                // Wave 7: a provided mode applies its preset first; explicit
+                // per-field overrides below win over the preset.
+                if (!string.IsNullOrWhiteSpace(patch.Mode))
+                {
+                    settings.Mode = SynchronizationSettings.NormalizeMode(patch.Mode);
+                    settings.ApplyModePreset();
+                }
+
                 if (patch.Enabled is bool enabled) settings.Enabled = enabled;
                 if (patch.ReportOnly is bool reportOnly) settings.ReportOnly = reportOnly;
                 if (patch.AutoAnalyzeOnDownload is bool autoAnalyze) settings.AutoAnalyzeOnDownload = autoAnalyze;
+                if (patch.AutoAnalyzeOnMatch is bool autoAnalyzeOnMatch) settings.AutoAnalyzeOnMatch = autoAnalyzeOnMatch;
+                if (patch.AutoAcceptBinding is bool autoAcceptBinding) settings.AutoAcceptBinding = autoAcceptBinding;
                 if (patch.AutoApplyHighConfidence is bool autoApply) settings.AutoApplyHighConfidence = autoApply;
                 if (patch.EnableDriftCorrection is bool drift) settings.EnableDriftCorrection = drift;
                 if (patch.EnableAudioAnalysis is bool audio) settings.EnableAudioAnalysis = audio;
@@ -1606,6 +1803,7 @@ public sealed class AngelFinSynchronizationController : ControllerBase
         var analyzeAction = result is not null ? "reanalyze" : "analyze";
         html.Append($"<button type='button' class='btn btn-s af-sync-analyze' data-af-sync-action='{analyzeAction}'>")
             .Append(analyzeLabel).Append("</button>");
+        html.Append("<button type='button' class='btn btn-s af-sync-fix' data-af-sync-action='fix'>Fix timing</button>");
         html.Append("<button type='button' class='btn btn-s' data-af-sync-action='preview'>Preview correction</button>");
         html.Append($"<button type='button' class='btn btn-s' data-af-sync-action='apply' data-apply-mode='{applyMode}'>Apply correction</button>");
         html.Append("<button type='button' class='btn btn-s' data-af-sync-action='reset'>Reset correction</button>");
@@ -1837,9 +2035,12 @@ public sealed class AngelFinSynchronizationController : ControllerBase
                         : null;
                 }
 
+                patch.Mode = NullIfBlank(form["mode"].ToString());
                 patch.Enabled = Bool("enabled");
                 patch.ReportOnly = Bool("reportOnly");
                 patch.AutoAnalyzeOnDownload = Bool("autoAnalyzeOnDownload");
+                patch.AutoAnalyzeOnMatch = Bool("autoAnalyzeOnMatch");
+                patch.AutoAcceptBinding = Bool("autoAcceptBinding");
                 patch.AutoApplyHighConfidence = Bool("autoApplyHighConfidence");
                 patch.EnableDriftCorrection = Bool("enableDriftCorrection");
                 patch.EnableAudioAnalysis = Bool("enableAudioAnalysis");

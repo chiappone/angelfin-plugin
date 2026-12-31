@@ -271,9 +271,16 @@ public sealed class FilterSynchronizationServiceTests
     }
 
     [Fact]
-    public void ReportOnlyDefault_BlocksAutomaticApplication()
+    public void ReportOnlySettings_BlockAutomaticApplication()
     {
-        var store = new InMemorySynchronizationStore(); // defaults: reportOnly=true
+        var store = new InMemorySynchronizationStore
+        {
+            Settings = new SynchronizationSettings
+            {
+                ReportOnly = true,
+                AutoApplyHighConfidence = false
+            }.Clamp()
+        };
         var doc = Doc(Entry(60_000, 61_000));
         var ctx = Context();
         var key = Key(ctx, doc);
@@ -333,7 +340,7 @@ public sealed class FilterSynchronizationServiceTests
     }
 
     [Fact]
-    public void AutomaticResult_RequiresReview_IsNotApplied()
+    public void AutomaticResult_RequiresReview_IsAdvisory_StillApplied()
     {
         var store = new InMemorySynchronizationStore { Settings = AutoApplySettings() };
         var doc = Doc(Entry(60_000, 61_000));
@@ -344,8 +351,10 @@ public sealed class FilterSynchronizationServiceTests
 
         var application = service.ApplyForPlayback(ctx, doc);
 
-        Assert.False(application.Applied);
-        Assert.Contains("requires review", application.Note);
+        Assert.True(application.Applied);
+        Assert.Equal(SynchronizationState.ConstantOffset, application.State);
+        var entry = Assert.Single(application.Document.Entries);
+        Assert.Equal(61_500, entry.StartMs);
     }
 
     [Fact]

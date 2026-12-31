@@ -198,11 +198,16 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("id=\"afSyncCfgBlock\"", settings);
         Assert.Contains("Save synchronization settings", settings);
         Assert.Contains("id=\"afSyncCfgSaveBtn\" disabled", settings);
-        Assert.Contains("Automatic corrections are analyzed but not applied until report-only is disabled and high-confidence auto-apply is enabled", settings);
+        Assert.Contains("<strong>Automatic</strong> mode analyzes matched titles", settings);
+        Assert.Contains("<select id=\"afSyncCfg-mode\">", settings);
+        Assert.Contains("<option value=\"off\">Off</option>", settings);
+        Assert.Contains("<option value=\"analyze\">Analyze only</option>", settings);
+        Assert.Contains("<option value=\"automatic\">Automatic</option>", settings);
 
         foreach (var key in new[]
                  {
-                     "enabled", "reportOnly", "autoAnalyzeOnDownload", "autoApplyHighConfidence",
+                     "mode", "enabled", "reportOnly", "autoAnalyzeOnDownload", "autoAnalyzeOnMatch", "autoAcceptBinding",
+                     "autoApplyHighConfidence",
                      "enableDriftCorrection", "enableAudioAnalysis", "maxAutomaticOffsetMs",
                      "maxAutomaticScaleDelta", "minConfidence", "backgroundAnalysisConcurrency",
                      "manualOffsetLimitMs", "excessiveClippingEntryRatio", "minMatchedAnchors",
@@ -269,6 +274,24 @@ public sealed class SynchronizationEndpointsUiTests : IDisposable
         Assert.Contains("/AngelFin/synchronization/queue/resume", settingsJs);
         Assert.Contains("/AngelFin/synchronization/queue/cancel", settingsJs);
         Assert.Contains("/AngelFin/synchronization/queue/scan", settingsJs);
+        // Wave 7: mode select + auto-match/auto-binding switches + Fix timing action.
+        Assert.Contains("afSyncCfg-mode", settingsJs);
+        Assert.Contains("autoAnalyzeOnMatch", settingsJs);
+        Assert.Contains("autoAcceptBinding", settingsJs);
+        Assert.Contains("AF_SYNC_MODE_PRESETS", settingsJs);
+        Assert.Contains("/AngelFin/synchronization/fix", settingsJs);
+        Assert.Contains("data-af-sync-action", settingsJs);
+        Assert.Contains("'fix'", settingsJs);
+    }
+
+    [Fact]
+    public void SyncPanel_RendersFixTimingButton_AsDelegatedButton_NoNestedForm()
+    {
+        var controller = new AngelFinSynchronizationController();
+        var html = controller.BuildPanelHtml("flt_sync_ui_movie", null, null, null);
+
+        Assert.Contains("<button type='button' class='btn btn-s af-sync-fix' data-af-sync-action='fix'>Fix timing</button>", html);
+        Assert.DoesNotContain("<form", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

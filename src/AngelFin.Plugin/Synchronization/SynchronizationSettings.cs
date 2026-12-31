@@ -8,20 +8,32 @@ namespace AngelFin.Plugin.Synchronization;
 /// <summary>Admin-controlled synchronization settings persisted as camelCase JSON.</summary>
 public sealed class SynchronizationSettings
 {
+    /// <summary>
+    /// Wave 7 mode preset: <c>off</c>, <c>analyze</c> or <c>automatic</c> (default).
+    /// </summary>
+    [JsonPropertyName("mode")]
+    public string Mode { get; set; } = "automatic";
+
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; } = true;
 
     [JsonPropertyName("reportOnly")]
-    public bool ReportOnly { get; set; } = true;
+    public bool ReportOnly { get; set; }
 
     [JsonPropertyName("autoAnalyzeOnDownload")]
-    public bool AutoAnalyzeOnDownload { get; set; }
+    public bool AutoAnalyzeOnDownload { get; set; } = true;
+
+    [JsonPropertyName("autoAnalyzeOnMatch")]
+    public bool AutoAnalyzeOnMatch { get; set; } = true;
+
+    [JsonPropertyName("autoAcceptBinding")]
+    public bool AutoAcceptBinding { get; set; } = true;
 
     [JsonPropertyName("autoApplyHighConfidence")]
-    public bool AutoApplyHighConfidence { get; set; }
+    public bool AutoApplyHighConfidence { get; set; } = true;
 
     [JsonPropertyName("enableDriftCorrection")]
-    public bool EnableDriftCorrection { get; set; }
+    public bool EnableDriftCorrection { get; set; } = true;
 
     [JsonPropertyName("enableAudioAnalysis")]
     public bool EnableAudioAnalysis { get; set; }
@@ -33,7 +45,7 @@ public sealed class SynchronizationSettings
     public double MaxAutomaticScaleDelta { get; set; } = 0.06;
 
     [JsonPropertyName("minConfidence")]
-    public double MinConfidence { get; set; } = 0.80;
+    public double MinConfidence { get; set; } = 0.75;
 
     [JsonPropertyName("backgroundAnalysisConcurrency")]
     public int BackgroundAnalysisConcurrency { get; set; } = 1;
@@ -132,9 +144,72 @@ public sealed class SynchronizationSettings
     [JsonPropertyName("audioValidationToleranceMs")]
     public long AudioValidationToleranceMs { get; set; } = 250;
 
+    /// <summary>Normalizes <see cref="Mode"/> to one of off / analyze / automatic.</summary>
+    public static string NormalizeMode(string? mode)
+    {
+        var value = (mode ?? string.Empty).Trim().ToLowerInvariant();
+        return value switch
+        {
+            "off" => "off",
+            "analyze" => "analyze",
+            "automatic" => "automatic",
+            _ => "automatic"
+        };
+    }
+
+    /// <summary>
+    /// Wave 7: applies the named mode preset (off / analyze / automatic) to the
+    /// switches it controls. Explicit per-field overrides applied afterwards are
+    /// preserved until the next preset application.
+    /// </summary>
+    public SynchronizationSettings ApplyModePreset()
+    {
+        Mode = NormalizeMode(Mode);
+        switch (Mode)
+        {
+            case "off":
+                Enabled = false;
+                ReportOnly = true;
+                AutoApplyHighConfidence = false;
+                AutoAnalyzeOnDownload = false;
+                AutoAnalyzeOnMatch = false;
+                AutoAcceptBinding = false;
+                EnableDriftCorrection = false;
+                break;
+            case "analyze":
+                Enabled = true;
+                ReportOnly = true;
+                AutoApplyHighConfidence = false;
+                AutoAnalyzeOnDownload = true;
+                AutoAnalyzeOnMatch = true;
+                AutoAcceptBinding = false;
+                EnableDriftCorrection = true;
+                break;
+            default:
+                Mode = "automatic";
+                Enabled = true;
+                ReportOnly = false;
+                AutoApplyHighConfidence = true;
+                AutoAnalyzeOnDownload = true;
+                AutoAnalyzeOnMatch = true;
+                AutoAcceptBinding = true;
+                EnableDriftCorrection = true;
+                break;
+        }
+
+        return this;
+    }
+
     /// <summary>Sanitizes ranges in place and returns this instance.</summary>
     public SynchronizationSettings Clamp()
     {
+        var normalizedMode = NormalizeMode(Mode);
+        if (!string.Equals(normalizedMode, Mode, StringComparison.Ordinal))
+        {
+            Mode = normalizedMode;
+            ApplyModePreset();
+        }
+
         MaxAutomaticOffsetMs = Math.Max(0, MaxAutomaticOffsetMs);
         MaxAutomaticScaleDelta = Math.Clamp(MaxAutomaticScaleDelta, 0.0, 0.5);
         MinConfidence = Math.Clamp(MinConfidence, 0.0, 1.0);
@@ -176,9 +251,12 @@ public sealed class SynchronizationSettings
     /// <summary>Deep copy of the settings (safe to mutate before saving).</summary>
     public SynchronizationSettings Copy() => new()
     {
+        Mode = Mode,
         Enabled = Enabled,
         ReportOnly = ReportOnly,
         AutoAnalyzeOnDownload = AutoAnalyzeOnDownload,
+        AutoAnalyzeOnMatch = AutoAnalyzeOnMatch,
+        AutoAcceptBinding = AutoAcceptBinding,
         AutoApplyHighConfidence = AutoApplyHighConfidence,
         EnableDriftCorrection = EnableDriftCorrection,
         EnableAudioAnalysis = EnableAudioAnalysis,
@@ -249,20 +327,56 @@ public sealed class SynchronizationSettingsStore
         {
             if (!File.Exists(_filePath))
             {
-                return new SynchronizationSettings().Clamp();
+                return new SynchronizationSettings().ApplyModePreset().Clamp();
             }
 
             var json = File.ReadAllText(_filePath);
-            var settings = JsonSerializer.Deserialize<SynchronizationSettings>(json, SerializerOptions);
-            return (settings ?? new SynchronizationSettings()).Clamp();
+            var hasMode = HasModeProperty(json);
+            var settings = JsonSerializer.Deserialize<SynchronizationSettings>(json, SerializerOptions)
+                           ?? new SynchronizationSettings();
+            if (!hasMode)
+            {
+                // Wave 7 legacy migration: a settings file written before the
+                // mode preset existed flips to automatic on first load.
+                settings.Mode = "automatic";
+                settings.ApplyModePreset();
+            }
+
+            return settings.Clamp();
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException
                                        or NotSupportedException)
         {
             _warn?.Invoke(
                 $"synchronization settings: corrupt or unreadable file {_filePath}, using defaults ({ex.GetType().Name}: {ex.Message})");
-            return new SynchronizationSettings().Clamp();
+            return new SynchronizationSettings().ApplyModePreset().Clamp();
         }
+    }
+
+    private static bool HasModeProperty(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "mode", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Let the caller's deserialize path report the corrupt file.
+        }
+
+        return false;
     }
 
     /// <summary>Clamps and atomically writes settings.</summary>

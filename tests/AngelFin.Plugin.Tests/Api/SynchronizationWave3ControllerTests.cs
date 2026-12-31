@@ -207,7 +207,7 @@ public sealed class SynchronizationWave3ControllerTests : IDisposable
         var queue = JsonOf(controller.GetQueue());
         Assert.True(queue.GetProperty("ok").GetBoolean());
         Assert.True(queue.GetProperty("paused").GetBoolean());
-        Assert.False(queue.GetProperty("autoAnalyzeOnDownload").GetBoolean());
+        Assert.True(queue.GetProperty("autoAnalyzeOnDownload").GetBoolean());
         Assert.Equal(2, queue.GetProperty("counts").GetProperty("queued").GetInt32());
         Assert.Equal(2, queue.GetProperty("counts").GetProperty("total").GetInt32());
 

@@ -164,7 +164,8 @@ public sealed class SynchronizationStoreTests : IDisposable
         Assert.Null(store.GetManual(key));
         var settings = store.LoadSettings();
         Assert.True(settings.Enabled);
-        Assert.True(settings.ReportOnly);
+        Assert.False(settings.ReportOnly);
+        Assert.Equal("automatic", settings.Mode);
         Assert.NotEmpty(_warnings);
     }
 
@@ -226,15 +227,18 @@ public sealed class SynchronizationStoreTests : IDisposable
     {
         var store = NewStore();
         var defaults = store.LoadSettings();
+        Assert.Equal("automatic", defaults.Mode);
         Assert.True(defaults.Enabled);
-        Assert.True(defaults.ReportOnly);
-        Assert.False(defaults.AutoAnalyzeOnDownload);
-        Assert.False(defaults.AutoApplyHighConfidence);
-        Assert.False(defaults.EnableDriftCorrection);
+        Assert.False(defaults.ReportOnly);
+        Assert.True(defaults.AutoAnalyzeOnDownload);
+        Assert.True(defaults.AutoAnalyzeOnMatch);
+        Assert.True(defaults.AutoAcceptBinding);
+        Assert.True(defaults.AutoApplyHighConfidence);
+        Assert.True(defaults.EnableDriftCorrection);
         Assert.False(defaults.EnableAudioAnalysis);
         Assert.Equal(30_000, defaults.MaxAutomaticOffsetMs);
         Assert.Equal(0.06, defaults.MaxAutomaticScaleDelta);
-        Assert.Equal(0.80, defaults.MinConfidence);
+        Assert.Equal(0.75, defaults.MinConfidence);
         Assert.Equal(1, defaults.BackgroundAnalysisConcurrency);
         Assert.Equal(300_000, defaults.ManualOffsetLimitMs);
         Assert.Equal(0.10, defaults.ExcessiveClippingEntryRatio);
