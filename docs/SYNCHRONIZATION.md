@@ -1,11 +1,14 @@
-# AngelFin Filter Synchronization (Waves 1–4 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints)
+# AngelFin Filter Synchronization (Waves 1–5 — manual timing, subtitle-anchor analysis, drift/edition detection, timing fingerprints, optional audio, benchmark tooling)
 
 > Scope: Wave 1 (spec Priority 1) manual timing correction, Wave 2 (spec Priority 2)
 > subtitle-anchor synchronization analysis, Wave 3 (spec Priority 3) linear drift
 > estimation, edition-change detection, the scheduled analysis task and automation
-> settings, and Wave 4 (spec Priority 4) versioned timing fingerprints + Community
-> contract. Later W5 adds optional audio analysis and benchmark tooling on top of
-> these interfaces.
+> settings, Wave 4 (spec Priority 4) versioned timing fingerprints + Community
+> contract, and Wave 5 (spec Priority 5) optional isolated audio provider,
+> audio-landmark fingerprints, subtitle-audio validation, benchmark/diagnostic
+> tooling and the final architecture/limitations assessment.
+>
+> Backward-compatibility assessment: see `docs/BACKWARD-COMPATIBILITY.md`.
 
 ## Goals and constraints
 
@@ -50,8 +53,17 @@ Pure engines live in `src/AngelFin.Plugin/Synchronization/` and carry **no
 | `JellyfinLocalSubtitleSource.cs` | Wave 2: embedded tracks + sidecars + optional subtitlecat fallback adapter |
 | `DriftEstimator.cs` | Wave 3: constant-vs-linear drift study, robust weighted least-squares fit, known-ratio snapping hints, deterministic holdout model selection |
 | `EditionChangeDetector.cs` | Wave 3: piecewise-constant change-point detection, jump location/delta, near-end note, piecewise holdout validation |
-| `SynchronizationAnalysisQueue.cs` | Wave 3: persistent resumable cancellable queue (`analysis-queue.json`) + stats store (`analysis-stats.json`) |
-| `SynchronizationAnalysisTask.cs` | Wave 3: Jellyfin-agnostic scheduled task `AngelFin — Analyze Filter Timing` (bounded concurrency, progress, stats) |
+| `SynchronizationAnalysisQueue.cs` | Wave 3: persistent resumable cancellable queue (`analysis-queue.json`) + stats store (`analysis-stats.json`); Wave 5 adds optional `benchmarkId` on entries |
+| `SynchronizationAnalysisTask.cs` | Wave 3: Jellyfin-agnostic scheduled task `AngelFin — Analyze Filter Timing` (bounded concurrency, progress, stats); Wave 5 drains benchmark entries without touching live stats |
+| `Synchronization/Audio/AudioEnvelope.cs` | Wave 5: pure 100 Hz energy/dB envelope + normalised onset strength from mono PCM |
+| `Synchronization/Audio/AudioAlignment.cs` | Wave 5: pure normalised cross-correlation, peak-ratio confidence, parabolic sub-frame refinement, fine PCM correlation |
+| `Synchronization/Audio/IAudioSampleProvider.cs` | Wave 5: pure windowed PCM read contract + `GetEnvelopeAsync` helper |
+| `Synchronization/Audio/AudioSyncProvider.cs` | Wave 5: optional audio fingerprint alignment + subtitle-audio validation (short-circuit when disabled) |
+| `Synchronization/Audio/AudioEvidenceCombiner.cs` | Wave 5: pure audio-evidence/validation application to analyzer outcomes |
+| `Synchronization/Audio/AudioFingerprintGenerator.cs` | Wave 5: deterministic audio-landmark fingerprint builder (onsets + coarse energy) |
+| `Synchronization/Audio/FfmpegAudioSampleProvider.cs` | Wave 5: Jellyfin/FFmpeg window-decode adapter (timeout, bounded buffer, kill on cancel/timeout) |
+| `Synchronization/SyncBenchmarkRunner.cs` | Wave 5: pure benchmark aggregation (counts, median/p95 error, false-positive rate, bounded report) |
+| `Synchronization/SyncBenchmarkCoordinator.cs` | Wave 5: benchmark job files + final bounded report writer (never touches live results) |
 
 Jellyfin-touching adapters live outside the Synchronization namespace:
 
@@ -71,6 +83,12 @@ Jellyfin-touching adapters live outside the Synchronization namespace:
 - `src/AngelFin.Plugin/Api/AngelFinCommunityController.cs` — best-effort
   `autoAnalyzeOnDownload` hook after a successful Community deploy (bounded to 50
   candidates, never blocks or fails the fetch).
+- `scripts/sync-benchmark.py` — stdlib-only CLI driver for the benchmark endpoints
+  (administrator API key header; never uploads; read-only against playback).
+
+Wave 5 keeps every audio code path out of playback: `ApplyForPlayback` never touches
+the audio provider (FFmpeg runs only from explicit analyze/reanalyze, the scheduled
+analysis task, or benchmark entries).
 
 ### Pipeline placement
 
@@ -98,8 +116,10 @@ Layout under `DataPath/angelfin/synchronization/`:
 settings.json                       SynchronizationSettings
 results/<storageKey>.json           one SynchronizationResult per file
 manual/<storageKey>.json            one ManualTimingAdjustment per file
-analysis-queue.json                 persistent analysis queue + paused flag
+analysis-queue.json                 persistent analysis queue + paused flag (+ benchmarkId entries)
 analysis-stats.json                 cumulative + last-run summary statistics
+benchmark/jobs/<benchmarkId>.json   Wave 5 benchmark job state (key fields only; no media paths)
+benchmark/benchmark-<utc>.json      Wave 5 bounded benchmark report (no media paths) 
 ```
 
 ### Lookup identity
@@ -241,6 +261,11 @@ copying metadata by reference with a new `Entries` list; `Episodes = null`.
 | `enableTimingOnlyMatching` | false | W2: allow timing-only fallback |
 | `enableSubtitlecatFallbackForSync` | false | W2: allow network subtitle fallback |
 | `fingerprintMinMatchedAnchors` | 6 | W4: matched-window gate for fingerprint evidence (clamp 1..32) |
+| `ffmpegPath` | `""` | W5: optional FFmpeg executable path fallback when the server media encoder path is unavailable |
+| `audioMinConfidence` | 0.5 | W5: minimum composite audio alignment confidence (clamp 0..1); below = no result |
+| `audioWindowCount` | 8 | W5: distributed audio windows per alignment/validation pass (clamp 1..16) |
+| `audioWindowSeconds` | 30 | W5: requested audio window length seconds (clamp 5..120; decode capped at 30 s per call) |
+| `audioValidationToleranceMs` | 250 | W5: tolerance between audio/subtitle offsets for agreement/validation (clamp 50..2000) |
 | `driftMinAnchorsPerThird` | 2 | W3: minimum anchors in each runtime third for linear selection (clamp 0..100) |
 | `editionChangeMinJumpMs` | 1500 | W3: minimum segment-median jump / complexity penalty basis (clamp 100..60000) |
 | `editionChangeMinAnchorsPerSegment` | 4 | W3: minimum anchors per piecewise segment (clamp 2..100) |
@@ -270,6 +295,8 @@ max ≥ min), Wave-3 fields per the table above.
 | POST | `/AngelFin/synchronization/queue/resume` | persist `paused = false` (`{ ok, paused }`) |
 | POST | `/AngelFin/synchronization/queue/cancel` | clear pending Queued entries only (`{ ok, canceled }`) |
 | POST | `/AngelFin/synchronization/queue/scan` | enqueue up to `limit` (default 25, max 200) unprocessed loaded filter × local media candidates (`{ ok, enqueued }`); kicks the task when > 0 |
+| POST | `/AngelFin/synchronization/benchmark` | Wave 5: enqueue a dry-run benchmark over loaded filters × local media candidates; JSON/form `{ limit? (default 50, max 200), filterIds?, scope?, groundTruths? }`; responds `{ ok, benchmarkId, total, enqueued, dryRun: true, status, note }` |
+| GET | `/AngelFin/synchronization/benchmark/{id}` | Wave 5: benchmark job status `{ ok, benchmarkId, status, totalItems, completedItems, reportFile, summary, summaryText, dryRun: true, playbackChanged: false, note }` |
 
 All handlers accept form or JSON bodies where applicable, resolve services null-safely,
 swallow failures as empty/error JSON, and require `Policies.RequiresElevation` (the
@@ -743,6 +770,238 @@ revision → new key). `maxAutomaticScaleDelta` is an automatic-application limi
   `Revision.document`, so fingerprint metadata stays out of list payloads and rides
   only with a specific revision document fetch/download.
 
+## Wave 5 — optional audio, audio-landmark fingerprints and benchmark tooling (spec Priority 5)
+
+Everything in Wave 5 is OPTIONAL, DISABLED BY DEFAULT
+(`settings.EnableAudioAnalysis == false`), and ISOLATED from the core subtitle-anchor
+implementation. No audio samples, frames, subtitle text or media paths are persisted
+in fingerprints, results or benchmark reports (benchmark reports may carry only a
+local-only path/file-identity hash).
+
+### Audio provider (`Synchronization/Audio/`)
+
+- **Pure PCM descriptors (`AudioEnvelope`)**: from a mono `short[]` window compute a
+  100 Hz energy/dB envelope (20 ms frame window, 10 ms hop) and a normalised
+  spectral-flux-style onset strength (positive dB difference of consecutive frames
+  divided by 24 dB, clamped 0..1). No FFT dependency, deterministic, dB clamped
+  [-80, 0], 3-decimal rounding.
+- **Pure alignment (`AudioAlignment`)**:
+  - zero-mean normalised cross-correlation over an explicit lag range with an
+    overlap floor; lag L pairs `reference[i]` with `local[i + L]` so a positive
+    offset means local audio is LATER (same convention as `TimelineTransformer`);
+  - composite confidence = `max(0, peakCorrelation) × (0.5 + 0.5 × peakRatio)` where
+    `peakRatio = clamp((peak − secondPeak) / peak, 0..1)` measured at least 300 ms
+    away from the peak; below the configured threshold (`audioMinConfidence`,
+    default 0.5) callers return no result — never a guess;
+  - parabolic interpolation on the three scores around the peak for sub-frame
+    refinement; `FineAlign` performs sample-level correlation on box-decimated
+    (~2 kHz) raw PCM within ±20 ms of a coarse lag (mkv-offset's coarse/fine shape);
+  - all methods never throw and return null on unusable input.
+- **Sample provider contract (`IAudioSampleProvider`)**: `ReadMonoAsync(mediaPath,
+  startMs, durationMs, fine, ct)` returns 8 kHz mono samples (48 kHz for `fine`),
+    null on failure. Cheap window reads only: `-ss`, `-t`, `-ac 1`, `-ar 8000|48000`,
+    `-vn`, `-f s16le pipe:1`; hard 10 s timeout per window; bounded output buffer
+    (30 s of audio maximum per call, decoded bytes capped accordingly); process tree
+    killed on cancellation/timeout; bounded stderr tail (2 KB) for diagnostics only.
+- **Jellyfin adapter (`FfmpegAudioSampleProvider`)**: FFmpeg path resolution inspects
+  Jellyfin 12.4's `IMediaEncoder.EncoderPath` first (injected provider from the
+  plugin constructor), then the configurable `ffmpegPath` setting; if neither
+  resolves it logs a warning once and returns null — never crashes. Runs
+  `ProcessStartInfo` with `ArgumentList` (no shell). Captures no media output beyond
+  the decoded samples.
+- **Optional provider (`AudioSyncProvider`)**:
+  - `TryAlignToReferenceAudio(mediaPath, referenceAudioFingerprint, settings, ct)`
+    → `AudioAlignmentResult?`: aligns the local audio to a filter's
+    `audio-landmarks` fingerprint over distributed short windows (up to
+    `audioWindowCount`), per-window threshold, weighted-median consensus with
+    ±`audioValidationToleranceMs` inliers, at least 2 accepted windows (when ≥ 2
+    evaluated), confidence = weighted mean × inlier ratio, below threshold ⇒ null.
+    Window search range is bounded by the 30 s per-call decode cap (search =
+    min(`maxAutomaticOffsetMs`, (30000 − windowSpan)/2)).
+  - `TryValidateSubtitleAlignment(mediaPath, localCues, runtimeMs, settings, ct)`
+    → `SubtitleAudioValidationResult`: correlates the local subtitle cue activity
+    envelope (100 ms occupancy bins) with the local audio energy envelope over
+    distributed windows. High correlation within `audioValidationToleranceMs` of
+    the subtitle-derived offset ⇒ `Consistent`; a clear audio peak elsewhere ⇒
+    `Conflicting` with `AudioPeakOffsetMs`; no clear peak ⇒ `Unknown`. It may only
+    validate local subtitle alignment — it never claims to establish the reference
+    alignment independently. Validation windows are capped at 20 s so the ±search
+    range fits inside the 30 s read cap (`search = min(maxAutomaticOffsetMs,
+    (30000 − windowLen)/2)`, default ±5 s).
+  - All entry points short-circuit when `EnableAudioAnalysis == false`; failures
+    return null/`Unknown` and never throw except caller cancellation.
+
+### Analyzer integration (`AudioEvidenceCombiner` + service analysis path)
+
+The audio provider runs ONLY on the analysis path (explicit `POST
+/AngelFin/synchronization/analyze|reanalyze`, the scheduled analysis task, and the
+benchmark runner) — NEVER in playback (`ApplyForPlayback` never touches audio).
+
+- **Audio fingerprint evidence**: when audio analysis is enabled and the filter
+  timeline carries a validated `audio-landmarks` fingerprint, the service calls
+  `TryAlignToReferenceAudio` and passes the numeric observation into the analyzer.
+  A passing observation (confidence ≥ `audioMinConfidence`) is an INDEPENDENT
+  evidence method:
+  - if subtitle-anchor/fingerprint analysis also produced a passing result and
+    `|audioOffset − subtitleOffset| ≤ audioValidationToleranceMs`: method becomes
+    `AudioFingerprint`, diagnostics record
+    `agreementAcrossIndependentMethods: true`, offset/status/confidence from the
+    full consensus result are kept;
+  - if they disagree beyond tolerance: the subtitle result is kept, confidence is
+    halved, `RequiresReview = true`, and the review reason records the
+    disagreement (never silently picks one);
+  - if no subtitle evidence passed: an audio-only `AudioFingerprint` result is
+    produced (`OffsetMs = audio offset`, status `AlreadyAligned`/`ConstantOffset`
+    by `alreadyAlignedToleranceMs`, confidence = audio confidence,
+    matched/total anchors = windows used/total, `source: "audio"` diagnostics;
+    `RequiresReview` when confidence is below `minConfidence`).
+- **Subtitle-audio validation**: runs only after subtitle analysis produced a
+  result (`SubtitleAnchors`/`SubtitleTimingFingerprint`) and audio analysis is
+  enabled. The verdict is attached to `DiagnosticsJson` as `audioValidation`:
+  `Consistent` only adds diagnostics (`audioValidationSupportsApproval: true`) and
+  never changes or raises confidence; `Conflicting` sets `RequiresReview = true`,
+  halves confidence, records `audioPeakOffsetMs` and appends a review reason;
+  `Unknown` only annotates.
+- Playback gating is unchanged: audio results are report-only by default and apply
+  only through the same status/confidence/offset/scale/review gates as subtitle
+  results.
+
+### Audio-landmark fingerprints (optional variant)
+
+- Additive fingerprint shape: `method: "audio-landmarks"` with windows carrying
+  `referenceTimeMs`, `onsetMs` (int[], relative to `referenceTimeMs`, 10 ms
+  quantisation, 1..64 entries, strictly ascending, 0..30 000 ms) and optional
+  `windowEnergyDb` (sbyte[] coarse envelope, ≤ 100 points). No audio samples.
+- Plugin validator (`SynchronizationFingerprintValidator`): accepts either
+  `"subtitle-timing"` or `"audio-landmarks"`; unknown version/method rejected;
+  version 1, 4..32 windows sorted/distinct by `referenceTimeMs`, runtime ±1 % when
+  known, serialized size ≤ 16 KB. The W4 `subtitle-timing` validation/tests are
+  unchanged.
+- Generator (`AudioFingerprintGenerator`): pure `Generate(windows, runtimeMs,
+  frameRate?, options)` over already-decoded envelope windows (local maxima of
+  onset strength above threshold, ≤ 64 strongest quantised to 10 ms; coarse energy
+  evenly sampled to ≤ 100 sbytes), and `GenerateAsync(mediaPath, runtimeMs,
+  provider, settings, ...)` which reads short 8 kHz windows only when
+  `EnableAudioAnalysis` is true. Generation stays opt-in: no automatic pipeline
+  attachment is wired yet (the generation pipeline has no media audio path wired
+  cheaply; the API + tests are provided and documented as opt-in).
+- Community zod schema (`src/lib/schema-v1.ts`): additive union variant for
+  `method: "audio-landmarks"` with the same strict bounds (windows 4..32, onsets
+  1..64, multiples of 10 ms, 0..30 000 ms, strictly ascending, energy ≤ 100 points
+  and -128..127, runtime ±1 %, 16 KB raw cap). The existing `subtitle-timing`
+  schema and tests are unchanged; documents without the block validate as before.
+
+### Benchmark / diagnostic tooling (spec §19)
+
+- `SyncBenchmarkRunner` (pure): aggregates synthetic or real analyzer outcomes
+  without touching playback, manual records or live cached results. Counts: total,
+  analyzed, already-aligned, constant-offset, linear-drift, needs-review,
+  insufficient-evidence, failed, suspected-edition-mismatch. Metrics: median and
+  p95 prediction error (only when ground truth offset/scale is supplied; error is
+  evaluated at the runtime midpoint), average processing time, peak working-set
+  delta (best effort), corrections applied, ground-truth evaluated count, and
+  false-positive correction count/rate (corrections applied that are wrong vs
+  ground truth beyond a 250 ms tolerance; null when no ground truth — never
+  fabricated).
+- `SyncBenchmarkCoordinator`: job files under
+  `DataPath/angelfin/synchronization/benchmark/jobs/<id>.json` (key fields only, no
+  media paths) and final report
+  `benchmark-<utc-timestamp>.json` (bounded ≤ 512 KB, ≤ 200 rows, no media paths
+  beyond optional local path/file-identity hash, note stating dry-run and that
+  real-world numbers require local media). It never writes manual records and never
+  invalidates/writes live cached analysis results.
+- Queue integration: `POST /AngelFin/synchronization/benchmark` enumerates loaded
+  filters × local media candidates (bounded `limit`, default 50 max 200, optional
+  `filterIds`, optional `groundTruths`), creates a job, enqueues benchmark entries
+  (`SynchronizationQueueEntry.benchmarkId`, distinct from normal entries), and
+  kicks the scheduled analysis task. The task calls
+  `IFilterSynchronizationService.AnalyzeBenchmarkAsync` (skips cache invalidation
+  and `SaveResult`), reports each row to the coordinator, and finalizes the report
+  when all rows complete. Benchmark entries do not touch `analysis-stats.json`.
+  `GET /AngelFin/synchronization/benchmark/{id}` returns status/counts/report file
+  name/summary; unknown ids 404, invalid ids 400.
+- CLI: `scripts/sync-benchmark.py` (stdlib only) starts a benchmark with an
+  administrator Jellyfin API key (`ANGELFIN_JELLYFIN_API_KEY` or
+  `~/.config/angelfin/jellyfin-api-key`; header `Authorization: MediaBrowser
+  Token="…"`; key never printed), polls until completion, and prints the summary
+  (`--limit`, `--filter-id`, `--scope`, `--timeout`, `--interval`, `--json`). It is
+  read-only against playback and never uploads anything.
+
+#### How to run the benchmark
+
+1. Ensure the plugin is loaded and the desired filters are present under
+   `data/angelfin/filters/` with matching local media items (compatibility column).
+2. Start the benchmark:
+
+   ```bash
+   export ANGELFIN_JELLYFIN_API_KEY=...   # or use --api-key-file (0600)
+   python3 scripts/sync-benchmark.py --base-url http://<jellyfin>:8096 --limit 25
+   ```
+
+   or call the admin API directly:
+
+   ```bash
+   curl -s -X POST http://<jellyfin>:8096/AngelFin/synchronization/benchmark \
+     -H 'Authorization: MediaBrowser Token="<key>"' \
+     -H 'Content-Type: application/json' \
+     -d '{"limit":25,"dryRun":true}'
+   curl -s http://<jellyfin>:8096/AngelFin/synchronization/benchmark/<benchmarkId> \
+     -H 'Authorization: MediaBrowser Token="<key>"'
+   ```
+
+3. Read `reportFile` under `.../angelfin/synchronization/benchmark/` or the `summary`
+   block in the status response. Ground truth (optional) can be supplied as
+   `groundTruths: [{ filterId, itemId, mediaSourceId?, episodeKey?, offsetMs, scale? }]`
+   to obtain prediction error and false-positive metrics.
+4. Real-world numbers only exist after running this against real local media —
+   the tool reports what actually happened (null/`n/a` when a metric cannot be
+   measured; nothing is fabricated).
+
+### Performance notes
+
+- Every FFmpeg call decodes only a short window (≤ 30 s of audio at 8 kHz mono,
+  or 48 kHz for fine PCM), with a 10 s hard timeout and bounded buffers; windows
+  are distributed across the runtime (max `audioWindowCount` = 16).
+- No full-movie decoding, no GPU, no FFT, no external service. Envelope extraction
+  is O(samples); cross-correlation is O(windowFrames × lags) over 100 Hz envelopes
+  (≤ a few thousand frames per window), cached nowhere and discarded after each
+  window.
+- Benchmark concurrency inherits the scheduled task's
+  `backgroundAnalysisConcurrency` (default 1) and writes only the final bounded
+  report (≤ 512 KB) plus small per-job key files.
+
+### Remaining limitations (honest assessment)
+
+- **Subtitle-vs-audio precision is ~±150 ms.** Subtitle cue timing approximates
+  speech and audio envelopes are coarse; the 150 ms minimum consensus tolerance and
+  250 ms audio validation/agreement tolerance account for this. Audio offsets are
+  quantised to 10 ms envelope frames with parabolic sub-frame refinement.
+- **A cut in the last ~12 % of a runtime can go unnoticed** by a single global
+  offset (Wave 3 flags explicit near-end discontinuities when enough anchors fall
+  there; piecewise enforcement is still not implemented — only detection and
+  review).
+- **Timing-only matching remains report-only** (`timingOnlyMaxConfidence` default
+  0.6, `RequiresReview = true`, requires enablement + explicit approval).
+- **Piecewise synchronization is not enforced**; `PossibleDifferentEdition`
+  withholds automatic application.
+- **Audio is optional and disabled by default.** It requires an FFmpeg executable
+  (server media encoder path or `ffmpegPath`) and matching local media with an
+  audio track; without it, audio fingerprint/validation degrade to skipped/Unknown.
+  Audio fingerprint alignment search is bounded by the 30 s per-call decode cap
+  (default ~±8–10 s around the fingerprint window; validation ~±5 s).
+- **Audio-landmark fingerprint generation is opt-in and not automatically attached
+  in the generation pipeline yet** (API + tests provided; generation pipeline lacks
+  a cheap media audio path); existing filters carry only subtitle-timing
+  fingerprints unless an audio fingerprint is generated/attached explicitly.
+- **No live-validated real-world benchmark numbers yet.** All Wave 5 verification
+  is deterministic synthetic fixtures and unit/integration tests; real-media
+  benchmark results require running `scripts/sync-benchmark.py` against local media.
+- **No live Jellyfin deployment/restart was performed for Wave 5**; the FFmpeg
+  adapter was verified with process-level fake scripts, not a live media file.
+- Audio-to-audio fine PCM alignment API is implemented and tested but the provider
+  uses coarse envelope + parabolic refinement (fingerprint carries no raw PCM to
+  refine against).
+
 ## Wave 1 scope vs remaining phases
 
 - **W1:** data model, persistence/caching-invalidation rules, immutable
@@ -765,8 +1024,18 @@ revision → new key). `maxAutomaticScaleDelta` is an automatic-application limi
   estimator/drift/edition path, assemble-draft attachment + `SeriesDraftAssembler`
   per-episode carry-through + `CommunityIngestMapper` passthrough, Community zod
   schema acceptance (optional, strict bounds, no migration) and tests/docs.
-- **W5:** optional audio provider, audio-based subtitle validation, benchmark tooling,
-  validation report.
+- **W5 (done):** optional isolated audio provider (`Synchronization/Audio/`: pure
+  100 Hz envelope + onset strength, normalised cross-correlation with peak-ratio
+  confidence and parabolic refinement, fine PCM correlation, windowed PCM provider
+  contract, FFmpeg adapter with timeout/bounded buffers/kill-on-cancel, optional
+  `AudioSyncProvider` alignment + subtitle-audio validation, disabled by default,
+  never in playback), audio-landmark fingerprint variant (`method:
+  "audio-landmarks"` onsets + coarse energy, validator/generator, Community zod
+  additive variant with tests), analyzer evidence integration
+  (`AudioFingerprint` agreement/disagreement, validation Consistent/Conflicting/
+  Unknown rules), benchmark/diagnostic runner + persisted jobs/bounded reports +
+  queue/task benchmark mode + admin endpoints + stdlib `scripts/sync-benchmark.py`,
+  and final docs/backward-compatibility/limitations assessment.
 
 ## Security
 
