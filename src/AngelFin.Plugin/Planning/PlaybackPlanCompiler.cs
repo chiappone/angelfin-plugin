@@ -59,7 +59,7 @@ public sealed class PlaybackPlanCompiler
 
     private static readonly HashSet<string> KnownActions = new(StringComparer.Ordinal)
     {
-        "mute", "skip", "none"
+        "mute", "skip", "none", "warn"
     };
 
     public PlaybackPlan Compile(FilterDocument document, FilterPreferences? preferences = null) =>
@@ -108,7 +108,7 @@ public sealed class PlaybackPlanCompiler
             }
 
             var action = ApplyOverride(entry, prefs, warnings);
-            if (action == "none")
+            if (action is "none" or "warn")
             {
                 continue;
             }

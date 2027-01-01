@@ -698,10 +698,13 @@ public sealed class VisionSweepServiceTests : IDisposable
         Assert.Equal("sexNudity", sexual.Category);
         Assert.Equal("sexual", sexual.Subcategory);
         Assert.Equal(3, sexual.Severity);
-        Assert.Equal("skip", sexual.RecommendedAction);
+        Assert.Equal("warn", sexual.RecommendedAction); // unreviewed visual hits default to warn
         Assert.Equal("[REVIEW] passionate kiss (v0.70)", sexual.Label);
         Assert.Equal("vision-sweep", sexual.Provenance!.Source);
         Assert.False(sexual.Provenance.Reviewed);
+
+        var autoSkip = service.HitsToEntries(set, hits, Array.Empty<FilterEntry>(), autoSkipConfirmed: true);
+        Assert.Equal("skip", autoSkip[1].RecommendedAction);
     }
 
     [Fact]

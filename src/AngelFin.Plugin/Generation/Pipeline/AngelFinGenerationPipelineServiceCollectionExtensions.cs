@@ -77,6 +77,10 @@ public static class AngelFinGenerationPipelineServiceCollectionExtensions
 
         // The REAL pipeline — registered before AddAngelFinGenerationRunner so
         // the runner's TryAdd placeholder is a no-op.
+        services.AddSingleton<IImdbParentsGuideService>(sp => new ImdbParentsGuideService(
+            jellyfinDataPath(sp),
+            httpClient: null,
+            log: Log(sp)));
         services.AddSingleton<IGenerationPipeline>(sp => new GenerationPipeline(
             sp.GetRequiredService<ISubtitleAcquisitionService>(),
             sp.GetRequiredService<IGenerationItemProvisioner>(),
@@ -87,7 +91,8 @@ public static class AngelFinGenerationPipelineServiceCollectionExtensions
             sp.GetRequiredService<VisionSweepService>(),
             sp.GetRequiredService<IGenerationConfigStore>(),
             jellyfinDataPath(sp),
-            sp.GetRequiredService<ILogger<GenerationPipeline>>()));
+            sp.GetRequiredService<ILogger<GenerationPipeline>>(),
+            sp.GetRequiredService<IImdbParentsGuideService>()));
 
         return services;
     }

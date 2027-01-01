@@ -9,42 +9,35 @@ using AngelFin.Plugin.Generation.Pipeline;
 namespace AngelFin.Plugin.Generation.Analysis.Vision;
 
 /// <summary>
-/// Stage-3 whole-movie vision sweep (PLG-100a, port of the legacy TS
-/// <c>sweepMovie</c>/<c>parseSweepJson</c>/<c>hitsToEntries</c> in
-/// <c>AngelFinApp/src/lib/vision-classifier.ts</c>): scans EVERY trickplay
-/// sheet of the set so scenes the subtitle pass never sees are caught.
+/// Stage-3 whole-movie vision sweep (PLG-100a) upgraded with the resilient
+/// wrapper-stripping JSON parser, annotated 5×5 sub-grid splitting, per-tile
+/// adaptive shadow/contrast enhancement, optional 2× upscaled single-tile
+/// confirmation pass, IMDb Parents Guide prompt hints, and warn-by-default
+/// safe actions ported from <c>af_trickplay_scan.py</c>.
 ///
-/// Differences from the TS by design: the set's ACTUAL geometry (grid cols x
-/// rows, per-tile interval) is used everywhere the TS hardcoded 10x10 /
-/// 5000 ms, both in the sweep prompt wording and in the absolute-timestamp
-/// math. All other quirks are preserved: lenient per-hit-object regex parsing
-/// (unescaped quotes, trailing prose, think blocks), row/col clamped to the
-/// real grid dims, confidence clamped 0-1, desc truncated to 60 chars,
-/// empty-answers distinguished from garbage via the "hits" key and "[]"
-/// checks, per-sheet failures skipped without throwing, violence never
-/// merged with non-violence types, violence below 0.6 confidence ignored,
-/// dup-check against existing entries at ±5000 ms, and the -2000/+3000 ms
-/// padding for tile granularity.
+/// Uses the set's ACTUAL geometry (grid cols x rows, per-tile interval)
+/// everywhere — never hardcoding 10000 ms or 10×10.
 /// </summary>
 public sealed class VisionSweepService
 {
     private const string ViolenceType = "violence";
     private const double ViolenceConfidenceFloor = 0.6;
+    private const double DefaultTupleConfidence = 0.8;
     private const int MaxDescChars = 60;
     private const long DupOverlapMs = 5000;
     private const long StartPadMs = 2000;
     private const long EndPadMs = 3000;
 
-    private static readonly Regex ThinkBlocks = new(
-        @"<think>[\s\S]*?</think>", RegexOptions.Compiled);
+    internal static readonly Regex ThinkBlocks = new(
+        @"<think>[\s\S]*?</think>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CodeFence = new(
+        @"^```(?:json)?\s*|\s*```$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex HitsKey = new(
-        """["']?hits["']?\s*:""", RegexOptions.Compiled);
+        """["']?(?:hits|segments)["']?\s*:""", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex EmptyHitsArray = new(
         @"\[\s*\]", RegexOptions.Compiled);
 
-    // Port of the TS parseSweepJson objRe: GLM frequently emits malformed
-    // JSON (unescaped quotes in desc, trailing prose, missing commas), so
-    // each hit object is matched individually and leniently.
+    // Lenient fallback for malformed JSON (unescaped quotes in desc, trailing prose).
     private static readonly Regex HitObject = new(
         @"\{[^{}]*?""row""\s*:\s*(\d+)[^{}]*?""col""\s*:\s*(\d+)[^{}]*?""type""\s*:\s*""(sexual|nudity|violence)""" +
         @"[^{}]*?""confidence""\s*:\s*([\d.]+)[^{}]*?""desc""\s*:\s*""([^""]*)""",
@@ -54,9 +47,6 @@ public sealed class VisionSweepService
     private readonly LlmChatClient _chat;
     private readonly Action<string>? _log;
 
-    /// <param name="reader">Trickplay sheet reader (owned by the caller).</param>
-    /// <param name="chat">LLM chat client (owned by the caller).</param>
-    /// <param name="log">Optional progress/diagnostics sink (legacy onProgress/console.error).</param>
     public VisionSweepService(TrickplaySheetReader reader, LlmChatClient chat, Action<string>? log = null)
     {
         _reader = reader ?? throw new ArgumentNullException(nameof(reader));
@@ -64,25 +54,23 @@ public sealed class VisionSweepService
         _log = log;
     }
 
-    /// <summary>
-    /// Sweeps every sheet in the set with the vision model. Sheet failures
-    /// (missing file, HTTP error, unparseable reply) are logged and skipped —
-    /// never thrown. Returns hits with ABSOLUTE timestamps derived from the
-    /// set's actual geometry.
-    /// </summary>
     public async Task<IReadOnlyList<VisionSweepHit>> SweepAsync(
         TrickplaySheetSet? set,
         string model,
         string endpointUrl,
         string apiKey,
         CancellationToken ct,
-        string? provider = null) =>
-        (await SweepWithStatsAsync(set, model, endpointUrl, apiKey, ct, provider).ConfigureAwait(false)).Hits;
+        string? provider = null,
+        VisionSweepOptions? options = null) =>
+        (await SweepWithStatsAsync(set, model, endpointUrl, apiKey, ct, provider, options).ConfigureAwait(false)).Hits;
 
     /// <summary>
-    /// Same sweep as <see cref="SweepAsync"/> but returns sheet-level
-    /// accounting (<see cref="VisionSweepResult"/>) so the pipeline can tell
-    /// the truth about sheets that were skipped or returned unusable replies.
+    /// Sweeps every sheet in the set with the vision model. When
+    /// <paramref name="options"/> enables sub-grid splitting and the sheet file
+    /// decodes via SkiaSharp, splits into labeled enhanced sub-grids (e.g.
+    /// four 5×5 grids per 10×10 sheet) with optional 2× upscaled single-tile
+    /// confirmation. Otherwise falls back to sending the whole sheet with the
+    /// resilient parser. Sheet failures are logged and skipped — never thrown.
     /// </summary>
     public async Task<VisionSweepResult> SweepWithStatsAsync(
         TrickplaySheetSet? set,
@@ -90,7 +78,8 @@ public sealed class VisionSweepService
         string endpointUrl,
         string apiKey,
         CancellationToken ct,
-        string? provider = null)
+        string? provider = null,
+        VisionSweepOptions? options = null)
     {
         var hits = new List<VisionSweepHit>();
         var totalSheets = set?.SheetPaths.Count ?? 0;
@@ -103,13 +92,129 @@ public sealed class VisionSweepService
         var cols = set.TileWidth;
         var rows = set.TileHeight;
         var tilesPerSheet = (long)cols * rows;
-        var prompt = BuildSweepPrompt(cols, rows, set.IntervalMs);
         var analyzed = 0;
         var failed = 0;
         var summaryEvidenceSheets = 0;
+        var subgridSize = options?.SubgridSize ?? 0;
+        var enhance = options?.EnhanceTiles ?? false;
+        var confirmTiles = options?.ConfirmTiles ?? false;
+        var imdbBullets = options?.ImdbSexNudityBullets;
+        var confirmPrompt = confirmTiles ? BuildConfirmTilePrompt() : string.Empty;
 
         for (var sheetIndex = 0; sheetIndex < set.SheetPaths.Count; sheetIndex++)
         {
+            var sheetPath = set.SheetPaths[sheetIndex];
+            var subgrids = subgridSize > 0
+                ? TrickplayImageProcessor.SplitAnnotatedSubgrids(sheetPath, rows, cols, subgridSize, enhance)
+                : null;
+
+            if (subgrids is not null && subgrids.Count > 0)
+            {
+                var sheetOk = true;
+                var sheetHadEvidence = false;
+                var sheetCandidates = new List<SweepHitCandidate>();
+                var seenCoords = new HashSet<(int Row, int Col)>();
+
+                foreach (var chunk in subgrids)
+                {
+                    var subPrompt = BuildSubgridPrompt(chunk.SubRows, chunk.SubCols, chunk.Labeled, imdbBullets);
+                    string subReply;
+                    try
+                    {
+                        subReply = await _chat.CompleteVisionAsync(
+                            endpointUrl, model, apiKey, new[] { chunk.DataUrl }, subPrompt, ct, provider)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        sheetOk = false;
+                        _log?.Invoke($"[sweep] sheet {sheetIndex} subgrid ({chunk.RowOffset},{chunk.ColOffset}) failed: {ex.Message}");
+                        continue;
+                    }
+
+                    if (HasRecognizableSweepResult(subReply))
+                    {
+                        sheetHadEvidence = true;
+                    }
+
+                    var parsedSub = ParseSweepReply(subReply, chunk.SubRows, chunk.SubCols, zeroIndexed: true);
+                    if (parsedSub is null)
+                    {
+                        sheetOk = false;
+                        _log?.Invoke($"[sweep] sheet {sheetIndex} subgrid ({chunk.RowOffset},{chunk.ColOffset}): unparseable response ({subReply.Length} char(s))");
+                        continue;
+                    }
+
+                    foreach (var h in parsedSub)
+                    {
+                        var absRow = Math.Clamp(chunk.RowOffset + h.Row, 0, rows - 1);
+                        var absCol = Math.Clamp(chunk.ColOffset + h.Col, 0, cols - 1);
+                        if (seenCoords.Add((absRow, absCol)))
+                        {
+                            sheetCandidates.Add(h with { Row = absRow, Col = absCol });
+                        }
+                    }
+                }
+
+                if (sheetHadEvidence)
+                {
+                    summaryEvidenceSheets++;
+                }
+
+                if (sheetOk)
+                {
+                    analyzed++;
+                }
+                else
+                {
+                    failed++;
+                }
+
+                foreach (var candidate in sheetCandidates)
+                {
+                    var reason = candidate.Desc;
+                    if (confirmTiles)
+                    {
+                        var tileUrl = TrickplayImageProcessor.CropUpscaledTileDataUrl(
+                            sheetPath, candidate.Row, candidate.Col, rows, cols, scale: 2, enhance: enhance);
+                        if (!string.IsNullOrEmpty(tileUrl))
+                        {
+                            string confirmReply;
+                            try
+                            {
+                                confirmReply = await _chat.CompleteVisionAsync(
+                                    endpointUrl, model, apiKey, new[] { tileUrl }, confirmPrompt, ct, provider)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                _log?.Invoke($"[sweep] confirm failed on sheet {sheetIndex} r{candidate.Row}c{candidate.Col}: {ex.Message}");
+                                continue;
+                            }
+
+                            var (confirmed, confirmReason) = ParseConfirmTileResponse(confirmReply);
+                            if (!confirmed)
+                            {
+                                _log?.Invoke($"[sweep] sheet {sheetIndex} r{candidate.Row}c{candidate.Col} rejected in confirmation: {confirmReason}");
+                                continue;
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(confirmReason))
+                            {
+                                reason = TruncateDesc(confirmReason);
+                            }
+                        }
+                    }
+
+                    var tileIndex = sheetIndex * tilesPerSheet + (long)candidate.Row * cols + candidate.Col;
+                    var startMs = tileIndex * set.IntervalMs;
+                    hits.Add(new VisionSweepHit(startMs, startMs + set.IntervalMs, candidate.Type, candidate.Confidence, reason));
+                }
+
+                continue;
+            }
+
+            // Fallback: whole-sheet mode (when sub-grid splitting is disabled or sheet isn't decodable).
             var dataUrl = _reader.SheetBase64(set, sheetIndex);
             if (dataUrl.Length == 0)
             {
@@ -118,11 +223,13 @@ public sealed class VisionSweepService
                 continue;
             }
 
+            var prompt = BuildSweepPrompt(cols, rows, set.IntervalMs, imdbBullets);
             string reply;
             try
             {
                 reply = await _chat.CompleteVisionAsync(
-                    endpointUrl, model, apiKey, new[] { dataUrl }, prompt, ct, provider);
+                    endpointUrl, model, apiKey, new[] { dataUrl }, prompt, ct, provider)
+                    .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -131,9 +238,7 @@ public sealed class VisionSweepService
                 continue;
             }
 
-            var parsed = ParseSweepReply(reply, rows, cols);
-            // Summary disclosure is an observer only: count genuine sweep
-            // evidence independently of candidate selection and legacy status.
+            var parsed = ParseSweepReply(reply, rows, cols, zeroIndexed: false);
             if (HasRecognizableSweepResult(reply))
             {
                 summaryEvidenceSheets++;
@@ -149,8 +254,6 @@ public sealed class VisionSweepService
             analyzed++;
             foreach (var h in parsed)
             {
-                // Absolute timestamps from the ACTUAL geometry (TS hardcoded
-                // sheet * 100 + (row - 1) * 10 + (col - 1) tiles at 5000 ms).
                 var tileIndex = sheetIndex * tilesPerSheet + (long)(h.Row - 1) * cols + (h.Col - 1);
                 var startMs = tileIndex * set.IntervalMs;
                 hits.Add(new VisionSweepHit(startMs, startMs + set.IntervalMs, h.Type, h.Confidence, h.Desc));
@@ -163,13 +266,14 @@ public sealed class VisionSweepService
 
     /// <summary>
     /// Converts sweep hits into filter entries, merging same/adjacent tiles
-    /// into scene windows. sexNudity hits become "[REVIEW]" skip candidates
-    /// (human confirms); violence hits auto-skip at &gt;= 0.6 confidence.
+    /// into scene windows. Unreviewed <c>sexNudity</c> visual hits default to
+    /// <c>warn</c> unless <paramref name="autoSkipConfirmed"/> is true.
     /// </summary>
     public IReadOnlyList<FilterEntry> HitsToEntries(
         TrickplaySheetSet? set,
         IReadOnlyList<VisionSweepHit> hits,
-        IReadOnlyList<FilterEntry> existing)
+        IReadOnlyList<FilterEntry> existing,
+        bool autoSkipConfirmed = false)
     {
         var entries = new List<FilterEntry>();
         if (set is null || set.IntervalMs <= 0 || set.TileWidth <= 0 || set.TileHeight <= 0)
@@ -179,9 +283,6 @@ public sealed class VisionSweepService
 
         var tileMs = (long)set.IntervalMs;
 
-        // Merge hits on same/adjacent tiles into scene windows. Mergeable
-        // when the new window starts within 2 tile intervals of the last
-        // window's end — and violence never merges with non-violence types.
         var windows = new List<SweepWindow>();
         foreach (var hit in hits)
         {
@@ -203,7 +304,7 @@ public sealed class VisionSweepService
                 last.MaxConf = Math.Max(last.MaxConf, hit.Confidence);
                 if (!string.IsNullOrEmpty(hit.Description) && string.IsNullOrEmpty(last.Description))
                 {
-                    last.Description = hit.Description; // first non-empty desc wins (TS `last.desc || h.desc`)
+                    last.Description = hit.Description;
                 }
             }
             else
@@ -217,9 +318,6 @@ public sealed class VisionSweepService
             var isViolence = w.Type.Equals(ViolenceType, StringComparison.Ordinal);
             var category = isViolence ? CategoryActions.Violence : CategoryActions.SexNudity;
 
-            // Skip duplicate: does an existing entry overlap this window
-            // (± 5000 ms) in the same category? Checked on the UNPADDED span,
-            // matching the TS.
             var isDup = false;
             foreach (var e in existing)
             {
@@ -240,15 +338,16 @@ public sealed class VisionSweepService
 
             if (isViolence && w.MaxConf < ViolenceConfidenceFloor)
             {
-                continue; // low-confidence violence: ignore
+                continue;
             }
 
             var confidenceLabel = w.MaxConf.ToString("0.00", CultureInfo.InvariantCulture);
+            var action = isViolence || autoSkipConfirmed ? "skip" : "warn";
             entries.Add(new FilterEntry
             {
-                StartMs = Math.Max(0, w.StartMs - StartPadMs), // small pad: tile granularity
+                StartMs = Math.Max(0, w.StartMs - StartPadMs),
                 EndMs = w.EndMs + EndPadMs,
-                RecommendedAction = "skip",
+                RecommendedAction = action,
                 Category = category,
                 Subcategory = w.Type,
                 Severity = isViolence ? 4 : 3,
@@ -262,13 +361,8 @@ public sealed class VisionSweepService
         return entries;
     }
 
-    /// <summary>
-    /// The SWEEP_PROMPT with the TS's hardcoded "10 columns x 10 rows / 5
-    /// seconds / covers 500 seconds" wording adapted to the set's ACTUAL
-    /// geometry so the model reads the real grid. Row/col bounds in the
-    /// answer schema follow the real dims too.
-    /// </summary>
-    internal static string BuildSweepPrompt(int cols, int rows, int intervalMs)
+    internal static string BuildSweepPrompt(
+        int cols, int rows, int intervalMs, IReadOnlyList<string>? imdbBullets = null)
     {
         var tileSeconds = intervalMs / 1000.0;
         var gridSeconds = (double)cols * rows * tileSeconds;
@@ -276,26 +370,141 @@ public sealed class VisionSweepService
             $"This is a seek-bar thumbnail grid from a movie: {cols} columns x {rows} rows, " +
             $"read left-to-right, top-to-bottom. Each tile is {Seconds(tileSeconds)} seconds of film; " +
             $"the grid covers {Seconds(gridSeconds)} consecutive seconds.");
+        var hints = ImdbParentsGuideService.FormatPromptHints(imdbBullets);
         return header + "\n" +
-            "Scan EVERY tile. Report tiles containing: (a) nudity or sexual/intimate content, " +
+            "Scan EVERY tile. Report tiles containing: (a) nudity, partial nudity, lingerie, kissing, or sexual/intimate content, " +
             "(b) graphic violence (blood, gore, attacks, weapons causing injury).\n" +
-            "Darkness alone is NOT content. Casual kissing or dancing is NOT sexual — " +
-            "passionate/intimate contact is.\n" +
+            "Darkness alone is NOT content. IGNORE combat/armor/aircraft/vehicles/shirtless non-intimate scenes when flagging sexual/nudity.\n" +
+            hints +
             "Answer ONLY JSON: {\"hits\": [{\"row\": <1-" + rows + ">, \"col\": <1-" + cols +
             ">, \"type\": \"sexual\"|\"nudity\"|\"violence\", \"confidence\": <0-1>, " +
             "\"desc\": \"<5 words>\"}]}. Empty array if none.";
+    }
+
+    /// <summary>Port of <c>build_prompt</c> from <c>af_trickplay_scan.py</c> (0-indexed sub-grids).</summary>
+    internal static string BuildSubgridPrompt(
+        int rows, int cols, bool labeled, IReadOnlyList<string>? imdbBullets = null)
+    {
+        var labelHint = labeled
+            ? "Each tile has thin grid borders and a [row,col] label in its top-left corner.\n"
+            : string.Empty;
+        var hints = ImdbParentsGuideService.FormatPromptHints(imdbBullets);
+        return
+            $"You are inspecting a {rows}x{cols} Trickplay video contact sheet grid.\n" +
+            $"Rows are 0-indexed from top (0) to bottom ({rows - 1}).\n" +
+            $"Columns are 0-indexed from left (0) to right ({cols - 1}).\n" +
+            labelHint + "\n" +
+            "Task: Identify any tiles showing nudity, partial nudity, lingerie/underwear, " +
+            "kissing, sexual activity, or intimate bedroom/making-out scenes.\n" +
+            "IMPORTANT GUARDRAILS:\n" +
+            "- Completely IGNORE combat, fighting, explosions, fire, weapons, military " +
+            "personnel, aircraft, jets, ships, cars, other vehicles, shirtless non-intimate scenes, " +
+            "and ordinary clothed conversation.\n" +
+            "- Do NOT flag armored/action/medical scenes unless there is nudity, partial nudity, " +
+            "kissing, or intimate/sexual content.\n" +
+            hints + "\n" +
+            "Output format:\n" +
+            "Return ONLY valid JSON: a list of [row, col] 0-indexed integer pairs, e.g. [[1, 3], [1, 4]].\n" +
+            "If no tiles match, return [] with no extra commentary.";
+    }
+
+    /// <summary>Port of <c>build_confirm_prompt</c> from <c>af_trickplay_scan.py</c>.</summary>
+    internal static string BuildConfirmTilePrompt() =>
+        "Inspect this single upscaled video frame.\n" +
+        "Does it show nudity, partial nudity, lingerie/underwear, kissing, sexual activity, " +
+        "or an intimate bedroom/making-out scene?\n" +
+        "Ignore shirtless non-intimate scenes, combat, explosions, armor, weapons, aircraft, vehicles, " +
+        "and ordinary clothed conversation.\n" +
+        "Return ONLY valid JSON: {\"confirmed\": true, \"reason\": \"short description\"} " +
+        "or {\"confirmed\": false, \"reason\": \"short description\"}.";
+
+    /// <summary>
+    /// Strips <c>&lt;think&gt;...&lt;/think&gt;</c> blocks and Markdown code
+    /// fences (<c>```json ... ```</c> / <c>``` ... ```</c>).
+    /// </summary>
+    internal static string StripWrappers(string? rawText)
+    {
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            return string.Empty;
+        }
+
+        var text = ThinkBlocks.Replace(rawText, string.Empty).Trim();
+        if (text.StartsWith("```", StringComparison.Ordinal))
+        {
+            text = CodeFence.Replace(text, string.Empty).Trim();
+        }
+
+        return text;
+    }
+
+    /// <summary>Parses a single-tile confirmation reply into (confirmed, reason).</summary>
+    internal static (bool Confirmed, string Reason) ParseConfirmTileResponse(string? rawText)
+    {
+        var cleaned = StripWrappers(rawText);
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            return (false, string.Empty);
+        }
+
+        if (!TryExtractJsonElement(cleaned, out var root))
+        {
+            return (false, string.Empty);
+        }
+
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return (false, string.Empty);
+        }
+
+        var confirmed = root.TryGetProperty("confirmed", out var cProp) && cProp.ValueKind == JsonValueKind.True;
+        var reason = root.TryGetProperty("reason", out var rProp) && rProp.ValueKind == JsonValueKind.String
+            ? (rProp.GetString() ?? string.Empty).Trim()
+            : string.Empty;
+        return (confirmed, reason);
     }
 
     internal sealed record SweepHitCandidate(
         int Row, int Col, string Type, double Confidence, string Desc);
 
     /// <summary>
-    /// Port of TS parseSweepJson: returns null for garbage (no "hits" key, or
-    /// no hits and no empty-array marker); an empty list is a genuine "none".
+    /// Resilient parser for vision sweep responses:
+    /// strips <c>&lt;think&gt;...&lt;/think&gt;</c> and Markdown fences,
+    /// accepts bare <c>[]</c>, <c>{"hits": []}</c>, and <c>{"segments": []}</c>
+    /// as valid 0-hit responses, and supports both <c>[[row, col], ...]</c> and
+    /// <c>[{"row": r, "col": c, ...}, ...]</c> clamped to the grid bounds.
+    /// Falls back to lenient per-object regex for malformed JSON.
     /// </summary>
-    internal static List<SweepHitCandidate>? ParseSweepReply(string reply, int rows, int cols)
+    internal static List<SweepHitCandidate>? ParseSweepReply(
+        string? reply, int rows, int cols, bool zeroIndexed = false)
     {
-        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        var cleaned = StripWrappers(reply);
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            return null;
+        }
+
+        // First try strict/extracted JSON parsing (handles fences, bare [],
+        // {"hits": [...]}, {"segments": [...]}, [[r,c],...], and [{"row":r,"col":c}]).
+        try
+        {
+            if (TryExtractJsonElement(cleaned, out var root))
+            {
+                var jsonHits = ParseHitsFromJsonElement(root, rows, cols, zeroIndexed);
+                if (jsonHits is not null)
+                {
+                    return jsonHits;
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Malformed UTF-16 escape (e.g. lone surrogate) — fall through to
+            // the legacy lenient regex scanner so summary disclosure stays
+            // independent of candidate parsing.
+        }
+
+        // Fallback: lenient per-object regex for malformed JSON (unescaped quotes etc.).
         if (!HitsKey.IsMatch(cleaned))
         {
             return null;
@@ -305,8 +514,8 @@ public sealed class VisionSweepService
         foreach (Match m in HitObject.Matches(cleaned))
         {
             hits.Add(new SweepHitCandidate(
-                ClampDimension(m.Groups[1].Value, rows),
-                ClampDimension(m.Groups[2].Value, cols),
+                ClampDimension(m.Groups[1].Value, rows, zeroIndexed),
+                ClampDimension(m.Groups[2].Value, cols, zeroIndexed),
                 m.Groups[3].Value,
                 ClampConfidence(m.Groups[4].Value),
                 TruncateDesc(m.Groups[5].Value)));
@@ -314,28 +523,299 @@ public sealed class VisionSweepService
 
         if (hits.Count == 0 && !EmptyHitsArray.IsMatch(cleaned))
         {
-            return null; // genuinely garbage answer vs an empty one
+            return null;
         }
 
         return hits;
     }
 
+    private static List<SweepHitCandidate>? ParseHitsFromJsonElement(
+        JsonElement root, int rows, int cols, bool zeroIndexed)
+    {
+        JsonElement items;
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            // Defensively handle a single bare [row, col] pair.
+            if (root.GetArrayLength() == 2 &&
+                root[0].ValueKind == JsonValueKind.Number &&
+                root[1].ValueKind == JsonValueKind.Number)
+            {
+                if (!TryClampJsonCoord(root[0], rows, zeroIndexed, out var sr) ||
+                    !TryClampJsonCoord(root[1], cols, zeroIndexed, out var sc))
+                {
+                    return new List<SweepHitCandidate>();
+                }
+
+                return new List<SweepHitCandidate>
+                {
+                    new(sr, sc, "sexual", DefaultTupleConfidence, string.Empty)
+                };
+            }
+
+            items = root;
+        }
+        else if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("hits", out var hProp) && hProp.ValueKind == JsonValueKind.Array)
+            {
+                items = hProp;
+            }
+            else if (root.TryGetProperty("segments", out var sProp) && sProp.ValueKind == JsonValueKind.Array)
+            {
+                items = sProp;
+            }
+            else
+            {
+                return null;
+            }
+        }
+        else
+        {
+            return null;
+        }
+
+        var result = new List<SweepHitCandidate>();
+        var seen = new HashSet<(int Row, int Col, string Type)>();
+
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Array && item.GetArrayLength() >= 2)
+            {
+                if (!TryClampJsonCoord(item[0], rows, zeroIndexed, out var r) ||
+                    !TryClampJsonCoord(item[1], cols, zeroIndexed, out var c))
+                {
+                    continue;
+                }
+
+                if (seen.Add((r, c, "sexual")))
+                {
+                    result.Add(new SweepHitCandidate(r, c, "sexual", DefaultTupleConfidence, string.Empty));
+                }
+            }
+            else if (item.ValueKind == JsonValueKind.Object &&
+                     item.TryGetProperty("row", out var rowProp) &&
+                     item.TryGetProperty("col", out var colProp))
+            {
+                if (!TryClampJsonCoord(rowProp, rows, zeroIndexed, out var r) ||
+                    !TryClampJsonCoord(colProp, cols, zeroIndexed, out var c))
+                {
+                    continue;
+                }
+
+                var type = item.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String
+                    ? typeProp.GetString()?.Trim().ToLowerInvariant() ?? "sexual"
+                    : "sexual";
+                if (type is not ("sexual" or "nudity" or "violence"))
+                {
+                    type = "sexual";
+                }
+
+                var conf = DefaultTupleConfidence;
+                if (item.TryGetProperty("confidence", out var confProp))
+                {
+                    if (confProp.ValueKind == JsonValueKind.Number && confProp.TryGetDouble(out var cd))
+                    {
+                        conf = Math.Clamp(cd, 0, 1);
+                    }
+                    else if (confProp.ValueKind == JsonValueKind.String)
+                    {
+                        conf = ClampConfidence(confProp.GetString() ?? "0");
+                    }
+                }
+
+                var desc = item.TryGetProperty("desc", out var descProp) && descProp.ValueKind == JsonValueKind.String
+                    ? TruncateDesc(descProp.GetString() ?? string.Empty)
+                    : string.Empty;
+
+                if (seen.Add((r, c, type)))
+                {
+                    result.Add(new SweepHitCandidate(r, c, type, conf, desc));
+                }
+            }
+        }
+
+        // If the JSON array was explicitly empty, that's a valid 0-hit answer.
+        // If it was non-empty (e.g. [null]) and yielded 0 valid items, return
+        // null so the legacy lenient regex fallback can handle wrapped/malformed
+        // shapes like {"hits":[null],"example":{...}}.
+        if (result.Count == 0 && items.GetArrayLength() > 0)
+        {
+            return null;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Attempts to parse <paramref name="cleaned"/> as JSON directly, or extract
+    /// the first valid balanced JSON array/object span embedded in prose.
+    /// </summary>
+    private static bool TryExtractJsonElement(string cleaned, out JsonElement root)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(cleaned);
+            root = doc.RootElement.Clone();
+            return true;
+        }
+        catch (JsonException)
+        {
+            // Fall through to substring extraction.
+        }
+
+        for (var i = 0; i < cleaned.Length; i++)
+        {
+            var ch = cleaned[i];
+            if (ch is not ('[' or '{'))
+            {
+                continue;
+            }
+
+            var closer = ch == '[' ? ']' : '}';
+            var end = FindMatchingClose(cleaned, i, ch, closer);
+            if (end <= i)
+            {
+                continue;
+            }
+
+            var slice = cleaned.Substring(i, end - i + 1);
+            try
+            {
+                using var doc = JsonDocument.Parse(slice);
+                root = doc.RootElement.Clone();
+                return true;
+            }
+            catch (JsonException)
+            {
+                // Try next candidate opening delimiter.
+            }
+        }
+
+        root = default;
+        return false;
+    }
+
+    private static int FindMatchingClose(string text, int start, char open, char close)
+    {
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (var i = start; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = true;
+            }
+            else if (c == open)
+            {
+                depth++;
+            }
+            else if (c == close)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool TryClampJsonCoord(JsonElement el, int max, bool zeroIndexed, out int value)
+    {
+        value = 0;
+        if (el.ValueKind != JsonValueKind.Number)
+        {
+            return false;
+        }
+
+        double raw;
+        if (el.TryGetInt64(out var iv))
+        {
+            raw = iv;
+        }
+        else if (!el.TryGetDouble(out raw) || double.IsNaN(raw) || double.IsInfinity(raw))
+        {
+            return false;
+        }
+
+        var min = zeroIndexed ? 0 : 1;
+        var upper = zeroIndexed ? max - 1 : max;
+        value = (int)Math.Clamp((long)raw, min, Math.Max(min, upper));
+        return true;
+    }
+
     /// <summary>
     /// True only when the reply carries a genuine sweep RESULT for SUMMARY
-    /// DISCLOSURE accounting: no meaningful top-level error payload, and a
-    /// TOP-LEVEL <c>hits</c> array that is genuinely empty or contains at
-    /// least one recognizable hit object as a DIRECT array element. This is
-    /// an observer separate from the legacy lenient <see cref="ParseSweepReply"/>
-    /// (which stays unchanged for candidate decisions and status accounting):
-    /// unrelated arrays (<c>{"hits":null,"errors":[]}</c>), arrays nested in
-    /// an error object (<c>{"error":{"message":"...","hits":[]}}</c>), error
-    /// replies with a placeholder empty array in either property order,
-    /// sibling example objects, quoted diagnostics and garbage do not prove a
-    /// sheet was visually analyzed.
+    /// DISCLOSURE accounting: strips <c>&lt;think&gt;</c> and Markdown fences,
+    /// rejects meaningful top-level error payloads, and accepts valid bare
+    /// arrays (<c>[]</c>, <c>[[r, c], ...]</c>) or top-level objects with a
+    /// <c>hits</c> or <c>segments</c> array containing recognizable elements.
     /// </summary>
-    internal static bool HasRecognizableSweepResult(string reply)
+    internal static bool HasRecognizableSweepResult(string? reply)
     {
-        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        var cleaned = StripWrappers(reply);
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            return false;
+        }
+
+        // Check bare JSON array replies first (e.g. "[]" or "[[1, 2]]").
+        if (cleaned.StartsWith('['))
+        {
+            try
+            {
+                using var arrDoc = JsonDocument.Parse(cleaned);
+                if (arrDoc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    VisionReplyScan.EnsureDecodableStrings(arrDoc.RootElement);
+                    if (arrDoc.RootElement.GetArrayLength() == 0)
+                    {
+                        return true;
+                    }
+
+                    foreach (var el in arrDoc.RootElement.EnumerateArray())
+                    {
+                        if (IsRecognizableHitElement(el))
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
+            }
+            catch (JsonException)
+            {
+                // Fall through to object span check.
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
         var span = VisionReplyScan.ExtractObjectSpan(cleaned);
         if (span is null)
         {
@@ -348,12 +828,6 @@ public sealed class VisionSweepService
         }
         catch (InvalidOperationException)
         {
-            // System.Text.Json decodes names/strings lazily: a malformed
-            // Unicode escape (for example a lone surrogate) in a field the
-            // observer reads makes GetString()/property.Name throw
-            // InvalidOperationException. Summary evidence fails closed for
-            // this reply only; legacy sweep candidates and status accounting
-            // are untouched.
             return false;
         }
     }
@@ -374,8 +848,18 @@ public sealed class VisionSweepService
                 return false;
             }
 
-            if (!doc.RootElement.TryGetProperty("hits", out var hits) ||
-                hits.ValueKind != JsonValueKind.Array)
+            JsonElement hits;
+            if (doc.RootElement.TryGetProperty("hits", out var hProp) &&
+                hProp.ValueKind == JsonValueKind.Array)
+            {
+                hits = hProp;
+            }
+            else if (doc.RootElement.TryGetProperty("segments", out var sProp) &&
+                     sProp.ValueKind == JsonValueKind.Array)
+            {
+                hits = sProp;
+            }
+            else
             {
                 return false;
             }
@@ -417,7 +901,8 @@ public sealed class VisionSweepService
 
         foreach (var property in properties)
         {
-            if (!property.Name.Equals("hits", StringComparison.Ordinal))
+            if (!property.Name.Equals("hits", StringComparison.Ordinal) &&
+                !property.Name.Equals("segments", StringComparison.Ordinal))
             {
                 continue;
             }
@@ -436,11 +921,6 @@ public sealed class VisionSweepService
             return false;
         }
 
-        // Validate the ISOLATED hits value as a structured JSON array using
-        // the same direct-element checks as the valid-JSON path. This rejects
-        // nested arrays such as {hits: [[null, {hit}]]}. If the isolated array
-        // is not parseable JSON (e.g. unescaped quotes), conservatively do
-        // not credit it as verified evidence rather than widening a scanner.
         try
         {
             using var doc = JsonDocument.Parse(value);
@@ -473,6 +953,14 @@ public sealed class VisionSweepService
 
     private static bool IsRecognizableHitElement(JsonElement element)
     {
+        // Support [row, col] coordinate tuple form.
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return element.GetArrayLength() >= 2 &&
+                   element[0].ValueKind == JsonValueKind.Number &&
+                   element[1].ValueKind == JsonValueKind.Number;
+        }
+
         if (element.ValueKind != JsonValueKind.Object)
         {
             return false;
@@ -499,20 +987,20 @@ public sealed class VisionSweepService
         return true;
     }
 
-    private static int ClampDimension(string raw, int max)
+    private static int ClampDimension(string raw, int max, bool zeroIndexed)
     {
-        // TS: Math.min(max, Math.max(1, Number(m))). Overflow-sized numbers
-        // clamp to the upper bound like Number→Infinity would.
+        var min = zeroIndexed ? 0 : 1;
+        var upper = zeroIndexed ? max - 1 : max;
         var value = long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v)
             ? v
-            : max;
-        return (int)Math.Clamp(value, 1, max);
+            : upper;
+        return (int)Math.Clamp(value, min, Math.Max(min, upper));
     }
 
     private static double ClampConfidence(string raw) =>
         double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
             ? Math.Clamp(value, 0, 1)
-            : 0; // legacy `Number(m) || 0`: unparseable/NaN → 0
+            : 0;
 
     private static string TruncateDesc(string desc) =>
         desc.Length <= MaxDescChars ? desc : desc[..MaxDescChars];

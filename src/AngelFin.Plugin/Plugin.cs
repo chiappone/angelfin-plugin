@@ -284,6 +284,9 @@ public class AngelFinPlugin :
                 SkipLandingMs = Configuration.SkipLandingMs,
                 UserSeekGraceMs = (int)Math.Clamp(Configuration.UserSeekGraceMs, 0, 60_000),
                 ClusterSkipGapMs = Configuration.ClusterSkipGapMs,
+                MinSeverity = Math.Clamp(Configuration.MinSeverity, 1, 5),
+                OnlyReviewed = Configuration.OnlyReviewed,
+                EnforceLanguageMutesOnUnknownAudioTrack = Configuration.EnforceLanguageMutesOnUnknownAudioTrack,
                 Categories = new CategoryToggles
                 {
                     Language = Configuration.EnableLanguage,
@@ -324,6 +327,8 @@ public class AngelFinPlugin :
                 SkipLandingMs = (int)Configuration.SkipLandingMs,
                 UserSeekGraceMs = (int)Math.Clamp(Configuration.UserSeekGraceMs, 0, 60_000),
                 ClusterSkipGapMs = (int)Configuration.ClusterSkipGapMs,
+                MinSeverity = Math.Clamp(Configuration.MinSeverity, 1, 5),
+                OnlyReviewed = Configuration.OnlyReviewed,
                 Categories = new Dictionary<string, bool>
                 {
                     ["language"] = Configuration.EnableLanguage,
@@ -653,6 +658,23 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Jellyfin API key used for the query-param seek leg (do not commit real keys).</summary>
     public string JellyfinApiKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Minimum severity (1–5) enforced server-wide (default 1 = enforce all).
+    /// </summary>
+    public int MinSeverity { get; set; } = 1;
+
+    /// <summary>
+    /// When true, only entries marked <c>provenance.reviewed = true</c> are enforced.
+    /// </summary>
+    public bool OnlyReviewed { get; set; } = false;
+
+    /// <summary>
+    /// When true (default), language-category mutes continue enforcing when the
+    /// active audio track language is unknown or tagged <c>und</c> instead of
+    /// degrading to report-only (0 mute intervals).
+    /// </summary>
+    public bool EnforceLanguageMutesOnUnknownAudioTrack { get; set; } = true;
 
     public bool EnableLanguage { get; set; } = true;
     public bool EnableSexNudity { get; set; } = true;

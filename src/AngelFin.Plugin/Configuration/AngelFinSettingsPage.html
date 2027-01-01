@@ -101,6 +101,10 @@
               <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M2 8h20"/><path d="M7 4v4"/><path d="M12 4v4"/><path d="M17 4v4"/><path d="M10 12l5 3-5 3z" fill="currentColor" stroke="none"/></svg></span>
               <span class="tab-label">Generation</span>
             </button>
+            <button type="button" data-tab="activity" role="tab" aria-selected="false">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+              <span class="tab-label">Activity</span>
+            </button>
           </div>
           <div id="afTab-overview" data-tab-panel="overview" class="af-dash-tab active">
             <div id="afDashPills" class="af-dash-pills"></div>
@@ -114,6 +118,9 @@
           </div>
           <div id="afTab-generation" data-tab-panel="generation" class="af-dash-tab">
             <div id="afGenEmbed" class="af-embed"><span class="af-dash-loading">Loading generation — movie &amp; series picker and job queue…</span></div>
+          </div>
+          <div id="afTab-activity" data-tab-panel="activity" class="af-dash-tab">
+            <div id="afActivityEmbed" class="af-embed"><span class="af-dash-loading">Loading activity &amp; pending bindings…</span></div>
           </div>
         </section>
         <section id="afSec-enforcement" data-section="enforcement">
@@ -135,6 +142,23 @@
             <input type="checkbox" id="ClaimSessions">
             <label for="ClaimSessions">Claim sessions (watcher mutual exclusion)</label>
             <div class="af-callout callout-wide"><span class="callout-lead">Validation:</span> prevents the Angelfin app watcher from double-enforcing claimed sessions.</div>
+          </div>
+          <div class="field-row check-row">
+            <input type="checkbox" id="EnforceLanguageMutesOnUnknownAudioTrack">
+            <label for="EnforceLanguageMutesOnUnknownAudioTrack">Enforce language mutes when audio track language is unknown/und</label>
+            <div class="field-hint">Prevents untagged audio tracks from silently degrading language-category mutes to report-only (0 mute intervals). Known mismatched languages still degrade.</div>
+          </div>
+          <div class="num-grid" style="margin-top:12px">
+            <div class="field-row">
+              <label for="MinSeverity">Minimum severity (1–5)</label>
+              <input type="number" id="MinSeverity" min="1" max="5">
+              <div class="field-hint">Entries below this severity are ignored during playback.</div>
+            </div>
+          </div>
+          <div class="field-row check-row" style="margin-top:10px">
+            <input type="checkbox" id="OnlyReviewed">
+            <label for="OnlyReviewed">Only enforce reviewed entries</label>
+            <div class="field-hint">When on, unreviewed automatic entries are skipped until marked reviewed in the Entry Inspector.</div>
           </div>
         </section>
         <section id="afSec-timing" data-section="timing">
@@ -277,9 +301,16 @@
             <div class="check-grid">
               <div class="check-row"><input type="checkbox" id="VisionConfirmEnabled"><label for="VisionConfirmEnabled">Vision confirm pass</label></div>
               <div class="check-row"><input type="checkbox" id="VisionSweepEnabled"><label for="VisionSweepEnabled">Vision sweep pass</label></div>
+              <div class="check-row"><input type="checkbox" id="VisionEnhanceTiles"><label for="VisionEnhanceTiles">Adaptive shadow/contrast tile enhancement</label></div>
+              <div class="check-row"><input type="checkbox" id="VisionTileConfirmEnabled"><label for="VisionTileConfirmEnabled">2× upscaled single-tile confirmation</label></div>
+              <div class="check-row"><input type="checkbox" id="VisionAutoSkipConfirmed"><label for="VisionAutoSkipConfirmed">Auto-skip confirmed visual hits (instead of warn)</label></div>
+              <div class="check-row"><input type="checkbox" id="ImdbParentsGuideEnabled"><label for="ImdbParentsGuideEnabled">IMDb Parents Guide scene hints</label></div>
               <div class="check-row"><input type="checkbox" id="SubtitleFallbackEnabled"><label for="SubtitleFallbackEnabled">Subtitle fallback lookups</label></div>
             </div>
-            <div class="field-hint">Vision confirm re-checks borderline scenes; vision sweep scans scenes the wordlist missed. Subtitle fallback fetches subtitles for analysis when none are embedded.</div>
+            <div class="num-grid" style="margin-top:10px">
+              <div class="field-row"><label for="VisionSubgridSize">Vision sub-grid size (0 disables split)</label><input type="number" id="VisionSubgridSize" min="0" max="10"></div>
+            </div>
+            <div class="field-hint">Sub-grid splitting (default 5 → four 5×5 grids per 10×10 sheet) improves dark/small scene recall. Unreviewed visual hits default to <code>warn</code> unless auto-skip is enabled.</div>
           </div>
           <div class="field-row">
             <label>Generate entries for</label>
@@ -571,6 +602,14 @@
 #AngelFinSettingsPage .af-sync-queue-status { margin: 0; }
 #AngelFinSettingsPage .af-embed .af-sync-panel { margin-top: 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-panel:empty { display: none; }
+#AngelFinSettingsPage .af-embed .af-warn-panel { margin-top: 10px; }
+#AngelFinSettingsPage .af-embed .af-warn-panel:empty { display: none; }
+#AngelFinSettingsPage .af-embed .af-filter-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; padding: 8px 10px; border: 1px solid rgba(253,230,138,.35); border-radius: 8px; background: rgba(253,230,138,.05); }
+#AngelFinSettingsPage .af-embed .af-entry-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+#AngelFinSettingsPage .af-embed .af-entry-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px; font-size: 11.5px; color: var(--af-muted); }
+#AngelFinSettingsPage .af-embed .af-entry-table-wrap { max-height: 460px; overflow-y: auto; border: 1px solid var(--af-border); border-radius: 6px; }
+#AngelFinSettingsPage .af-embed .af-entry-row-warn td { background: rgba(253,230,138,.04); }
+#AngelFinSettingsPage .af-embed .af-activity-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-card { border: 1px solid var(--af-border); border-radius: 8px; padding: 10px 12px; background: rgba(255,255,255,.02); }
 #AngelFinSettingsPage .af-embed .af-sync-warning { border: 1px solid rgba(253,230,138,.45); border-radius: 8px; padding: 8px 10px; color: #fde68a; font-size: 12px; margin: 0 0 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-queue { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--af-border); }

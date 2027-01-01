@@ -37,6 +37,33 @@ public sealed class GenerationConfig
     [JsonPropertyName("visionSweepEnabled")]
     public bool VisionSweepEnabled { get; set; } = true;
 
+    /// <summary>Sub-grid size for Trickplay sheet splitting (default 5 → four 5×5 grids per 10×10 sheet; 0 disables splitting).</summary>
+    [JsonPropertyName("visionSubgridSize")]
+    public int VisionSubgridSize { get; set; } = 5;
+
+    /// <summary>Apply per-tile adaptive shadow/contrast lifting before sending frames to the vision model.</summary>
+    [JsonPropertyName("visionEnhanceTiles")]
+    public bool VisionEnhanceTiles { get; set; } = true;
+
+    /// <summary>Run a 2× upscaled single-tile confirmation pass to reject false positives.</summary>
+    [JsonPropertyName("visionTileConfirmEnabled")]
+    public bool VisionTileConfirmEnabled { get; set; } = true;
+
+    /// <summary>
+    /// When false (default), unreviewed visual sexNudity hits are saved with
+    /// action <c>warn</c> instead of <c>skip</c>. When true, confirmed hits are
+    /// auto-set to <c>skip</c>.
+    /// </summary>
+    [JsonPropertyName("visionAutoSkipConfirmed")]
+    public bool VisionAutoSkipConfirmed { get; set; } = false;
+
+    /// <summary>
+    /// When true, fetch and cache IMDb Parents Guide "Sex &amp; Nudity" bullets
+    /// using <c>work.imdbId</c> and inject them as hints into the vision prompt.
+    /// </summary>
+    [JsonPropertyName("imdbParentsGuideEnabled")]
+    public bool ImdbParentsGuideEnabled { get; set; } = true;
+
     /// <summary>Category scope for generation: which categories the pipeline generates entries for.</summary>
     [JsonPropertyName("categoryScope")]
     public Dictionary<string, bool> CategoryScope { get; set; } = DefaultCategoryScope();
@@ -108,6 +135,11 @@ public sealed class GenerationConfig
         LlmModelAutoDetect = LlmModelAutoDetect,
         VisionConfirmEnabled = VisionConfirmEnabled,
         VisionSweepEnabled = VisionSweepEnabled,
+        VisionSubgridSize = VisionSubgridSize,
+        VisionEnhanceTiles = VisionEnhanceTiles,
+        VisionTileConfirmEnabled = VisionTileConfirmEnabled,
+        VisionAutoSkipConfirmed = VisionAutoSkipConfirmed,
+        ImdbParentsGuideEnabled = ImdbParentsGuideEnabled,
         CategoryScope = new Dictionary<string, bool>(CategoryScope),
         SubtitleFallbackEnabled = SubtitleFallbackEnabled,
         GenerationEnabled = GenerationEnabled
@@ -121,6 +153,7 @@ public sealed class GenerationConfig
     public void Clamp()
     {
         LlmProvider = IsAnthropic ? "anthropic" : "openai";
+        VisionSubgridSize = Math.Clamp(VisionSubgridSize, 0, 10);
 
         if (CategoryScope.Count == 0)
         {

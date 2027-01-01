@@ -415,7 +415,7 @@ public sealed class VisionConfirmService
 
     private static string? ExtractVerdictSpan(string? reply)
     {
-        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        var cleaned = VisionSweepService.StripWrappers(reply);
         var open = cleaned.IndexOf('{');
         if (open < 0)
         {

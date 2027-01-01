@@ -69,6 +69,16 @@ public sealed record VisionSweepResult(
     int SummaryEvidenceSheets = 0);
 
 /// <summary>
+/// Options controlling the upgraded Trickplay vision sweep pipeline.
+/// </summary>
+public sealed record VisionSweepOptions(
+    int SubgridSize = 5,
+    bool EnhanceTiles = true,
+    bool ConfirmTiles = true,
+    bool AutoSkipConfirmed = false,
+    IReadOnlyList<string>? ImdbSexNudityBullets = null);
+
+/// <summary>
 /// Persisted sheet-level accounting for the sweep stage (written beside
 /// <c>vision-sweep.json</c>): lets draft assembly know whether any sheet was
 /// actually analyzed, even when the sweep produced zero hits.
