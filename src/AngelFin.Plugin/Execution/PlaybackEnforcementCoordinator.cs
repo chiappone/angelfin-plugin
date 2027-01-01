@@ -600,6 +600,16 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 _claims.Claim(snapshot.SessionId);
             }
 
+            // PLG-073 (telemetry): best-effort filtered-playback report for a
+            // state created from a Confirmed match with a non-empty plan
+            // (report-only sessions are reported with reportOnly=true). The
+            // reporter is a nullable static slot — null in unit tests or when
+            // telemetry is unwired; Record never throws.
+            if (decision.Outcome == MatchOutcome.Confirmed)
+            {
+                RecordFilteredPlaybackBestEffort(snapshot, document, plan, enforceAllowed);
+            }
+
             _logger.LogInformation(
                 "AngelFin enforcing plan for session {SessionId}: {Title} — {Mutes} mute interval(s), {Skips} skip interval(s) ({Mode}) sync={SyncState}",
                 snapshot.SessionId, state.FilterTitle, plan.MuteIntervals.Count, plan.SkipIntervals.Count,
@@ -612,6 +622,50 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     {
         _sessions.Remove(sessionId, out var state);
         return state;
+    }
+
+    /// <summary>
+    /// PLG-073: hand a Confirmed-match filtered-playback event to the nullable
+    /// telemetry reporter slot. Best-effort — any failure (or a null reporter /
+    /// unusable TMDB id) is swallowed and never affects playback.
+    /// </summary>
+    private void RecordFilteredPlaybackBestEffort(
+        SessionSnapshot snapshot, FilterDocument document, PlaybackPlan plan, bool enforceAllowed)
+    {
+        try
+        {
+            var reporter = Api.AngelFinRuntime.FilteredPlaybackReporter;
+            if (reporter is null)
+            {
+                return;
+            }
+
+            if (document.Work.TmdbId is not long tmdbId || tmdbId <= 0 || tmdbId > int.MaxValue)
+            {
+                return;
+            }
+
+            var startedAtUtc = _timeProvider.UtcNow;
+            reporter.Record(new Telemetry.FilteredPlaybackEvent
+            {
+                SessionKey = Telemetry.FilteredPlaybackEvent.BuildSessionKey(
+                    snapshot.SessionId, snapshot.ItemId, startedAtUtc),
+                WorkTmdbId = (int)tmdbId,
+                FilterId = document.FilterId,
+                RevisionId = document.RevisionId,
+                MediaType = string.IsNullOrWhiteSpace(document.Work.MediaType) ? "movie" : document.Work.MediaType,
+                ReportOnly = !enforceAllowed,
+                MuteIntervals = plan.MuteIntervals.Count,
+                SkipIntervals = plan.SkipIntervals.Count,
+                PlanEntries = plan.MuteIntervals.Count + plan.SkipIntervals.Count,
+                StartedAtUtc = startedAtUtc
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex,
+                "AngelFin telemetry playback record failed for session {SessionId}", snapshot.SessionId);
+        }
     }
 
     /// <summary>BUG 2: note that a plugin seek was just issued on this session (failure-signature tracking).</summary>

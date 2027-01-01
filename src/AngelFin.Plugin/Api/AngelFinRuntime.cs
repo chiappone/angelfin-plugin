@@ -114,6 +114,14 @@ public static class AngelFinRuntime
     public static Synchronization.SyncBenchmarkCoordinator? SynchronizationBenchmark { get; set; }
 
     /// <summary>
+    /// PLG-073: nullable filtered-playback telemetry reporter slot used by the
+    /// playback enforcement hook. Null in unit tests / when telemetry is not
+    /// wired; Record never throws and a disabled reporter makes zero outbound
+    /// calls.
+    /// </summary>
+    public static Telemetry.IFilteredPlaybackReporter? FilteredPlaybackReporter { get; set; }
+
+    /// <summary>
     /// Best-effort reconcile after a filter-affecting action (community fetch
     /// deploy, local filter delete, generation draft deploy). Never throws into
     /// the caller; a null service is a no-op.

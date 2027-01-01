@@ -44,6 +44,16 @@ public class AngelFinPlugin :
     private readonly FilterLoader _filterLoader;
     private readonly PlaybackEnforcementCoordinator? _coordinator;
 
+    /// <summary>
+    /// PLG-073: random local installation identity sent as
+    /// <c>X-AngelFin-Installation</c> on every Community API call (null when
+    /// the identity could not be loaded/created — fail-open).
+    /// </summary>
+    private readonly string? _installationId;
+
+    /// <summary>PLG-073: assembly informational version sent as <c>X-AngelFin-Version</c>.</summary>
+    private readonly string _pluginVersion;
+
     public AngelFinPlugin(
         MediaBrowser.Controller.IServerApplicationPaths applicationPaths,
         MediaBrowser.Model.Serialization.IXmlSerializer xmlSerializer,
@@ -75,6 +85,43 @@ public class AngelFinPlugin :
 
         Api.AngelFinRuntime.CommunityDraftClientFactory = CreateCommunityDraftClientFactory();
         Api.AngelFinRuntime.CommunityReportClientFactory = CreateCommunityReportClientFactory();
+
+        // PLG-073 analytics: persistent random installation identity under
+        // DataPath/angelfin/installation-id.json (fail-open — telemetry off when
+        // the identity cannot load/create). The id + version ride EVERY
+        // Community request through the shared header handler regardless of
+        // whether telemetry is enabled.
+        var installationIdentity = Telemetry.InstallationIdentity.LoadOrCreate(
+            applicationPaths.DataPath,
+            msg => logger.LogWarning("AngelFin {Message}", msg));
+        _installationId = installationIdentity.Id;
+        _pluginVersion = Telemetry.TelemetryVersion.GetPluginVersion();
+
+        // Telemetry is OPT-IN (TelemetryEnabled defaults to false): when off,
+        // both reporters make ZERO outbound calls. The assembly informational
+        // version is reported alongside the random installation id.
+        var telemetryHttp = CreateCommunityHttpClient();
+        var telemetryPlaybackReporter = new Telemetry.FilteredPlaybackReporter(
+            telemetryHttp,
+            () => Configuration.TelemetryEnabled,
+            () => _installationId,
+            _pluginVersion,
+            TimeSpan.FromSeconds(60),
+            msg => logger.LogWarning("AngelFin telemetry: {Message}", msg));
+        Api.AngelFinRuntime.FilteredPlaybackReporter = telemetryPlaybackReporter;
+
+        var telemetryHeartbeat = new Telemetry.TelemetryHeartbeatReporter(
+            telemetryHttp,
+            () => Configuration.TelemetryEnabled,
+            () => _installationId,
+            _pluginVersion,
+            jellyfinVersion: null,
+            msg => logger.LogWarning("AngelFin telemetry: {Message}", msg));
+        telemetryHeartbeat.Start(Telemetry.TelemetryHeartbeatReporter.DefaultInterval);
+        logger.LogInformation(
+            "AngelFin telemetry {State} (installationId {InstallationId})",
+            Configuration.TelemetryEnabled ? "ENABLED (opt-in)" : "disabled (opt-in default OFF)",
+            installationIdentity.IsAvailable ? "available" : "unavailable");
 
         // PLG-053: local persistence for returned Community publication
         // identities (dashboard Filters section) and the fail-closed publish
@@ -367,13 +414,29 @@ public class AngelFinPlugin :
             return null;
         }
 
-        var http = new System.Net.Http.HttpClient
-        {
-            BaseAddress = new Uri(CommunityRegistryBaseUrl + "/")
-        };
+        var http = CreateCommunityHttpClient();
         Registry.JellyfinCommunityRegistryClient.ApplyTokenHeader(http, new Security.DeviceToken { Token = token });
         return new Registry.JellyfinCommunityDraftClient(http);
     };
+
+    /// <summary>
+    /// PLG-073: builds every plugin→Community HttpClient with the shared
+    /// <see cref="Telemetry.CommunityHeaderHandler"/> (installation id, plugin
+    /// version, background/user activity) so drafts, registry lookup, reports
+    /// and telemetry clients all carry the headers. The bearer token is applied
+    /// by the caller as before. Never throws.
+    /// </summary>
+    private System.Net.Http.HttpClient CreateCommunityHttpClient()
+    {
+        var handler = new Telemetry.CommunityHeaderHandler(() => _installationId, _pluginVersion)
+        {
+            InnerHandler = new System.Net.Http.HttpClientHandler()
+        };
+        return new System.Net.Http.HttpClient(handler)
+        {
+            BaseAddress = new Uri(CommunityRegistryBaseUrl + "/")
+        };
+    }
 
     /// <summary>
     /// PLG-055: Community report client factory for the dashboard Activity
@@ -390,10 +453,7 @@ public class AngelFinPlugin :
             return null;
         }
 
-        var http = new System.Net.Http.HttpClient
-        {
-            BaseAddress = new Uri(CommunityRegistryBaseUrl + "/")
-        };
+        var http = CreateCommunityHttpClient();
         return new Registry.JellyfinCommunityReportClient(http, new Security.DeviceToken { Token = token });
     };
 
@@ -599,4 +659,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool EnableViolence { get; set; } = true;
     public bool EnableSubstances { get; set; } = false;
     public bool EnableMisc { get; set; } = true;
+
+    /// <summary>
+    /// PLG-073: opt-in anonymous usage telemetry (default OFF). When false the
+    /// plugin sends ZERO telemetry requests (no heartbeat, no filtered-playback
+    /// events). Normal Community API calls still carry the random installation
+    /// id header (no hostname/IP/file paths/user identity).
+    /// </summary>
+    public bool TelemetryEnabled { get; set; } = false;
 }

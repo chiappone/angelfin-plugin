@@ -13,6 +13,7 @@ using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Registry;
 using AngelFin.Plugin.Security;
 using AngelFin.Plugin.Synchronization;
+using AngelFin.Plugin.Telemetry;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Tasks;
@@ -143,6 +144,8 @@ public sealed class AngelFinCommunityController : ControllerBase
     [NonAction]
     public async Task<CommunityBrowseOutcome> BrowseCore(string? query, int page, ICommunityDraftClient? client = null)
     {
+        using var activity = CommunityActivityScope.User();
+
         if (page < 1)
         {
             page = 1;
@@ -199,6 +202,10 @@ public sealed class AngelFinCommunityController : ControllerBase
         ICommunityDraftClient? client = null, LibraryInventorySnapshot? inventory = null,
         ICommunityPublicationStore? publications = null)
     {
+        // User-initiated dashboard action: marks outbound Community calls as
+        // X-AngelFin-Activity: user (PLG-073).
+        using var activity = CommunityActivityScope.User();
+
         if (string.IsNullOrWhiteSpace(filterId))
         {
             return new CommunityFetchOutcome(false, "filterId is required.");
@@ -400,6 +407,8 @@ public sealed class AngelFinCommunityController : ControllerBase
         Func<string, Generation.Pipeline.GenerationItemInfo?>? itemResolver = null,
         bool confirmNewAfter404 = false)
     {
+        using var activity = CommunityActivityScope.User();
+
         if (string.IsNullOrWhiteSpace(jobId))
         {
             return (new CommunityPublishOutcome(false, "jobId is required."), null, null);
@@ -672,6 +681,8 @@ public sealed class AngelFinCommunityController : ControllerBase
         string? filterId, string? revisionId, string? kind, string? occurredAt, string? note,
         ICommunityReportClient? client = null)
     {
+        using var activity = CommunityActivityScope.User();
+
         if (string.IsNullOrWhiteSpace(filterId))
         {
             return new CommunityReportOutcome(false, "filterId is required.");

@@ -83,7 +83,8 @@ export default function (view, params) {
     const fields = ['DeviceToken', 'EnablePlaybackEnforcement',
         'EnforcementMode', 'ClaimSessions', 'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
         'ClusterSkipGapMs', 'UserSeekGraceMs', 'SeekStrategy', 'SeekHttpBaseUrl', 'JellyfinApiKey',
-        'EnableLanguage', 'EnableSexNudity', 'EnableViolence', 'EnableSubstances', 'EnableMisc'];
+        'EnableLanguage', 'EnableSexNudity', 'EnableViolence', 'EnableSubstances', 'EnableMisc',
+        'TelemetryEnabled'];
 
     function el(id) { return view.querySelector('#' + id); }
 
