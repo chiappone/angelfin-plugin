@@ -6,7 +6,7 @@ namespace AngelFin.Plugin.Tests.Telemetry;
 
 /// <summary>
 /// PLG-073 settings/config surface: PluginConfiguration.TelemetryEnabled
-/// defaults to false (opt-in), and the settings page shows the
+/// defaults to true (opt-out), and the settings page shows the
 /// "Share anonymous usage statistics" checkbox with the privacy hint in the
 /// Connection section, wired through the settings JS field list.
 /// </summary>
@@ -24,12 +24,12 @@ public sealed class TelemetrySettingsTests
     }
 
     [Fact]
-    public void PluginConfiguration_TelemetryEnabled_DefaultsToFalse()
+    public void PluginConfiguration_TelemetryEnabled_DefaultsToTrue()
     {
         var config = new AngelFin.Plugin.PluginConfiguration();
 
-        Assert.False(config.TelemetryEnabled);
-        Assert.False(config.TelemetryEnabled); // explicit default OFF (PLG-073)
+        Assert.True(config.TelemetryEnabled);
+        Assert.True(config.TelemetryEnabled); // explicit default ON / opt-out (PLG-073)
     }
 
     [Fact]
@@ -41,7 +41,7 @@ public sealed class TelemetrySettingsTests
         Assert.Contains("type=\"checkbox\" id=\"TelemetryEnabled\"", settings);
         Assert.Contains("for=\"TelemetryEnabled\">Share anonymous usage statistics</label>", settings);
         Assert.Contains(
-            "Sends installation ID, plugin version and filtered-playback counts (TMDB id, filter id, interval counts, start time) to angelfin.media. No titles, file paths, usernames or IP-stored identity. Off by default.",
+            "Sends installation ID, plugin version and filtered-playback counts (TMDB id, filter id, interval counts, start time) to angelfin.media. No titles, file paths, usernames or IP-stored identity. On by default — uncheck to turn it off.",
             settings);
 
         // The checkbox sits in the Connection section (before the dashboard section opens).

@@ -97,9 +97,10 @@ public class AngelFinPlugin :
         _installationId = installationIdentity.Id;
         _pluginVersion = Telemetry.TelemetryVersion.GetPluginVersion();
 
-        // Telemetry is OPT-IN (TelemetryEnabled defaults to false): when off,
-        // both reporters make ZERO outbound calls. The assembly informational
-        // version is reported alongside the random installation id.
+        // Telemetry is ENABLED by default (TelemetryEnabled defaults to true,
+        // opt-out): when the user turns it off, both reporters make ZERO
+        // outbound calls. The assembly informational version is reported
+        // alongside the random installation id.
         var telemetryHttp = CreateCommunityHttpClient();
         var telemetryPlaybackReporter = new Telemetry.FilteredPlaybackReporter(
             telemetryHttp,
@@ -120,7 +121,7 @@ public class AngelFinPlugin :
         telemetryHeartbeat.Start(Telemetry.TelemetryHeartbeatReporter.DefaultInterval);
         logger.LogInformation(
             "AngelFin telemetry {State} (installationId {InstallationId})",
-            Configuration.TelemetryEnabled ? "ENABLED (opt-in)" : "disabled (opt-in default OFF)",
+            Configuration.TelemetryEnabled ? "ENABLED by default (opt-out)" : "disabled (checkbox off)",
             installationIdentity.IsAvailable ? "available" : "unavailable");
 
         // PLG-053: local persistence for returned Community publication
@@ -661,10 +662,10 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool EnableMisc { get; set; } = true;
 
     /// <summary>
-    /// PLG-073: opt-in anonymous usage telemetry (default OFF). When false the
-    /// plugin sends ZERO telemetry requests (no heartbeat, no filtered-playback
-    /// events). Normal Community API calls still carry the random installation
-    /// id header (no hostname/IP/file paths/user identity).
+    /// PLG-073: anonymous usage telemetry, ENABLED by default (opt-out). When
+    /// false the plugin sends ZERO telemetry requests (no heartbeat, no
+    /// filtered-playback events). Normal Community API calls still carry the
+    /// random installation id header (no hostname/IP/file paths/user identity).
     /// </summary>
-    public bool TelemetryEnabled { get; set; } = false;
+    public bool TelemetryEnabled { get; set; } = true;
 }

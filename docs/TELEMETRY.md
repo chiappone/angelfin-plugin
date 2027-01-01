@@ -5,10 +5,11 @@ AngelFin Community publishes aggregate, privacy-respecting product analytics
 behind the admin dashboard at `angelfin.media/admin/analytics`. This document
 describes the plugin half of that pipeline.
 
-## Opt-in, OFF by default
+## Enabled by default (opt-out)
 
-- `PluginConfiguration.TelemetryEnabled` defaults to **false**.
-- Settings → Connection → **Share anonymous usage statistics** enables it.
+- `PluginConfiguration.TelemetryEnabled` defaults to **true**.
+- Settings → Connection → **Share anonymous usage statistics** is checked by
+  default; unchecking it disables telemetry (`TelemetryEnabled: false`).
 - While disabled the plugin makes **zero telemetry requests** (no heartbeat, no
   filtered-playback events).
 - Normal Community API calls (registry lookup, draft/revision fetch, publish,
