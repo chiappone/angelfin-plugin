@@ -270,6 +270,14 @@ public sealed class AngelFinDashboardController : ControllerBase
         _ => null // "inherit" / unknown → server default
     };
 
+    /// <summary>Live progress snapshot for the active (or most recent) generation job.</summary>
+    [HttpGet("generation-live")]
+    public IActionResult GetGenerationLive() => GetGenerationLiveCore();
+
+    [NonAction]
+    public IActionResult GetGenerationLiveCore() =>
+        Ok(new { ok = true, live = GenerationLiveStatus.Shared.Snapshot() });
+
     /// <summary>Live activity ring buffer and pending unconfirmed bindings for the Dashboard Activity tab.</summary>
     [HttpGet("activity")]
     public IActionResult GetActivity() => GetActivityCore();

@@ -104,6 +104,8 @@ public sealed class VisionSweepService
         for (var sheetIndex = 0; sheetIndex < set.SheetPaths.Count; sheetIndex++)
         {
             var sheetPath = set.SheetPaths[sheetIndex];
+            var sheetStartMs = sheetIndex * tilesPerSheet * set.IntervalMs;
+            var sheetEndMs = (sheetIndex + 1) * tilesPerSheet * set.IntervalMs;
             var subgrids = subgridSize > 0
                 ? TrickplayImageProcessor.SplitAnnotatedSubgrids(sheetPath, rows, cols, subgridSize, enhance)
                 : null;
@@ -115,8 +117,19 @@ public sealed class VisionSweepService
                 var sheetCandidates = new List<SweepHitCandidate>();
                 var seenCoords = new HashSet<(int Row, int Col)>();
 
-                foreach (var chunk in subgrids)
+                for (var subIdx = 0; subIdx < subgrids.Count; subIdx++)
                 {
+                    var chunk = subgrids[subIdx];
+                    options?.OnProgress?.Invoke(new VisionSweepProgress(
+                        sheetIndex + 1,
+                        set.SheetPaths.Count,
+                        subIdx + 1,
+                        subgrids.Count,
+                        sheetStartMs,
+                        sheetEndMs,
+                        hits.Count,
+                        $"Scanning sheet {sheetIndex + 1}/{set.SheetPaths.Count} · grid {subIdx + 1}/{subgrids.Count}"));
+
                     var subPrompt = BuildSubgridPrompt(chunk.SubRows, chunk.SubCols, chunk.Labeled, imdbBullets);
                     string subReply;
                     try
@@ -170,11 +183,22 @@ public sealed class VisionSweepService
                     failed++;
                 }
 
+                var sheetConfirmed = 0;
                 foreach (var candidate in sheetCandidates)
                 {
                     var reason = candidate.Desc;
                     if (confirmTiles)
                     {
+                        options?.OnProgress?.Invoke(new VisionSweepProgress(
+                            sheetIndex + 1,
+                            set.SheetPaths.Count,
+                            subgrids.Count,
+                            subgrids.Count,
+                            sheetStartMs,
+                            sheetEndMs,
+                            hits.Count,
+                            $"Confirming hit r{candidate.Row}c{candidate.Col} on sheet {sheetIndex + 1}/{set.SheetPaths.Count}…"));
+
                         var tileUrl = TrickplayImageProcessor.CropUpscaledTileDataUrl(
                             sheetPath, candidate.Row, candidate.Col, rows, cols, scale: 2, enhance: enhance);
                         if (!string.IsNullOrEmpty(tileUrl))
@@ -209,7 +233,18 @@ public sealed class VisionSweepService
                     var tileIndex = sheetIndex * tilesPerSheet + (long)candidate.Row * cols + candidate.Col;
                     var startMs = tileIndex * set.IntervalMs;
                     hits.Add(new VisionSweepHit(startMs, startMs + set.IntervalMs, candidate.Type, candidate.Confidence, reason));
+                    sheetConfirmed++;
                 }
+
+                options?.OnProgress?.Invoke(new VisionSweepProgress(
+                    sheetIndex + 1,
+                    set.SheetPaths.Count,
+                    subgrids.Count,
+                    subgrids.Count,
+                    sheetStartMs,
+                    sheetEndMs,
+                    hits.Count,
+                    $"Done sheet {sheetIndex + 1}/{set.SheetPaths.Count} ({sheetCandidates.Count} candidate(s), {sheetConfirmed} confirmed)"));
 
                 continue;
             }
@@ -222,6 +257,16 @@ public sealed class VisionSweepService
                 _log?.Invoke($"[sweep] sheet {sheetIndex}: missing/unreadable sheet, skipped");
                 continue;
             }
+
+            options?.OnProgress?.Invoke(new VisionSweepProgress(
+                sheetIndex + 1,
+                set.SheetPaths.Count,
+                1,
+                1,
+                sheetStartMs,
+                sheetEndMs,
+                hits.Count,
+                $"Scanning sheet {sheetIndex + 1}/{set.SheetPaths.Count}…"));
 
             var prompt = BuildSweepPrompt(cols, rows, set.IntervalMs, imdbBullets);
             string reply;

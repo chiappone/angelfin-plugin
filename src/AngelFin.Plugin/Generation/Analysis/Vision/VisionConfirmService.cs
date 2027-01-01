@@ -81,7 +81,8 @@ public sealed class VisionConfirmService
         string endpointUrl,
         string apiKey,
         CancellationToken ct,
-        string? provider = null)
+        string? provider = null,
+        Action<int, int, string>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
@@ -138,8 +139,9 @@ public sealed class VisionConfirmService
         var droppedIdx = new HashSet<int>();
         var confirmedEntries = new List<VisionConfirmedEntry>();
 
-        foreach (var group in groups)
+        for (var groupIdx = 0; groupIdx < groups.Count; groupIdx++)
         {
+            var group = groups[groupIdx];
             if (!hasUsableSet)
             {
                 unverified += group.Count;
@@ -148,6 +150,10 @@ public sealed class VisionConfirmService
 
             var startMs = entries[group[0]].StartMs;
             var endMs = entries[group[^1]].EndMs;
+            onProgress?.Invoke(
+                groupIdx + 1,
+                groups.Count,
+                $"Checking flagged window {groupIdx + 1}/{groups.Count} ({TimeSpan.FromMilliseconds(startMs):mm\\:ss}–{TimeSpan.FromMilliseconds(endMs):mm\\:ss})");
             var dataUrls = CollectSheetDataUrls(set!, startMs, endMs);
             if (dataUrls.Count == 0)
             {

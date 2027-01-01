@@ -874,9 +874,89 @@ export default function (view, params) {
     }
 
     let pollTimer = null;
+    let liveTimer = null;
+    let livePollStopped = false;
 
     function stopPolling() {
+        livePollStopped = true;
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+    }
+
+    function afFormatDuration(sec) {
+        if (sec === null || sec === undefined || !isFinite(sec)) return '–';
+        const s = Math.max(0, Math.round(sec));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const r = s % 60;
+        if (h > 0) return h + 'h ' + m + 'm ' + r + 's';
+        if (m > 0) return m + 'm ' + String(r).padStart(2, '0') + 's';
+        return r + 's';
+    }
+
+    function renderGenerationLive(live) {
+        const box = el('afGenLiveBox');
+        if (!box) return;
+        if (!live || live.status === 'idle') {
+            box.innerHTML = '<div class="af-live-card"><div class="af-live-title"><span class="af-live-dot"></span>Live progress: idle</div><div class="af-live-sub" style="margin:4px 0 0">Queue a movie or episode below to watch sheet-by-sheet scanning, elapsed time, ETA, and hits live.</div></div>';
+            return;
+        }
+        const status = String(live.status || 'idle').toLowerCase();
+        const pct = Math.max(0, Math.min(100, Number(live.percent || 0)));
+        const stageText = live.totalStages > 0
+            ? 'Stage ' + live.stageIndex + '/' + live.totalStages + (live.stageDisplayName ? ' · ' + live.stageDisplayName : '')
+            : (live.stageDisplayName || status);
+        const unitText = live.unitTotal > 0
+            ? (live.unitCurrent + '/' + live.unitTotal + (live.unitLabel ? ' ' + live.unitLabel + (live.unitTotal === 1 ? '' : 's') : ''))
+            : '–';
+        const speedText = (live.avgSecondsPerUnit !== null && live.avgSecondsPerUnit !== undefined)
+            ? (live.avgSecondsPerUnit + 's/' + (live.unitLabel || 'unit'))
+            : '–';
+        const etaText = live.active ? afFormatDuration(live.estimatedRemainingSeconds) : '–';
+        const logs = Array.isArray(live.recentLogs) ? live.recentLogs : [];
+        const logHtml = logs.length > 0
+            ? '<pre class="af-live-log">' + afUserEscape(logs.join('\n')) + '</pre>'
+            : '';
+
+        box.innerHTML = '<div class="af-live-card ' + afUserEscape(status) + '">'
+            + '<div class="af-live-head">'
+            + '<div class="af-live-title"><span class="af-live-dot"></span>'
+            + afUserEscape(live.itemTitle || live.jobId || 'Generation job')
+            + ' <span class="status-pill ' + (status === 'completed' ? 'ok' : status === 'failed' ? 'err' : status === 'running' ? '' : 'warn') + '">'
+            + afUserEscape(status) + '</span></div>'
+            + '<span class="mono" style="font-size:12px;color:var(--af-muted)">' + pct.toFixed(1) + '%</span>'
+            + '</div>'
+            + '<div class="af-live-sub">' + afUserEscape(live.subDetail || live.summary || stageText) + '</div>'
+            + '<div class="af-progress-track"><div class="af-progress-bar" style="width:' + pct + '%"></div></div>'
+            + '<div class="af-live-stats">'
+            + '<span class="af-live-chip"><strong>Stage</strong>' + afUserEscape(stageText) + '</span>'
+            + '<span class="af-live-chip"><strong>Progress</strong>' + afUserEscape(unitText) + '</span>'
+            + '<span class="af-live-chip"><strong>Elapsed</strong>' + afFormatDuration(live.elapsedSeconds) + '</span>'
+            + '<span class="af-live-chip"><strong>Speed</strong>' + afUserEscape(speedText) + '</span>'
+            + '<span class="af-live-chip"><strong>ETA</strong>' + etaText + '</span>'
+            + '<span class="af-live-chip"><strong>Hits</strong>' + String(live.hitsFound || 0) + '</span>'
+            + '</div>'
+            + logHtml
+            + '</div>';
+        const logEl = box.querySelector('.af-live-log');
+        if (logEl) logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function pollGenerationLive() {
+        if (livePollStopped) return;
+        if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+        afAngelFinFetch('/AngelFin/generation-live', { headers: { 'Accept': 'application/json' } })
+            .then(function (res) { return res.ok ? res.json() : null; })
+            .then(function (body) {
+                if (livePollStopped) return;
+                const live = body && body.live ? body.live : null;
+                renderGenerationLive(live);
+                const nextMs = live && live.active ? 2000 : 8000;
+                liveTimer = setTimeout(pollGenerationLive, nextMs);
+            })
+            .catch(function () {
+                if (!livePollStopped) liveTimer = setTimeout(pollGenerationLive, 8000);
+            });
     }
 
     // ---- Generation movie picker (the /AngelFin inline script's behavior) ----
@@ -940,9 +1020,8 @@ export default function (view, params) {
                     }
                     if (res.body.created) {
                         statusEl.textContent = 'Series generation queued — refreshing…';
-                        // In-shell refresh of the queue table (standalone page
-                        // reloads here; that would exit the Jellyfin shell).
                         setTimeout(refreshQueues, 800);
+                        setTimeout(pollGenerationLive, 400);
                     } else {
                         statusEl.textContent = 'Already queued/running — duplicate request, nothing new queued.';
                     }
@@ -1083,9 +1162,8 @@ export default function (view, params) {
                     }
                     if (res.body.created) {
                         statusEl.textContent = (regenerate ? 'Regeneration' : 'Generation') + ' job queued — refreshing…';
-                        // In-shell refresh of the queue table (standalone page
-                        // reloads here; that would exit the Jellyfin shell).
                         setTimeout(refreshQueues, 800);
+                        setTimeout(pollGenerationLive, 400);
                     } else {
                         statusEl.textContent = 'Already ' + (res.body.status || 'queued') + ' — duplicate request, nothing new queued.';
                     }
@@ -2454,6 +2532,7 @@ export default function (view, params) {
             });
         }
         renderDashTab(name);
+        if (name === 'generation') pollGenerationLive();
     }
 
     function bindDashTabs() {
@@ -2482,6 +2561,8 @@ export default function (view, params) {
         // (never the picker) once that tab has been loaded.
         renderDashTab('overview');
         if (!pollTimer) pollTimer = setInterval(refreshQueues, AF_QUEUE_POLL_MS);
+        livePollStopped = false;
+        pollGenerationLive();
     }
 
     view.addEventListener('viewshow', function () {

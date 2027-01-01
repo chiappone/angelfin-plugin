@@ -5,6 +5,7 @@ using AngelFin.Plugin.Api;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Analysis.Trickplay;
 using AngelFin.Plugin.Generation.Analysis.Vision;
+using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Planning;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -346,6 +347,46 @@ public sealed class VisionPipelineUpgradeTests : IDisposable
         {
             AngelFinRuntime.FilterDataDirectory = previousDir;
         }
+    }
+
+    [Fact]
+    public void GenerationLiveStatus_TracksUnitsEtaLogCapAndDashboardEndpoint()
+    {
+        var now = new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var tracker = new GenerationLiveStatus(() => now);
+
+        Assert.Equal("idle", tracker.Snapshot().Status);
+
+        tracker.StartJob("job-1", "The Shawshank Redemption", totalStages: 2);
+        tracker.StartStage(2, "vision-sweep", "Whole-movie vision sweep");
+        now = now.AddSeconds(20);
+        tracker.ReportUnit("sheet", 2, 10, "Scanning sheet 2/10 (08:20–16:40)", hitsFound: 3, logLine: "Done sheet 2/10");
+
+        var snap = tracker.Snapshot();
+        Assert.True(snap.Active);
+        Assert.Equal("running", snap.Status);
+        Assert.Equal("The Shawshank Redemption", snap.ItemTitle);
+        Assert.Equal(10.0, snap.AvgSecondsPerUnit);         // 20s / 2 sheets
+        Assert.Equal(80.0, snap.EstimatedRemainingSeconds); // 10s * 8 remaining
+        Assert.Equal(3, snap.HitsFound);
+        Assert.Equal(60.0, snap.Percent);                   // 50% (stage 1) + 20% of 50% = 60%
+
+        for (var i = 0; i < 60; i++)
+        {
+            tracker.Log($"line {i}");
+        }
+
+        Assert.Equal(GenerationLiveStatus.MaxLogLines, tracker.Snapshot().RecentLogs.Count);
+
+        tracker.CompleteJob("completed", "All done");
+        var done = tracker.Snapshot();
+        Assert.False(done.Active);
+        Assert.Equal("completed", done.Status);
+        Assert.Equal(100.0, done.Percent);
+
+        var dash = new AngelFinDashboardController();
+        var res = Assert.IsType<OkObjectResult>(dash.GetGenerationLiveCore());
+        Assert.Contains("\"live\"", JsonSerializer.Serialize(res.Value));
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)

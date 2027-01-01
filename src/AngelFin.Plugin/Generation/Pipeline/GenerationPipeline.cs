@@ -248,7 +248,9 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
         var classification = await LlmClassifier.ClassifyWithStatsAsync(
             _llm, config.LlmEndpointUrl, config.LlmModel, cues, llmCategories, ct,
-            config.LlmApiKey, config.LlmProvider)
+            config.LlmApiKey, config.LlmProvider,
+            onProgress: (cur, total, detail) =>
+                GenerationLiveStatus.Shared.ReportUnit("chunk", cur, total, detail, logLine: detail))
             .ConfigureAwait(false);
 
         var fullySucceeded = classification.FailedChunks == 0 &&
@@ -331,7 +333,10 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
         var result = await _visionConfirm.ConfirmAsync(
             set, pre, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
-            config.LlmProvider).ConfigureAwait(false);
+            config.LlmProvider,
+            onProgress: (cur, total, detail) =>
+                GenerationLiveStatus.Shared.ReportUnit("window", cur, total, detail, logLine: detail))
+            .ConfigureAwait(false);
 
         WriteArtifact(context.WorkingDirectory, "vision-confirm.json", result);
         // Evidence candidates: one per entry the vision model confirmed.
@@ -394,7 +399,17 @@ public sealed class GenerationPipeline : IGenerationPipeline
             EnhanceTiles: config.VisionEnhanceTiles,
             ConfirmTiles: config.VisionTileConfirmEnabled,
             AutoSkipConfirmed: config.VisionAutoSkipConfirmed,
-            ImdbSexNudityBullets: imdbBullets);
+            ImdbSexNudityBullets: imdbBullets,
+            OnProgress: p =>
+            {
+                var window = $"{FormatClock(p.WindowStartMs)}–{FormatClock(p.WindowEndMs)}";
+                var detail = $"{p.Detail} ({window})";
+                var logLine = p.Detail.StartsWith("Done sheet ", StringComparison.Ordinal) ||
+                              p.Detail.StartsWith("Confirming ", StringComparison.Ordinal)
+                    ? detail
+                    : null;
+                GenerationLiveStatus.Shared.ReportUnit("sheet", p.SheetIndex, p.TotalSheets, detail, p.HitsSoFar, logLine);
+            });
 
         var sweep = await _visionSweep.SweepWithStatsAsync(
             set, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
@@ -653,6 +668,14 @@ public sealed class GenerationPipeline : IGenerationPipeline
             // Fingerprint attachment is best-effort; never fail draft assembly.
             return null;
         }
+    }
+
+    private static string FormatClock(long ms)
+    {
+        var ts = TimeSpan.FromMilliseconds(Math.Max(0, ms));
+        return ts.TotalHours >= 1
+            ? ts.ToString(@"h\:mm\:ss", System.Globalization.CultureInfo.InvariantCulture)
+            : ts.ToString(@"mm\:ss", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static string? ResolveImdbId(GenerationItemInfo? item)
