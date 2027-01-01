@@ -313,19 +313,22 @@ export default function (view, params) {
             '<summary><span>' + afUserEscape(user.name || user.id) + '</span>' +
             '<span class="af-user-tag' + (customized ? ' customized' : '') + '">' + (customized ? 'customized' : 'inherits defaults') + '</span></summary>' +
             '<div class="af-user-body">' +
+            '<div class="field-row" style="margin-top:8px"><label>Filtering mode</label>' +
             '<select class="af-user-mode" data-u-mode>' +
-            '<option value="inherit"' + (mode === 'inherit' ? ' selected' : '') + '>mode: inherit (server default)</option>' +
-            '<option value="enforce"' + (mode === 'enforce' ? ' selected' : '') + '>mode: enforce</option>' +
-            '<option value="notify"' + (mode === 'notify' ? ' selected' : '') + '>mode: notify</option>' +
-            '<option value="report-only"' + (mode === 'report-only' ? ' selected' : '') + '>mode: report-only</option>' +
-            '</select>' +
+            '<option value="inherit"' + (mode === 'inherit' ? ' selected' : '') + '>Use server default</option>' +
+            '<option value="enforce"' + (mode === 'enforce' ? ' selected' : '') + '>Filter playback (mute &amp; skip)</option>' +
+            '<option value="notify"' + (mode === 'notify' ? ' selected' : '') + '>Notify only</option>' +
+            '<option value="report-only"' + (mode === 'report-only' ? ' selected' : '') + '>Dry run (log only)</option>' +
+            '</select></div>' +
             '<div class="af-user-cats">' + catRows + '</div>' +
-            '<label>Severity floor (0–5) ' +
-            '<input class="af-user-grace" type="number" min="0" max="5" data-u-sev value="' + afUserEscape(p.minSeverity !== undefined && p.minSeverity !== null ? p.minSeverity : 1) + '"></label>' +
-            '<label style="display:inline-flex;align-items:center;gap:6px;margin-left:12px">' +
-            '<input type="checkbox" data-u-only-reviewed' + (p.onlyReviewed ? ' checked' : '') + '> Only reviewed entries</label>' +
-            '<label style="display:block;margin-top:6px">Seek grace ms (empty = inherit) ' +
-            '<input class="af-user-grace" type="number" min="0" data-u-grace value="' + afUserEscape(grace) + '"></label>' +
+            '<div class="num-grid" style="margin-top:10px">' +
+            '<div class="field-row"><label>Minimum severity (0–5)</label>' +
+            '<input class="af-user-grace" type="number" min="0" max="5" data-u-sev value="' + afUserEscape(p.minSeverity !== undefined && p.minSeverity !== null ? p.minSeverity : 1) + '"></div>' +
+            '<div class="field-row"><label>Manual seek grace (ms, blank = default)</label>' +
+            '<input class="af-user-grace" type="number" min="0" data-u-grace value="' + afUserEscape(grace) + '"></div>' +
+            '</div>' +
+            '<label style="display:inline-flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer">' +
+            '<input type="checkbox" data-u-only-reviewed' + (p.onlyReviewed ? ' checked' : '') + '> Only filter reviewed entries for this user</label>' +
             '</div>';
         card.querySelectorAll('input, select').forEach(function (input) {
             input.addEventListener('input', usersDirty);
@@ -2085,23 +2088,26 @@ export default function (view, params) {
             + '<span class="status-pill">skip: ' + String(counts.skip || 0) + '</span>'
             + '<span class="status-pill' + ((counts.warn || 0) > 0 ? ' warn' : '') + '">warn: ' + String(counts.warn || 0) + '</span>'
             + '</div>'
+            + '<div class="af-help-banner"><strong>How actions work:</strong> <code>warn</code> = saved for review (won&rsquo;t mute/skip during playback) &middot; <code>skip</code> = jumps past the scene &middot; <code>mute</code> = silences audio. Changes save automatically with a <code>.bak</code> backup.</div>'
             + '<div class="af-entry-toolbar">'
             + '<select data-af-inspector-action>'
             + '<option value="all"' + (st.actionFilter === 'all' ? ' selected' : '') + '>All actions</option>'
-            + '<option value="warn"' + (st.actionFilter === 'warn' ? ' selected' : '') + '>warn</option>'
-            + '<option value="skip"' + (st.actionFilter === 'skip' ? ' selected' : '') + '>skip</option>'
-            + '<option value="mute"' + (st.actionFilter === 'mute' ? ' selected' : '') + '>mute</option>'
+            + '<option value="warn"' + (st.actionFilter === 'warn' ? ' selected' : '') + '>warn (review only)</option>'
+            + '<option value="skip"' + (st.actionFilter === 'skip' ? ' selected' : '') + '>skip (jump over)</option>'
+            + '<option value="mute"' + (st.actionFilter === 'mute' ? ' selected' : '') + '>mute (silence audio)</option>'
             + '</select>'
             + '<select data-af-inspector-category>' + catOptions + '</select>'
             + '<label class="check"><input type="checkbox" data-af-inspector-unreviewed' + (st.unreviewedOnly ? ' checked' : '') + '> Unreviewed only</label>'
             + '<span class="muted">Showing ' + String(filtered.length) + ' of ' + String(st.entries.length) + '</span>'
             + '</div>'
             + '<div class="af-entry-toolbar">'
-            + '<button type="button" class="btn btn-p" data-af-bulk="promote-warn-to-skip">Promote warn \u2192 skip</button>'
+            + '<button type="button" class="btn btn-p" data-af-bulk="promote-warn-to-skip">Promote all warn \u2192 skip</button>'
+            + (st.hasBackup ? '<button type="button" class="btn btn-s" data-af-restore-backup>Restore .bak backup</button>' : '')
+            + '<details class="af-inline-more"><summary>More bulk actions</summary><div class="af-inline-more-menu">'
             + '<button type="button" class="btn btn-s" data-af-bulk="demote-unreviewed-skip-to-warn">Demote unreviewed skip \u2192 warn</button>'
             + '<button type="button" class="btn btn-s" data-af-bulk="mark-all-reviewed">Mark all reviewed</button>'
-            + '<button type="button" class="btn btn-s btn-danger" data-af-bulk="delete-unreviewed-vision">Delete unreviewed vision</button>'
-            + (st.hasBackup ? '<button type="button" class="btn btn-s" data-af-restore-backup>Restore .bak backup</button>' : '')
+            + '<button type="button" class="btn btn-s btn-danger" data-af-bulk="delete-unreviewed-vision">Delete unreviewed vision hits</button>'
+            + '</div></details>'
             + '</div>'
             + '<div class="af-entry-table-wrap"><table>'
             + '<tr><th>Time</th><th>Category</th><th>Source</th><th>Sev</th><th>Label</th><th>Action</th><th>Reviewed</th><th>Delete</th></tr>'

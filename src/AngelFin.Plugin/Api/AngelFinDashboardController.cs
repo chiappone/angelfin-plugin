@@ -883,10 +883,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         var encodedConfirm = WebUtility.HtmlEncode(confirm);
         var encodedId = WebUtility.HtmlEncode(doc.FilterId ?? string.Empty);
         var html = new StringBuilder();
-        html.Append($"<td><form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>")
-            .Append($"<input type='hidden' name='filterId' value='{encodedId}'/>")
-            .Append($"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>")
-            .Append("</form>");
+        html.Append("<td><div class='af-row-actions'>");
 
         var totalEntries = doc.Entries?.Count ?? 0;
         var warnCount = doc.Entries?.Count(e =>
@@ -894,16 +891,16 @@ public sealed class AngelFinDashboardController : ControllerBase
         if (doc.SchemaVersion != 3)
         {
             html.Append($"<button type='button' class='btn btn-s' data-af-entries-open data-filter-id='{encodedId}'"
-                + " title='Inspect and edit individual entries, run bulk actions, or restore backup'>")
-                .Append($"Entries ({totalEntries})</button>");
+                + " title='View or edit individual timestamps, change warn/skip/mute, or restore a backup'>")
+                .Append($"Edit entries ({totalEntries})</button>");
         }
 
         if (warnCount > 0)
         {
             html.Append($"<button type='button' class='btn btn-p' data-af-promote-warn-all data-filter-id='{encodedId}'"
-                + $" title='Promote all unreviewed warn entries to skip'>Promote {warnCount} warn \u2192 skip</button>")
+                + $" title='Turn all {warnCount} warn entries into active skips'>Promote {warnCount} warn \u2192 skip</button>")
                 .Append($"<button type='button' class='btn btn-s' data-af-warn-open data-filter-id='{encodedId}'"
-                + $" title='Review warn entries individually'>Review ({warnCount})</button>");
+                + " title='Review only the unapproved warn entries'>Review warnings ({warnCount})</button>");
         }
 
         if (syncStates is not null)
@@ -924,7 +921,10 @@ public sealed class AngelFinDashboardController : ControllerBase
             }
         }
 
-        html.Append("</td>");
+        html.Append($"<form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>")
+            .Append($"<input type='hidden' name='filterId' value='{encodedId}'/>")
+            .Append($"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>")
+            .Append("</form></div></td>");
         return html.ToString();
     }
 
