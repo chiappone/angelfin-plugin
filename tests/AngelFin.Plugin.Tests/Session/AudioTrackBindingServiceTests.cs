@@ -316,4 +316,35 @@ public class AudioTrackBindingServiceTests
             new MediaStream { Type = MediaStreamType.Audio, Index = 2, Language = "jpn", IsDefault = true });
         Assert.Null(AudioTrackBindingService.ActiveLanguageOf(twoDefaults));
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("und")]
+    [InlineData("UND")]
+    [InlineData("unknown")]
+    public void UnknownLanguageFallback_AllowsEnforcement_WhenTrackLanguageIsUnknown(string? trackLanguage)
+    {
+        var snapshot = trackLanguage is null
+            ? Snapshot(null, Array.Empty<string>())
+            : Snapshot(0, new[] { trackLanguage });
+
+        var degraded = _service.Evaluate(snapshot, "en", allowUnknownLanguageFallback: false);
+        Assert.Equal(AudioBindingStatus.DegradeLanguageMutesToReportOnly, degraded.Status);
+
+        var ok = _service.Evaluate(snapshot, "en", allowUnknownLanguageFallback: true);
+        Assert.Equal(AudioBindingStatus.Ok, ok.Status);
+    }
+
+    [Fact]
+    public void UnknownLanguageFallback_StillDegrades_WhenKnownLanguagesMismatch()
+    {
+        var decision = _service.Evaluate(
+            Snapshot(0, new[] { "jpn" }),
+            "en",
+            allowUnknownLanguageFallback: true);
+
+        Assert.Equal(AudioBindingStatus.DegradeLanguageMutesToReportOnly, decision.Status);
+        Assert.Equal("jpn", decision.ActiveLanguage);
+    }
 }

@@ -45,6 +45,13 @@ public sealed record FilterPreferences
     [JsonPropertyName("onlyReviewed")]
     public bool OnlyReviewed { get; init; }
 
+    /// <summary>
+    /// When true, enforce language-category mutes even if the active audio
+    /// track language is missing, <c>und</c>, or <c>unknown</c>.
+    /// </summary>
+    [JsonPropertyName("enforceLanguageMutesOnUnknownAudioTrack")]
+    public bool EnforceLanguageMutesOnUnknownAudioTrack { get; init; }
+
     [JsonPropertyName("mode")]
     public string Mode { get; init; } = "enforce";
 }

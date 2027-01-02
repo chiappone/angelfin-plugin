@@ -136,6 +136,11 @@
             <label for="ClaimSessions">Claim sessions (watcher mutual exclusion)</label>
             <div class="af-callout callout-wide"><span class="callout-lead">Validation:</span> prevents the Angelfin app watcher from double-enforcing claimed sessions.</div>
           </div>
+          <div class="field-row check-row">
+            <input type="checkbox" id="EnforceLanguageMutesOnUnknownAudioTrack">
+            <label for="EnforceLanguageMutesOnUnknownAudioTrack">Enforce language mutes when audio track language is unknown/und</label>
+            <div class="field-hint">Keeps language mutes active on untagged audio tracks instead of degrading to report-only. Known mismatched languages still degrade.</div>
+          </div>
         </section>
         <section id="afSec-timing" data-section="timing">
           <h3>Timing</h3>
