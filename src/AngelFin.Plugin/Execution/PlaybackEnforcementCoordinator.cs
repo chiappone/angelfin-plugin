@@ -277,7 +277,8 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 : _audioBinding.Evaluate(
                     snapshot,
                     (m.Episode is null ? m.Document : EffectiveTimeline.ForEpisode(m.Document, m.Episode))
-                        .Edition?.AudioLanguage).Status;
+                        .Edition?.AudioLanguage,
+                    _prefs.EnforceLanguageMutesOnUnknownAudioTrack).Status;
 
             if (newStatus != state.BindingStatus)
             {
@@ -550,7 +551,10 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
                 AudioStreamIndex = snapshot.AudioStreamIndex,
                 AudioLanguages = snapshot.AudioLanguages.ToList(),
                 AudioTracks = snapshot.AudioTracks.ToList(),
-                BindingStatus = _audioBinding.Evaluate(snapshot, timeline.Edition?.AudioLanguage).Status,
+                BindingStatus = _audioBinding.Evaluate(
+                    snapshot,
+                    timeline.Edition?.AudioLanguage,
+                    prefs.EnforceLanguageMutesOnUnknownAudioTrack).Status,
                 Adapter = sessionAdapter,
                 ReportOnly = !enforceAllowed,
                 PendingBinding = enforceAllowed || decision.Outcome == MatchOutcome.Confirmed
@@ -917,8 +921,21 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
     /// </summary>
     private PlaybackPlan CompilePlan(FilterDocument document, SessionSnapshot snapshot, Planning.FilterPreferences prefs)
     {
-        var binding = _audioBinding.Evaluate(snapshot, document.Edition?.AudioLanguage);
+        var binding = _audioBinding.Evaluate(
+            snapshot,
+            document.Edition?.AudioLanguage,
+            prefs.EnforceLanguageMutesOnUnknownAudioTrack);
         var degradeLanguageMutes = binding.Status == AudioBindingStatus.DegradeLanguageMutesToReportOnly;
+
+        if (!degradeLanguageMutes
+            && AudioTrackBindingService.IsUnknownLanguage(binding.ActiveLanguage)
+            && prefs.EnforceLanguageMutesOnUnknownAudioTrack)
+        {
+            _logger.LogInformation(
+                "AngelFin audio binding fallback for session {SessionId}: active audio track language " +
+                "'{Active}' is unknown/und — enforcing language mutes via fallback setting",
+                snapshot.SessionId, binding.ActiveLanguage ?? "(none)");
+        }
 
         if (degradeLanguageMutes)
         {
@@ -993,7 +1010,10 @@ public sealed class PlaybackEnforcementCoordinator : IDisposable
         try
         {
             var user = _userPrefs.Get(userId);
-            var effective = UserPreferenceResolver.ToPlanning(user, _prefs.Mode);
+            var effective = UserPreferenceResolver.ToPlanning(user, _prefs.Mode) with
+            {
+                EnforceLanguageMutesOnUnknownAudioTrack = _prefs.EnforceLanguageMutesOnUnknownAudioTrack
+            };
             _logger.LogInformation(
                 "AngelFin user preferences resolved for user {UserId}: mode={Mode} categories=[{Categories}] " +
                 "minSeverity={MinSeverity} muteLead={MuteLeadMs} seekGrace={GraceMs}",

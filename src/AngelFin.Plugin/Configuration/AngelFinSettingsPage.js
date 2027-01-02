@@ -81,7 +81,7 @@ const AF_QUEUE_POLL_MS = 15000;
 
 export default function (view, params) {
     const fields = ['DeviceToken', 'EnablePlaybackEnforcement',
-        'EnforcementMode', 'ClaimSessions', 'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
+        'EnforcementMode', 'ClaimSessions', 'EnforceLanguageMutesOnUnknownAudioTrack', 'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
         'ClusterSkipGapMs', 'UserSeekGraceMs', 'SeekStrategy', 'SeekHttpBaseUrl', 'JellyfinApiKey',
         'EnableLanguage', 'EnableSexNudity', 'EnableViolence', 'EnableSubstances', 'EnableMisc',
         'TelemetryEnabled'];

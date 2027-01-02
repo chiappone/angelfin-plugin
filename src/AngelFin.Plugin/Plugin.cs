@@ -284,6 +284,7 @@ public class AngelFinPlugin :
                 SkipLandingMs = Configuration.SkipLandingMs,
                 UserSeekGraceMs = (int)Math.Clamp(Configuration.UserSeekGraceMs, 0, 60_000),
                 ClusterSkipGapMs = Configuration.ClusterSkipGapMs,
+                EnforceLanguageMutesOnUnknownAudioTrack = Configuration.EnforceLanguageMutesOnUnknownAudioTrack,
                 Categories = new CategoryToggles
                 {
                     Language = Configuration.EnableLanguage,
@@ -653,6 +654,13 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Jellyfin API key used for the query-param seek leg (do not commit real keys).</summary>
     public string JellyfinApiKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// When true (default), language-category mutes continue enforcing when the
+    /// active audio track language is unknown or tagged <c>und</c> instead of
+    /// degrading to report-only (0 mute intervals).
+    /// </summary>
+    public bool EnforceLanguageMutesOnUnknownAudioTrack { get; set; } = true;
 
     public bool EnableLanguage { get; set; } = true;
     public bool EnableSexNudity { get; set; } = true;
