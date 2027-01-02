@@ -30,15 +30,18 @@ public sealed class VisionSweepService
 {
     private const string ViolenceType = "violence";
     private const double ViolenceConfidenceFloor = 0.6;
+    private const double DefaultTupleConfidence = 0.8;
     private const int MaxDescChars = 60;
     private const long DupOverlapMs = 5000;
     private const long StartPadMs = 2000;
     private const long EndPadMs = 3000;
 
-    private static readonly Regex ThinkBlocks = new(
-        @"<think>[\s\S]*?</think>", RegexOptions.Compiled);
+    internal static readonly Regex ThinkBlocks = new(
+        @"<think>[\s\S]*?</think>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CodeFence = new(
+        @"^```(?:json)?\s*|\s*```$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex HitsKey = new(
-        """["']?hits["']?\s*:""", RegexOptions.Compiled);
+        """["']?(?:hits|segments)["']?\s*:""", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex EmptyHitsArray = new(
         @"\[\s*\]", RegexOptions.Compiled);
 
@@ -290,12 +293,79 @@ public sealed class VisionSweepService
         int Row, int Col, string Type, double Confidence, string Desc);
 
     /// <summary>
-    /// Port of TS parseSweepJson: returns null for garbage (no "hits" key, or
-    /// no hits and no empty-array marker); an empty list is a genuine "none".
+    /// Strips <c>&lt;think&gt;...&lt;/think&gt;</c> blocks and Markdown code
+    /// fences (<c>```json ... ```</c> / <c>``` ... ```</c>).
     /// </summary>
-    internal static List<SweepHitCandidate>? ParseSweepReply(string reply, int rows, int cols)
+    internal static string StripWrappers(string? rawText)
     {
-        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            return string.Empty;
+        }
+
+        var text = ThinkBlocks.Replace(rawText, string.Empty).Trim();
+        if (text.StartsWith("```", StringComparison.Ordinal))
+        {
+            text = CodeFence.Replace(text, string.Empty).Trim();
+        }
+
+        return text;
+    }
+
+    /// <summary>Parses a single-tile confirmation reply into (confirmed, reason).</summary>
+    internal static (bool Confirmed, string Reason) ParseConfirmTileResponse(string? rawText)
+    {
+        var cleaned = StripWrappers(rawText);
+        if (string.IsNullOrEmpty(cleaned) || !TryExtractJsonElement(cleaned, out var root))
+        {
+            return (false, string.Empty);
+        }
+
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return (false, string.Empty);
+        }
+
+        var confirmed = root.TryGetProperty("confirmed", out var cProp) && cProp.ValueKind == JsonValueKind.True;
+        var reason = root.TryGetProperty("reason", out var rProp) && rProp.ValueKind == JsonValueKind.String
+            ? (rProp.GetString() ?? string.Empty).Trim()
+            : string.Empty;
+        return (confirmed, reason);
+    }
+
+    /// <summary>
+    /// Resilient parser for vision sweep responses: strips <c>&lt;think&gt;</c>
+    /// and Markdown fences, accepts bare <c>[]</c>, <c>{"hits":[]}</c>, and
+    /// <c>{"segments":[]}</c> as valid 0-hit responses, and supports both
+    /// <c>[[row, col], ...]</c> and <c>[{"row": r, "col": c, ...}, ...]</c>
+    /// clamped to grid bounds. Preserves the legacy lenient regex fallback for
+    /// malformed JSON and lone UTF-16 surrogates.
+    /// </summary>
+    internal static List<SweepHitCandidate>? ParseSweepReply(
+        string? reply, int rows, int cols, bool zeroIndexed = false)
+    {
+        var cleaned = StripWrappers(reply);
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            return null;
+        }
+
+        try
+        {
+            if (TryExtractJsonElement(cleaned, out var root))
+            {
+                var jsonHits = ParseHitsFromJsonElement(root, rows, cols, zeroIndexed);
+                if (jsonHits is not null)
+                {
+                    return jsonHits;
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Malformed UTF-16 escape — fall through to legacy regex scanner.
+        }
+
         if (!HitsKey.IsMatch(cleaned))
         {
             return null;
@@ -305,8 +375,8 @@ public sealed class VisionSweepService
         foreach (Match m in HitObject.Matches(cleaned))
         {
             hits.Add(new SweepHitCandidate(
-                ClampDimension(m.Groups[1].Value, rows),
-                ClampDimension(m.Groups[2].Value, cols),
+                ClampDimension(m.Groups[1].Value, rows, zeroIndexed),
+                ClampDimension(m.Groups[2].Value, cols, zeroIndexed),
                 m.Groups[3].Value,
                 ClampConfidence(m.Groups[4].Value),
                 TruncateDesc(m.Groups[5].Value)));
@@ -314,28 +384,277 @@ public sealed class VisionSweepService
 
         if (hits.Count == 0 && !EmptyHitsArray.IsMatch(cleaned))
         {
-            return null; // genuinely garbage answer vs an empty one
+            return null;
         }
 
         return hits;
     }
 
-    /// <summary>
-    /// True only when the reply carries a genuine sweep RESULT for SUMMARY
-    /// DISCLOSURE accounting: no meaningful top-level error payload, and a
-    /// TOP-LEVEL <c>hits</c> array that is genuinely empty or contains at
-    /// least one recognizable hit object as a DIRECT array element. This is
-    /// an observer separate from the legacy lenient <see cref="ParseSweepReply"/>
-    /// (which stays unchanged for candidate decisions and status accounting):
-    /// unrelated arrays (<c>{"hits":null,"errors":[]}</c>), arrays nested in
-    /// an error object (<c>{"error":{"message":"...","hits":[]}}</c>), error
-    /// replies with a placeholder empty array in either property order,
-    /// sibling example objects, quoted diagnostics and garbage do not prove a
-    /// sheet was visually analyzed.
-    /// </summary>
-    internal static bool HasRecognizableSweepResult(string reply)
+    private static List<SweepHitCandidate>? ParseHitsFromJsonElement(
+        JsonElement root, int rows, int cols, bool zeroIndexed)
     {
-        var cleaned = ThinkBlocks.Replace(reply ?? string.Empty, string.Empty);
+        JsonElement items;
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            if (root.GetArrayLength() == 2 &&
+                root[0].ValueKind == JsonValueKind.Number &&
+                root[1].ValueKind == JsonValueKind.Number)
+            {
+                if (!TryClampJsonCoord(root[0], rows, zeroIndexed, out var sr) ||
+                    !TryClampJsonCoord(root[1], cols, zeroIndexed, out var sc))
+                {
+                    return new List<SweepHitCandidate>();
+                }
+
+                return new List<SweepHitCandidate>
+                {
+                    new(sr, sc, "sexual", DefaultTupleConfidence, string.Empty)
+                };
+            }
+
+            items = root;
+        }
+        else if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("hits", out var hProp) && hProp.ValueKind == JsonValueKind.Array)
+            {
+                items = hProp;
+            }
+            else if (root.TryGetProperty("segments", out var sProp) && sProp.ValueKind == JsonValueKind.Array)
+            {
+                items = sProp;
+            }
+            else
+            {
+                return null;
+            }
+        }
+        else
+        {
+            return null;
+        }
+
+        var result = new List<SweepHitCandidate>();
+        var seen = new HashSet<(int Row, int Col, string Type)>();
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Array && item.GetArrayLength() >= 2)
+            {
+                if (!TryClampJsonCoord(item[0], rows, zeroIndexed, out var r) ||
+                    !TryClampJsonCoord(item[1], cols, zeroIndexed, out var c))
+                {
+                    continue;
+                }
+
+                if (seen.Add((r, c, "sexual")))
+                {
+                    result.Add(new SweepHitCandidate(r, c, "sexual", DefaultTupleConfidence, string.Empty));
+                }
+            }
+            else if (item.ValueKind == JsonValueKind.Object &&
+                     item.TryGetProperty("row", out var rowProp) &&
+                     item.TryGetProperty("col", out var colProp))
+            {
+                if (!TryClampJsonCoord(rowProp, rows, zeroIndexed, out var r) ||
+                    !TryClampJsonCoord(colProp, cols, zeroIndexed, out var c))
+                {
+                    continue;
+                }
+
+                var type = item.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String
+                    ? typeProp.GetString()?.Trim().ToLowerInvariant() ?? "sexual"
+                    : "sexual";
+                if (type is not ("sexual" or "nudity" or "violence"))
+                {
+                    type = "sexual";
+                }
+
+                var conf = DefaultTupleConfidence;
+                if (item.TryGetProperty("confidence", out var confProp))
+                {
+                    if (confProp.ValueKind == JsonValueKind.Number && confProp.TryGetDouble(out var cd))
+                    {
+                        conf = Math.Clamp(cd, 0, 1);
+                    }
+                    else if (confProp.ValueKind == JsonValueKind.String)
+                    {
+                        conf = ClampConfidence(confProp.GetString() ?? "0");
+                    }
+                }
+
+                var desc = item.TryGetProperty("desc", out var descProp) && descProp.ValueKind == JsonValueKind.String
+                    ? TruncateDesc(descProp.GetString() ?? string.Empty)
+                    : string.Empty;
+
+                if (seen.Add((r, c, type)))
+                {
+                    result.Add(new SweepHitCandidate(r, c, type, conf, desc));
+                }
+            }
+        }
+
+        if (result.Count == 0 && items.GetArrayLength() > 0)
+        {
+            return null;
+        }
+
+        return result;
+    }
+
+    private static bool TryExtractJsonElement(string cleaned, out JsonElement root)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(cleaned);
+            root = doc.RootElement.Clone();
+            return true;
+        }
+        catch (JsonException)
+        {
+        }
+
+        for (var i = 0; i < cleaned.Length; i++)
+        {
+            var ch = cleaned[i];
+            if (ch is not ('[' or '{'))
+            {
+                continue;
+            }
+
+            var closer = ch == '[' ? ']' : '}';
+            var end = FindMatchingClose(cleaned, i, ch, closer);
+            if (end <= i)
+            {
+                continue;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(cleaned.Substring(i, end - i + 1));
+                root = doc.RootElement.Clone();
+                return true;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        root = default;
+        return false;
+    }
+
+    private static int FindMatchingClose(string text, int start, char open, char close)
+    {
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (var i = start; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = true;
+            }
+            else if (c == open)
+            {
+                depth++;
+            }
+            else if (c == close)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool TryClampJsonCoord(JsonElement el, int max, bool zeroIndexed, out int value)
+    {
+        value = 0;
+        if (el.ValueKind != JsonValueKind.Number)
+        {
+            return false;
+        }
+
+        double raw;
+        if (el.TryGetInt64(out var iv))
+        {
+            raw = iv;
+        }
+        else if (!el.TryGetDouble(out raw) || double.IsNaN(raw) || double.IsInfinity(raw))
+        {
+            return false;
+        }
+
+        var min = zeroIndexed ? 0 : 1;
+        var upper = zeroIndexed ? max - 1 : max;
+        value = (int)Math.Clamp((long)raw, min, Math.Max(min, upper));
+        return true;
+    }
+
+    internal static bool HasRecognizableSweepResult(string? reply)
+    {
+        var cleaned = StripWrappers(reply);
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            return false;
+        }
+
+        if (cleaned.StartsWith('['))
+        {
+            try
+            {
+                using var arrDoc = JsonDocument.Parse(cleaned);
+                if (arrDoc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    VisionReplyScan.EnsureDecodableStrings(arrDoc.RootElement);
+                    if (arrDoc.RootElement.GetArrayLength() == 0)
+                    {
+                        return true;
+                    }
+
+                    foreach (var el in arrDoc.RootElement.EnumerateArray())
+                    {
+                        if (IsRecognizableHitElement(el))
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
         var span = VisionReplyScan.ExtractObjectSpan(cleaned);
         if (span is null)
         {
@@ -348,12 +667,6 @@ public sealed class VisionSweepService
         }
         catch (InvalidOperationException)
         {
-            // System.Text.Json decodes names/strings lazily: a malformed
-            // Unicode escape (for example a lone surrogate) in a field the
-            // observer reads makes GetString()/property.Name throw
-            // InvalidOperationException. Summary evidence fails closed for
-            // this reply only; legacy sweep candidates and status accounting
-            // are untouched.
             return false;
         }
     }
@@ -374,8 +687,18 @@ public sealed class VisionSweepService
                 return false;
             }
 
-            if (!doc.RootElement.TryGetProperty("hits", out var hits) ||
-                hits.ValueKind != JsonValueKind.Array)
+            JsonElement hits;
+            if (doc.RootElement.TryGetProperty("hits", out var hProp) &&
+                hProp.ValueKind == JsonValueKind.Array)
+            {
+                hits = hProp;
+            }
+            else if (doc.RootElement.TryGetProperty("segments", out var sProp) &&
+                     sProp.ValueKind == JsonValueKind.Array)
+            {
+                hits = sProp;
+            }
+            else
             {
                 return false;
             }
@@ -417,7 +740,8 @@ public sealed class VisionSweepService
 
         foreach (var property in properties)
         {
-            if (!property.Name.Equals("hits", StringComparison.Ordinal))
+            if (!property.Name.Equals("hits", StringComparison.Ordinal) &&
+                !property.Name.Equals("segments", StringComparison.Ordinal))
             {
                 continue;
             }
@@ -473,6 +797,13 @@ public sealed class VisionSweepService
 
     private static bool IsRecognizableHitElement(JsonElement element)
     {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return element.GetArrayLength() >= 2 &&
+                   element[0].ValueKind == JsonValueKind.Number &&
+                   element[1].ValueKind == JsonValueKind.Number;
+        }
+
         if (element.ValueKind != JsonValueKind.Object)
         {
             return false;
@@ -499,14 +830,14 @@ public sealed class VisionSweepService
         return true;
     }
 
-    private static int ClampDimension(string raw, int max)
+    private static int ClampDimension(string raw, int max, bool zeroIndexed = false)
     {
-        // TS: Math.min(max, Math.max(1, Number(m))). Overflow-sized numbers
-        // clamp to the upper bound like Number→Infinity would.
+        var min = zeroIndexed ? 0 : 1;
+        var upper = zeroIndexed ? max - 1 : max;
         var value = long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v)
             ? v
-            : max;
-        return (int)Math.Clamp(value, 1, max);
+            : upper;
+        return (int)Math.Clamp(value, min, Math.Max(min, upper));
     }
 
     private static double ClampConfidence(string raw) =>
