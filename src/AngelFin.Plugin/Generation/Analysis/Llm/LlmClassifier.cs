@@ -82,7 +82,8 @@ public static partial class LlmClassifier
         IReadOnlyList<string> categories,
         CancellationToken ct,
         string? apiKey = null,
-        string? provider = null)
+        string? provider = null,
+        Action<int, int, string>? onProgress = null)
     {
         var systemPrompt = CategoryPromptBuilder.BuildSystemPrompt();
         var entries = new List<FilterEntry>();
@@ -92,8 +93,10 @@ public static partial class LlmClassifier
         var unparseable = 0;
         var totalAttempts = 0;
 
-        foreach (var chunk in chunks)
+        for (var chunkIdx = 0; chunkIdx < chunks.Count; chunkIdx++)
         {
+            var chunk = chunks[chunkIdx];
+            onProgress?.Invoke(chunkIdx + 1, chunks.Count, $"Analyzing subtitle chunk {chunkIdx + 1}/{chunks.Count} ({chunk.Count} cues)…");
             var userPrompt = CategoryPromptBuilder.BuildUserPrompt(chunk);
             var chunkSucceeded = false;
             var lastWasFailure = false;

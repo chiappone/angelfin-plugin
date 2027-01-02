@@ -64,7 +64,7 @@ public sealed class QuarantinedFilter
 /// </summary>
 public sealed class FilterLoader
 {
-    private static readonly string[] KnownActions = { "mute", "skip" };
+    private static readonly string[] KnownActions = { "mute", "skip", "warn" };
     private static readonly string[] KnownCategories =
         { "language", "sexNudity", "violence", "substances", "misc" };
 

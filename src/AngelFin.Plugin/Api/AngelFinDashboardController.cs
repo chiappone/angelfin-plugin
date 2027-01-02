@@ -182,6 +182,8 @@ public sealed class AngelFinDashboardController : ControllerBase
             prefs.MinSeverity = Math.Clamp(severity, 0, 5);
         }
 
+        prefs.OnlyReviewed = form.OnlyReviewed == "on";
+
         if (int.TryParse(form.UserSeekGraceMs, out var grace))
         {
             prefs.UserSeekGraceMs = grace;
@@ -206,7 +208,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         {
             overrides.Remove(category);
         }
-        else if (value is "mute" or "skip" or "none")
+        else if (value is "mute" or "skip" or "none" or "warn")
         {
             overrides[category] = value;
         }
@@ -238,6 +240,9 @@ public sealed class AngelFinDashboardController : ControllerBase
         [FromForm(Name = "minSeverity")]
         public string? MinSeverity { get; set; }
 
+        [FromForm(Name = "onlyReviewed")]
+        public string? OnlyReviewed { get; set; }
+
         [FromForm(Name = "userSeekGraceMs")]
         public string? UserSeekGraceMs { get; set; }
 
@@ -264,6 +269,50 @@ public sealed class AngelFinDashboardController : ControllerBase
         "report-only" or "reportonly" or "off" => FilterMode.ReportOnly,
         _ => null // "inherit" / unknown → server default
     };
+
+    /// <summary>Live progress snapshot for the active (or most recent) generation job.</summary>
+    [HttpGet("generation-live")]
+    public IActionResult GetGenerationLive() => GetGenerationLiveCore();
+
+    [NonAction]
+    public IActionResult GetGenerationLiveCore() =>
+        Ok(new { ok = true, live = GenerationLiveStatus.Shared.Snapshot() });
+
+    /// <summary>Live activity ring buffer and pending unconfirmed bindings for the Dashboard Activity tab.</summary>
+    [HttpGet("activity")]
+    public IActionResult GetActivity() => GetActivityCore();
+
+    [NonAction]
+    public IActionResult GetActivityCore()
+    {
+        var events = ActivityLog.Shared.Recent()
+            .Reverse()
+            .Select(e => new
+            {
+                timestampUtc = e.TimestampUtc,
+                eventType = e.EventType,
+                sessionId = e.SessionId,
+                itemTitle = e.ItemTitle ?? string.Empty,
+                positionMs = e.PositionMs,
+                reportOnly = e.ReportOnly
+            })
+            .ToList();
+
+        var pending = Matching.PendingBindingRegistry.Shared.Snapshot()
+            .Select(c => new
+            {
+                itemId = c.ItemId,
+                mediaSourceId = c.MediaSourceId,
+                detectedTmdbId = c.DetectedTmdbId,
+                detectedImdbId = c.DetectedImdbId,
+                detectedRuntimeMs = c.DetectedRuntimeMs,
+                detectedAtUtc = c.DetectedAtUtc,
+                revisions = c.Revisions
+            })
+            .ToList();
+
+        return Ok(new { ok = true, events, pendingBindings = pending });
+    }
 
     /// <summary>User ids from the Jellyfin server (empty when unavailable, e.g. tests).</summary>
     private string BuildHtml(int filtersPage, int jobsPage, string? filtersQ = null)
@@ -358,6 +407,17 @@ public sealed class AngelFinDashboardController : ControllerBase
         // Server-side search over the loaded filter documents. A plain GET
         // form: works natively on the standalone /AngelFin page; the settings
         // shell intercepts submits and Clear clicks in-shell (bindFilterSearch).
+        var totalWarn = matched.Sum(d => d.Entries?.Count(e =>
+            string.Equals(e.RecommendedAction, "warn", StringComparison.OrdinalIgnoreCase)) ?? 0);
+        if (totalWarn > 0)
+        {
+            html.Append("<div class='af-filter-toolbar'>")
+                .Append($"<span class='status-pill warn'>{totalWarn} unreviewed warn entry(ies) across loaded filters</span>")
+                .Append("<button type='button' class='btn btn-p' data-af-promote-warn-global>")
+                .Append($"Promote all {totalWarn} warn \u2192 skip (all filters)</button>")
+                .Append("</div>");
+        }
+
         html.Append("<form method='get' action='/AngelFin' class='af-filter-search' role='search'>")
             .Append("<input type='text' name='filtersQ' value='")
             .Append(WebUtility.HtmlEncode(q ?? string.Empty))
@@ -491,6 +551,7 @@ public sealed class AngelFinDashboardController : ControllerBase
         // is clicked. Never a nested <form> (the settings shell wraps
         // everything in AfCfgForm).
         html.Append("<div id='afSyncPanel' class='af-sync-panel'></div>");
+        html.Append("<div id='afWarnPanel' class='af-warn-panel'></div>");
 
         html.Append("</div></div>");
     }
@@ -830,10 +891,25 @@ public sealed class AngelFinDashboardController : ControllerBase
         var encodedConfirm = WebUtility.HtmlEncode(confirm);
         var encodedId = WebUtility.HtmlEncode(doc.FilterId ?? string.Empty);
         var html = new StringBuilder();
-        html.Append($"<td><form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>")
-            .Append($"<input type='hidden' name='filterId' value='{encodedId}'/>")
-            .Append($"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>")
-            .Append("</form>");
+        html.Append("<td><div class='af-row-actions'>");
+
+        var totalEntries = doc.Entries?.Count ?? 0;
+        var warnCount = doc.Entries?.Count(e =>
+            string.Equals(e.RecommendedAction, "warn", StringComparison.OrdinalIgnoreCase)) ?? 0;
+        if (doc.SchemaVersion != 3)
+        {
+            html.Append($"<button type='button' class='btn btn-s' data-af-entries-open data-filter-id='{encodedId}'"
+                + " title='View or edit individual timestamps, change warn/skip/mute, or restore a backup'>")
+                .Append($"Edit entries ({totalEntries})</button>");
+        }
+
+        if (warnCount > 0)
+        {
+            html.Append($"<button type='button' class='btn btn-p' data-af-promote-warn-all data-filter-id='{encodedId}'"
+                + $" title='Turn all {warnCount} warn entries into active skips'>Promote {warnCount} warn \u2192 skip</button>")
+                .Append($"<button type='button' class='btn btn-s' data-af-warn-open data-filter-id='{encodedId}'"
+                + " title='Review only the unapproved warn entries'>Review warnings ({warnCount})</button>");
+        }
 
         if (syncStates is not null)
         {
@@ -853,7 +929,10 @@ public sealed class AngelFinDashboardController : ControllerBase
             }
         }
 
-        html.Append("</td>");
+        html.Append($"<form method='post' action='/AngelFin/filters/delete' class='af-filter-delete' data-confirm='{encodedConfirm}'>")
+            .Append($"<input type='hidden' name='filterId' value='{encodedId}'/>")
+            .Append($"<button type='submit' class='btn btn-s btn-danger' data-filter-delete='{encodedId}'>Delete</button>")
+            .Append("</form></div></td>");
         return html.ToString();
     }
 

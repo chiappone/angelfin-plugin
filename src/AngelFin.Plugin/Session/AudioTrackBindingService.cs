@@ -149,20 +149,49 @@ public sealed class AudioTrackBindingService
         string.IsNullOrWhiteSpace(language) ? null : language.Trim();
 
     /// <summary>
+    /// True when a language code is absent, blank, <c>"und"</c>, or <c>"unknown"</c>
+    /// (case-insensitive).
+    /// </summary>
+    public static bool IsUnknownLanguage(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return true;
+        }
+
+        var trimmed = code.Trim();
+        return trimmed.Equals("und", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("unknown", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Evaluate the binding for a snapshot against a filter edition's
     /// declared audioLanguage (may be null when the edition declares none —
     /// in that case a known active language still binds ok: there is nothing
     /// to mismatch, and mutes follow whatever track plays).
+    /// When <paramref name="allowUnknownLanguageFallback"/> is true and the
+    /// active track's language is unknown/und/blank, returns <see cref="AudioBindingStatus.Ok"/>
+    /// so language mutes still enforce. A known language mismatch still degrades.
     /// </summary>
-    public BindingDecision Evaluate(SessionSnapshot snapshot, string? filterAudioLanguage)
+    public BindingDecision Evaluate(
+        SessionSnapshot snapshot,
+        string? filterAudioLanguage,
+        bool allowUnknownLanguageFallback = false)
     {
         var active = ActiveLanguageOf(snapshot);
 
-        if (active is null)
+        if (active is null || IsUnknownLanguage(active))
         {
+            if (allowUnknownLanguageFallback)
+            {
+                return BindingDecision.Ok(active, filterAudioLanguage);
+            }
+
             return BindingDecision.Degrade(
-                "active audio track language unknown — language mutes degrade to report-only",
-                null,
+                active is null
+                    ? "active audio track language unknown — language mutes degrade to report-only"
+                    : $"active audio track language '{active}' unknown — language mutes degrade to report-only",
+                active,
                 filterAudioLanguage);
         }
 

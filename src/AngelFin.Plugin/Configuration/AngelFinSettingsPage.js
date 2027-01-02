@@ -60,7 +60,7 @@ const AF_GEN_URL = '/AngelFin/generate';
 // Dashboard inner tabs: each /AngelFin card lands in its tab's container,
 // lazy-loaded on first activation from ONE cached stripped document.
 const AF_DASH_URL = '/AngelFin';
-const AF_DASH_TABS = ['overview', 'filters', 'browse', 'generation'];
+const AF_DASH_TABS = ['overview', 'filters', 'browse', 'generation', 'activity'];
 
 function dashTabOfCard(card) {
     const h2 = card.querySelector('.card-hd h2');
@@ -81,7 +81,8 @@ const AF_QUEUE_POLL_MS = 15000;
 
 export default function (view, params) {
     const fields = ['DeviceToken', 'EnablePlaybackEnforcement',
-        'EnforcementMode', 'ClaimSessions', 'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
+        'EnforcementMode', 'ClaimSessions', 'EnforceLanguageMutesOnUnknownAudioTrack', 'MinSeverity', 'OnlyReviewed',
+        'MuteLeadMs', 'MuteTailMs', 'SkipLeadMs', 'SkipLandingMs',
         'ClusterSkipGapMs', 'UserSeekGraceMs', 'SeekStrategy', 'SeekHttpBaseUrl', 'JellyfinApiKey',
         'EnableLanguage', 'EnableSexNudity', 'EnableViolence', 'EnableSubstances', 'EnableMisc',
         'TelemetryEnabled'];
@@ -300,6 +301,7 @@ export default function (view, params) {
                 '<option value="default"' + (ovr === 'default' ? ' selected' : '') + '>action: default</option>' +
                 '<option value="mute"' + (ovr === 'mute' ? ' selected' : '') + '>action: mute</option>' +
                 '<option value="skip"' + (ovr === 'skip' ? ' selected' : '') + '>action: skip</option>' +
+                '<option value="warn"' + (ovr === 'warn' ? ' selected' : '') + '>action: warn</option>' +
                 '<option value="none"' + (ovr === 'none' ? ' selected' : '') + '>action: none</option>' +
                 '</select></div>';
         }).join('');
@@ -311,17 +313,22 @@ export default function (view, params) {
             '<summary><span>' + afUserEscape(user.name || user.id) + '</span>' +
             '<span class="af-user-tag' + (customized ? ' customized' : '') + '">' + (customized ? 'customized' : 'inherits defaults') + '</span></summary>' +
             '<div class="af-user-body">' +
+            '<div class="field-row" style="margin-top:8px"><label>Filtering mode</label>' +
             '<select class="af-user-mode" data-u-mode>' +
-            '<option value="inherit"' + (mode === 'inherit' ? ' selected' : '') + '>mode: inherit (server default)</option>' +
-            '<option value="enforce"' + (mode === 'enforce' ? ' selected' : '') + '>mode: enforce</option>' +
-            '<option value="notify"' + (mode === 'notify' ? ' selected' : '') + '>mode: notify</option>' +
-            '<option value="report-only"' + (mode === 'report-only' ? ' selected' : '') + '>mode: report-only</option>' +
-            '</select>' +
+            '<option value="inherit"' + (mode === 'inherit' ? ' selected' : '') + '>Use server default</option>' +
+            '<option value="enforce"' + (mode === 'enforce' ? ' selected' : '') + '>Filter playback (mute &amp; skip)</option>' +
+            '<option value="notify"' + (mode === 'notify' ? ' selected' : '') + '>Notify only</option>' +
+            '<option value="report-only"' + (mode === 'report-only' ? ' selected' : '') + '>Dry run (log only)</option>' +
+            '</select></div>' +
             '<div class="af-user-cats">' + catRows + '</div>' +
-            '<label>Severity floor (0–5) ' +
-            '<input class="af-user-grace" type="number" min="0" max="5" data-u-sev value="' + afUserEscape(p.minSeverity !== undefined && p.minSeverity !== null ? p.minSeverity : 1) + '"></label>' +
-            '<label>Seek grace ms (empty = inherit) ' +
-            '<input class="af-user-grace" type="number" min="0" data-u-grace value="' + afUserEscape(grace) + '"></label>' +
+            '<div class="num-grid" style="margin-top:10px">' +
+            '<div class="field-row"><label>Minimum severity (0–5)</label>' +
+            '<input class="af-user-grace" type="number" min="0" max="5" data-u-sev value="' + afUserEscape(p.minSeverity !== undefined && p.minSeverity !== null ? p.minSeverity : 1) + '"></div>' +
+            '<div class="field-row"><label>Manual seek grace (ms, blank = default)</label>' +
+            '<input class="af-user-grace" type="number" min="0" data-u-grace value="' + afUserEscape(grace) + '"></div>' +
+            '</div>' +
+            '<label style="display:inline-flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer">' +
+            '<input type="checkbox" data-u-only-reviewed' + (p.onlyReviewed ? ' checked' : '') + '> Only filter reviewed entries for this user</label>' +
             '</div>';
         card.querySelectorAll('input, select').forEach(function (input) {
             input.addEventListener('input', usersDirty);
@@ -342,6 +349,8 @@ export default function (view, params) {
         });
         const sev = card.querySelector('[data-u-sev]');
         if (sev && sev.value !== '') body.set('minSeverity', String(parseInt(sev.value, 10)));
+        const onlyRev = card.querySelector('[data-u-only-reviewed]');
+        if (onlyRev && onlyRev.checked) body.set('onlyReviewed', 'on');
         const grace = card.querySelector('[data-u-grace]');
         if (grace && grace.value !== '') body.set('userSeekGraceMs', String(parseInt(grace.value, 10)));
         return body;
@@ -546,6 +555,11 @@ export default function (view, params) {
         LlmModelAutoDetect: 'llmModelAutoDetect',
         VisionConfirmEnabled: 'visionConfirmEnabled',
         VisionSweepEnabled: 'visionSweepEnabled',
+        VisionSubgridSize: 'visionSubgridSize',
+        VisionEnhanceTiles: 'visionEnhanceTiles',
+        VisionTileConfirmEnabled: 'visionTileConfirmEnabled',
+        VisionAutoSkipConfirmed: 'visionAutoSkipConfirmed',
+        ImdbParentsGuideEnabled: 'imdbParentsGuideEnabled',
         SubtitleFallbackEnabled: 'subtitleFallbackEnabled'
     };
 
@@ -746,6 +760,11 @@ export default function (view, params) {
             llmModelAutoDetect: el('LlmModelAutoDetect').checked,
             visionConfirmEnabled: el('VisionConfirmEnabled').checked,
             visionSweepEnabled: el('VisionSweepEnabled').checked,
+            visionSubgridSize: el('VisionSubgridSize') ? (parseInt(el('VisionSubgridSize').value, 10) || 0) : 5,
+            visionEnhanceTiles: el('VisionEnhanceTiles') ? el('VisionEnhanceTiles').checked : true,
+            visionTileConfirmEnabled: el('VisionTileConfirmEnabled') ? el('VisionTileConfirmEnabled').checked : true,
+            visionAutoSkipConfirmed: el('VisionAutoSkipConfirmed') ? el('VisionAutoSkipConfirmed').checked : false,
+            imdbParentsGuideEnabled: el('ImdbParentsGuideEnabled') ? el('ImdbParentsGuideEnabled').checked : false,
             subtitleFallbackEnabled: el('SubtitleFallbackEnabled').checked,
             categoryScope: scope
         };
@@ -855,9 +874,89 @@ export default function (view, params) {
     }
 
     let pollTimer = null;
+    let liveTimer = null;
+    let livePollStopped = false;
 
     function stopPolling() {
+        livePollStopped = true;
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+    }
+
+    function afFormatDuration(sec) {
+        if (sec === null || sec === undefined || !isFinite(sec)) return '–';
+        const s = Math.max(0, Math.round(sec));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const r = s % 60;
+        if (h > 0) return h + 'h ' + m + 'm ' + r + 's';
+        if (m > 0) return m + 'm ' + String(r).padStart(2, '0') + 's';
+        return r + 's';
+    }
+
+    function renderGenerationLive(live) {
+        const box = el('afGenLiveBox');
+        if (!box) return;
+        if (!live || live.status === 'idle') {
+            box.innerHTML = '<div class="af-live-card"><div class="af-live-title"><span class="af-live-dot"></span>Live progress: idle</div><div class="af-live-sub" style="margin:4px 0 0">Queue a movie or episode below to watch sheet-by-sheet scanning, elapsed time, ETA, and hits live.</div></div>';
+            return;
+        }
+        const status = String(live.status || 'idle').toLowerCase();
+        const pct = Math.max(0, Math.min(100, Number(live.percent || 0)));
+        const stageText = live.totalStages > 0
+            ? 'Stage ' + live.stageIndex + '/' + live.totalStages + (live.stageDisplayName ? ' · ' + live.stageDisplayName : '')
+            : (live.stageDisplayName || status);
+        const unitText = live.unitTotal > 0
+            ? (live.unitCurrent + '/' + live.unitTotal + (live.unitLabel ? ' ' + live.unitLabel + (live.unitTotal === 1 ? '' : 's') : ''))
+            : '–';
+        const speedText = (live.avgSecondsPerUnit !== null && live.avgSecondsPerUnit !== undefined)
+            ? (live.avgSecondsPerUnit + 's/' + (live.unitLabel || 'unit'))
+            : '–';
+        const etaText = live.active ? afFormatDuration(live.estimatedRemainingSeconds) : '–';
+        const logs = Array.isArray(live.recentLogs) ? live.recentLogs : [];
+        const logHtml = logs.length > 0
+            ? '<pre class="af-live-log">' + afUserEscape(logs.join('\n')) + '</pre>'
+            : '';
+
+        box.innerHTML = '<div class="af-live-card ' + afUserEscape(status) + '">'
+            + '<div class="af-live-head">'
+            + '<div class="af-live-title"><span class="af-live-dot"></span>'
+            + afUserEscape(live.itemTitle || live.jobId || 'Generation job')
+            + ' <span class="status-pill ' + (status === 'completed' ? 'ok' : status === 'failed' ? 'err' : status === 'running' ? '' : 'warn') + '">'
+            + afUserEscape(status) + '</span></div>'
+            + '<span class="mono" style="font-size:12px;color:var(--af-muted)">' + pct.toFixed(1) + '%</span>'
+            + '</div>'
+            + '<div class="af-live-sub">' + afUserEscape(live.subDetail || live.summary || stageText) + '</div>'
+            + '<div class="af-progress-track"><div class="af-progress-bar" style="width:' + pct + '%"></div></div>'
+            + '<div class="af-live-stats">'
+            + '<span class="af-live-chip"><strong>Stage</strong>' + afUserEscape(stageText) + '</span>'
+            + '<span class="af-live-chip"><strong>Progress</strong>' + afUserEscape(unitText) + '</span>'
+            + '<span class="af-live-chip"><strong>Elapsed</strong>' + afFormatDuration(live.elapsedSeconds) + '</span>'
+            + '<span class="af-live-chip"><strong>Speed</strong>' + afUserEscape(speedText) + '</span>'
+            + '<span class="af-live-chip"><strong>ETA</strong>' + etaText + '</span>'
+            + '<span class="af-live-chip"><strong>Hits</strong>' + String(live.hitsFound || 0) + '</span>'
+            + '</div>'
+            + logHtml
+            + '</div>';
+        const logEl = box.querySelector('.af-live-log');
+        if (logEl) logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function pollGenerationLive() {
+        if (livePollStopped) return;
+        if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+        afAngelFinFetch('/AngelFin/generation-live', { headers: { 'Accept': 'application/json' } })
+            .then(function (res) { return res.ok ? res.json() : null; })
+            .then(function (body) {
+                if (livePollStopped) return;
+                const live = body && body.live ? body.live : null;
+                renderGenerationLive(live);
+                const nextMs = live && live.active ? 2000 : 8000;
+                liveTimer = setTimeout(pollGenerationLive, nextMs);
+            })
+            .catch(function () {
+                if (!livePollStopped) liveTimer = setTimeout(pollGenerationLive, 8000);
+            });
     }
 
     // ---- Generation movie picker (the /AngelFin inline script's behavior) ----
@@ -921,9 +1020,8 @@ export default function (view, params) {
                     }
                     if (res.body.created) {
                         statusEl.textContent = 'Series generation queued — refreshing…';
-                        // In-shell refresh of the queue table (standalone page
-                        // reloads here; that would exit the Jellyfin shell).
                         setTimeout(refreshQueues, 800);
+                        setTimeout(pollGenerationLive, 400);
                     } else {
                         statusEl.textContent = 'Already queued/running — duplicate request, nothing new queued.';
                     }
@@ -1064,9 +1162,8 @@ export default function (view, params) {
                     }
                     if (res.body.created) {
                         statusEl.textContent = (regenerate ? 'Regeneration' : 'Generation') + ' job queued — refreshing…';
-                        // In-shell refresh of the queue table (standalone page
-                        // reloads here; that would exit the Jellyfin shell).
                         setTimeout(refreshQueues, 800);
+                        setTimeout(pollGenerationLive, 400);
                     } else {
                         statusEl.textContent = 'Already ' + (res.body.status || 'queued') + ' — duplicate request, nothing new queued.';
                     }
@@ -1996,11 +2093,400 @@ export default function (view, params) {
         bindPager(content, tab);
         bindFilterSearch(content, tab);
         bindSync(content, function () { reloadDashTabs(tab); });
+        bindWarnPromotion(content, function () { reloadDashTabs(tab); });
+    }
+
+    function afFormatMs(ms) {
+        const totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
+        const h = Math.floor(totalSec / 3600);
+        const m = Math.floor((totalSec % 3600) / 60);
+        const s = totalSec % 60;
+        return (h > 0 ? String(h).padStart(2, '0') + ':' : '')
+            + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    }
+
+    let afEntryInspectorState = null;
+
+    function afRenderEntryInspector(scope, reload) {
+        const panel = scope.querySelector('#afWarnPanel');
+        const st = afEntryInspectorState;
+        if (!panel || !st) return;
+
+        const filtered = st.entries.filter(function (e) {
+            if (st.actionFilter !== 'all' && (e.recommendedAction || '').toLowerCase() !== st.actionFilter) return false;
+            if (st.categoryFilter !== 'all' && (e.category || '') !== st.categoryFilter) return false;
+            if (st.unreviewedOnly && e.reviewed) return false;
+            return true;
+        });
+
+        const categories = [];
+        st.entries.forEach(function (e) {
+            if (e.category && categories.indexOf(e.category) < 0) categories.push(e.category);
+        });
+        categories.sort();
+
+        const catOptions = '<option value="all"' + (st.categoryFilter === 'all' ? ' selected' : '') + '>All categories</option>'
+            + categories.map(function (c) {
+                return '<option value="' + afUserEscape(c) + '"' + (st.categoryFilter === c ? ' selected' : '') + '>' + afUserEscape(c) + '</option>';
+            }).join('');
+
+        const counts = st.counts || { mute: 0, skip: 0, warn: 0 };
+        const rows = filtered.length === 0
+            ? '<tr><td colspan="8" class="muted">No entries match the current filter.</td></tr>'
+            : filtered.map(function (e) {
+                const act = (e.recommendedAction || '').toLowerCase();
+                const cls = act === 'warn' ? ' class="af-entry-row-warn"' : '';
+                return '<tr' + cls + '>'
+                    + '<td class="mono">' + afFormatMs(e.startMs) + '–' + afFormatMs(e.endMs) + '</td>'
+                    + '<td>' + afUserEscape(e.category || '') + '</td>'
+                    + '<td class="mono">' + afUserEscape(e.source || '-') + '</td>'
+                    + '<td>' + String(e.severity || 1) + '</td>'
+                    + '<td>' + afUserEscape(e.label || '') + '</td>'
+                    + '<td><select data-af-entry-action data-entry-index="' + String(e.index) + '">'
+                    + '<option value="warn"' + (act === 'warn' ? ' selected' : '') + '>warn</option>'
+                    + '<option value="skip"' + (act === 'skip' ? ' selected' : '') + '>skip</option>'
+                    + '<option value="mute"' + (act === 'mute' ? ' selected' : '') + '>mute</option>'
+                    + '</select></td>'
+                    + '<td style="text-align:center"><input type="checkbox" data-af-entry-reviewed data-entry-index="' + String(e.index) + '"' + (e.reviewed ? ' checked' : '') + '></td>'
+                    + '<td><button type="button" class="btn btn-s btn-danger" data-af-entry-delete data-entry-index="' + String(e.index) + '">Delete</button></td>'
+                    + '</tr>';
+            }).join('');
+
+        panel.innerHTML = '<div class="af-sync-card">'
+            + '<div class="af-activity-head">'
+            + '<h3>Entry Inspector: ' + afUserEscape(st.title || st.filterId) + (st.year ? ' (' + st.year + ')' : '') + '</h3>'
+            + '<button type="button" class="btn btn-s" data-af-entries-close>Close</button>'
+            + '</div>'
+            + '<div class="af-entry-meta">'
+            + '<span class="mono">' + afUserEscape(st.filterId) + '</span>'
+            + (st.imdbId ? '<span>IMDb: ' + afUserEscape(st.imdbId) + '</span>' : '')
+            + '<span>Audio: ' + afUserEscape(st.audioLanguage || 'unspecified') + '</span>'
+            + '<span>Rev: ' + String(st.revision || 0) + '</span>'
+            + '<span class="status-pill ok">mute: ' + String(counts.mute || 0) + '</span>'
+            + '<span class="status-pill">skip: ' + String(counts.skip || 0) + '</span>'
+            + '<span class="status-pill' + ((counts.warn || 0) > 0 ? ' warn' : '') + '">warn: ' + String(counts.warn || 0) + '</span>'
+            + '</div>'
+            + '<div class="af-help-banner"><strong>How actions work:</strong> <code>warn</code> = saved for review (won&rsquo;t mute/skip during playback) &middot; <code>skip</code> = jumps past the scene &middot; <code>mute</code> = silences audio. Changes save automatically with a <code>.bak</code> backup.</div>'
+            + '<div class="af-entry-toolbar">'
+            + '<select data-af-inspector-action>'
+            + '<option value="all"' + (st.actionFilter === 'all' ? ' selected' : '') + '>All actions</option>'
+            + '<option value="warn"' + (st.actionFilter === 'warn' ? ' selected' : '') + '>warn (review only)</option>'
+            + '<option value="skip"' + (st.actionFilter === 'skip' ? ' selected' : '') + '>skip (jump over)</option>'
+            + '<option value="mute"' + (st.actionFilter === 'mute' ? ' selected' : '') + '>mute (silence audio)</option>'
+            + '</select>'
+            + '<select data-af-inspector-category>' + catOptions + '</select>'
+            + '<label class="check"><input type="checkbox" data-af-inspector-unreviewed' + (st.unreviewedOnly ? ' checked' : '') + '> Unreviewed only</label>'
+            + '<span class="muted">Showing ' + String(filtered.length) + ' of ' + String(st.entries.length) + '</span>'
+            + '</div>'
+            + '<div class="af-entry-toolbar">'
+            + '<button type="button" class="btn btn-p" data-af-bulk="promote-warn-to-skip">Promote all warn \u2192 skip</button>'
+            + (st.hasBackup ? '<button type="button" class="btn btn-s" data-af-restore-backup>Restore .bak backup</button>' : '')
+            + '<details class="af-inline-more"><summary>More bulk actions</summary><div class="af-inline-more-menu">'
+            + '<button type="button" class="btn btn-s" data-af-bulk="demote-unreviewed-skip-to-warn">Demote unreviewed skip \u2192 warn</button>'
+            + '<button type="button" class="btn btn-s" data-af-bulk="mark-all-reviewed">Mark all reviewed</button>'
+            + '<button type="button" class="btn btn-s btn-danger" data-af-bulk="delete-unreviewed-vision">Delete unreviewed vision hits</button>'
+            + '</div></details>'
+            + '</div>'
+            + '<div class="af-entry-table-wrap"><table>'
+            + '<tr><th>Time</th><th>Category</th><th>Source</th><th>Sev</th><th>Label</th><th>Action</th><th>Reviewed</th><th>Delete</th></tr>'
+            + rows + '</table></div>'
+            + '</div>';
+    }
+
+    function afEntriesOpenPanel(scope, filterId, actionFilter, reload) {
+        const panel = scope.querySelector('#afWarnPanel');
+        if (!panel || !filterId) return;
+        panel.innerHTML = "<div class='af-sync-card'><p class='muted'>Loading entries…</p></div>";
+        afAngelFinFetch('/AngelFin/filters/entries?filterId=' + encodeURIComponent(filterId), {
+            headers: { 'Accept': 'application/json' }
+        }).then(function (res) {
+            return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+        }).then(function (r) {
+            if (!r.ok || !r.body || !r.body.ok) {
+                throw new Error((r.body && r.body.error) || 'Failed to load entries.');
+            }
+            const d = r.body;
+            afEntryInspectorState = {
+                filterId: d.filterId,
+                title: d.title,
+                year: d.year,
+                imdbId: d.imdbId,
+                audioLanguage: d.audioLanguage,
+                revision: d.revision,
+                hasBackup: !!d.hasBackup,
+                counts: d.counts || { mute: 0, skip: 0, warn: 0 },
+                entries: d.entries || [],
+                actionFilter: actionFilter || (afEntryInspectorState && afEntryInspectorState.filterId === d.filterId ? afEntryInspectorState.actionFilter : 'all'),
+                categoryFilter: (afEntryInspectorState && afEntryInspectorState.filterId === d.filterId ? afEntryInspectorState.categoryFilter : 'all'),
+                unreviewedOnly: (afEntryInspectorState && afEntryInspectorState.filterId === d.filterId ? afEntryInspectorState.unreviewedOnly : false)
+            };
+            afRenderEntryInspector(scope, reload);
+        }).catch(function (err) {
+            panel.innerHTML = "<div class='af-sync-card'><p class='muted'>Error: " + afUserEscape(err && err.message ? err.message : err) + "</p></div>";
+        });
+    }
+
+    function afWarnOpenPanel(scope, filterId, reload) {
+        return afEntriesOpenPanel(scope, filterId, 'warn', reload);
+    }
+
+    function afPostFilterJson(url, payload) {
+        return afAngelFinFetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify(payload)
+        }).then(function (res) {
+            return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+        }).then(function (r) {
+            if (!r.ok || !r.body || !r.body.ok) {
+                throw new Error((r.body && r.body.error) || 'Request failed.');
+            }
+            return r.body;
+        });
+    }
+
+    function bindWarnPromotion(scope, reload) {
+        if (!scope || scope.getAttribute('data-warn-bound') === '1') return;
+        scope.setAttribute('data-warn-bound', '1');
+        scope.addEventListener('change', function (ev) {
+            if (!afEntryInspectorState) return;
+            const actFilter = ev.target && ev.target.closest ? ev.target.closest('[data-af-inspector-action]') : null;
+            if (actFilter) {
+                afEntryInspectorState.actionFilter = actFilter.value;
+                afRenderEntryInspector(scope, reload);
+                return;
+            }
+            const catFilter = ev.target && ev.target.closest ? ev.target.closest('[data-af-inspector-category]') : null;
+            if (catFilter) {
+                afEntryInspectorState.categoryFilter = catFilter.value;
+                afRenderEntryInspector(scope, reload);
+                return;
+            }
+            const unrev = ev.target && ev.target.closest ? ev.target.closest('[data-af-inspector-unreviewed]') : null;
+            if (unrev) {
+                afEntryInspectorState.unreviewedOnly = !!unrev.checked;
+                afRenderEntryInspector(scope, reload);
+                return;
+            }
+            const rowAct = ev.target && ev.target.closest ? ev.target.closest('[data-af-entry-action]') : null;
+            if (rowAct) {
+                const idx = parseInt(rowAct.getAttribute('data-entry-index'), 10);
+                const newAction = rowAct.value;
+                afPostFilterJson('/AngelFin/filters/update-entry', {
+                    filterId: afEntryInspectorState.filterId,
+                    entryIndex: idx,
+                    action: newAction
+                }).then(function () {
+                    afEntriesOpenPanel(scope, afEntryInspectorState.filterId, null, reload);
+                }).catch(function (err) {
+                    window.alert('Update failed: ' + (err && err.message ? err.message : err));
+                });
+                return;
+            }
+            const rowRev = ev.target && ev.target.closest ? ev.target.closest('[data-af-entry-reviewed]') : null;
+            if (rowRev) {
+                const idx = parseInt(rowRev.getAttribute('data-entry-index'), 10);
+                afPostFilterJson('/AngelFin/filters/update-entry', {
+                    filterId: afEntryInspectorState.filterId,
+                    entryIndex: idx,
+                    reviewed: !!rowRev.checked
+                }).then(function () {
+                    afEntriesOpenPanel(scope, afEntryInspectorState.filterId, null, reload);
+                }).catch(function (err) {
+                    window.alert('Update failed: ' + (err && err.message ? err.message : err));
+                });
+            }
+        });
+        scope.addEventListener('click', function (ev) {
+            const closeBtn = ev.target && ev.target.closest ? ev.target.closest('[data-af-entries-close]') : null;
+            if (closeBtn && scope.contains(closeBtn)) {
+                ev.preventDefault();
+                const panel = scope.querySelector('#afWarnPanel');
+                if (panel) panel.innerHTML = '';
+                afEntryInspectorState = null;
+                return;
+            }
+            const entriesBtn = ev.target && ev.target.closest ? ev.target.closest('[data-af-entries-open]') : null;
+            if (entriesBtn && scope.contains(entriesBtn)) {
+                ev.preventDefault();
+                afEntriesOpenPanel(scope, entriesBtn.getAttribute('data-filter-id') || '', 'all', reload);
+                return;
+            }
+            const openBtn = ev.target && ev.target.closest ? ev.target.closest('[data-af-warn-open]') : null;
+            if (openBtn && scope.contains(openBtn)) {
+                ev.preventDefault();
+                afWarnOpenPanel(scope, openBtn.getAttribute('data-filter-id') || '', reload);
+                return;
+            }
+            const globalWarn = ev.target && ev.target.closest ? ev.target.closest('[data-af-promote-warn-global]') : null;
+            if (globalWarn && scope.contains(globalWarn)) {
+                ev.preventDefault();
+                if (!window.confirm('Promote ALL warn entries across ALL local filters to skip and mark reviewed?')) return;
+                globalWarn.disabled = true;
+                afPostFilterJson('/AngelFin/filters/promote-all-warn', {})
+                    .then(function () { if (reload) reload(); })
+                    .catch(function (err) {
+                        globalWarn.disabled = false;
+                        window.alert('Global promote failed: ' + (err && err.message ? err.message : err));
+                    });
+                return;
+            }
+            const promoteAll = ev.target && ev.target.closest ? ev.target.closest('[data-af-promote-warn-all]') : null;
+            if (promoteAll && scope.contains(promoteAll)) {
+                ev.preventDefault();
+                const filterId = promoteAll.getAttribute('data-filter-id') || '';
+                if (!filterId || !window.confirm('Promote all warn entries in "' + filterId + '" to skip?')) return;
+                promoteAll.disabled = true;
+                afPostFilterJson('/AngelFin/filters/promote-warn', { filterId: filterId })
+                    .then(function () { if (reload) reload(); })
+                    .catch(function (err) {
+                        promoteAll.disabled = false;
+                        window.alert('Promote failed: ' + (err && err.message ? err.message : err));
+                    });
+                return;
+            }
+            const delEntry = ev.target && ev.target.closest ? ev.target.closest('[data-af-entry-delete]') : null;
+            if (delEntry && scope.contains(delEntry) && afEntryInspectorState) {
+                ev.preventDefault();
+                const idx = parseInt(delEntry.getAttribute('data-entry-index'), 10);
+                if (isNaN(idx) || !window.confirm('Delete this entry? A .bak backup is created automatically.')) return;
+                delEntry.disabled = true;
+                afPostFilterJson('/AngelFin/filters/delete-entry', { filterId: afEntryInspectorState.filterId, entryIndex: idx })
+                    .then(function () { afEntriesOpenPanel(scope, afEntryInspectorState.filterId, null, reload); })
+                    .catch(function (err) {
+                        delEntry.disabled = false;
+                        window.alert('Delete failed: ' + (err && err.message ? err.message : err));
+                    });
+                return;
+            }
+            const bulkBtn = ev.target && ev.target.closest ? ev.target.closest('[data-af-bulk]') : null;
+            if (bulkBtn && scope.contains(bulkBtn) && afEntryInspectorState) {
+                ev.preventDefault();
+                const mode = bulkBtn.getAttribute('data-af-bulk') || '';
+                if (mode === 'delete-unreviewed-vision' && !window.confirm('Delete all matching unreviewed vision entries?')) return;
+                bulkBtn.disabled = true;
+                afPostFilterJson('/AngelFin/filters/bulk-action', {
+                    filterId: afEntryInspectorState.filterId,
+                    mode: mode,
+                    category: afEntryInspectorState.categoryFilter
+                }).then(function () {
+                    afEntriesOpenPanel(scope, afEntryInspectorState.filterId, null, reload);
+                }).catch(function (err) {
+                    bulkBtn.disabled = false;
+                    window.alert('Bulk action failed: ' + (err && err.message ? err.message : err));
+                });
+                return;
+            }
+            const restoreBtn = ev.target && ev.target.closest ? ev.target.closest('[data-af-restore-backup]') : null;
+            if (restoreBtn && scope.contains(restoreBtn) && afEntryInspectorState) {
+                ev.preventDefault();
+                if (!window.confirm('Restore "' + afEntryInspectorState.filterId + '" from its .bak backup?')) return;
+                restoreBtn.disabled = true;
+                afPostFilterJson('/AngelFin/filters/restore-backup', { filterId: afEntryInspectorState.filterId })
+                    .then(function () {
+                        afEntriesOpenPanel(scope, afEntryInspectorState.filterId, null, reload);
+                        if (reload) reload();
+                    })
+                    .catch(function (err) {
+                        restoreBtn.disabled = false;
+                        window.alert('Restore failed: ' + (err && err.message ? err.message : err));
+                    });
+            }
+        });
+    }
+
+    function renderActivityTab(content) {
+        content.innerHTML = '<div class="af-sync-card"><p class="muted">Loading activity &amp; pending bindings…</p></div>';
+        afAngelFinFetch('/AngelFin/activity', { headers: { 'Accept': 'application/json' } })
+            .then(function (res) {
+                return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+            })
+            .then(function (r) {
+                if (!r.ok || !r.body || !r.body.ok) {
+                    throw new Error('Failed to load activity.');
+                }
+                const events = r.body.events || [];
+                const pending = r.body.pendingBindings || [];
+                const eventRows = events.length === 0
+                    ? '<tr><td colspan="5" class="muted">No enforcement events recorded yet.</td></tr>'
+                    : events.map(function (e) {
+                        const ts = e.timestampUtc ? String(e.timestampUtc).replace('T', ' ').slice(0, 19) : '';
+                        const pos = e.positionMs !== null && e.positionMs !== undefined ? afFormatMs(e.positionMs) : '-';
+                        return '<tr>'
+                            + '<td class="mono">' + afUserEscape(ts) + '</td>'
+                            + '<td><span class="status-pill' + (e.reportOnly ? ' warn' : ' ok') + '">' + afUserEscape(e.eventType || '') + '</span></td>'
+                            + '<td>' + afUserEscape(e.itemTitle || '') + '</td>'
+                            + '<td class="mono">' + pos + '</td>'
+                            + '<td>' + (e.reportOnly ? 'report-only' : 'enforced') + '</td>'
+                            + '</tr>';
+                    }).join('');
+                const bindingRows = pending.length === 0
+                    ? '<p class="muted">No pending unconfirmed bindings.</p>'
+                    : '<table><tr><th>Item ID</th><th>TMDB / IMDb</th><th>Runtime</th><th>Action</th></tr>'
+                    + pending.map(function (b) {
+                        const firstFilter = (b.revisions && b.revisions[0] && b.revisions[0].filterId) || '';
+                        return '<tr>'
+                            + '<td class="mono">' + afUserEscape(b.itemId || '') + '</td>'
+                            + '<td>' + afUserEscape((b.detectedTmdbId || '-') + ' / ' + (b.detectedImdbId || '-')) + '</td>'
+                            + '<td class="mono">' + (b.detectedRuntimeMs ? afFormatMs(b.detectedRuntimeMs) : '-') + '</td>'
+                            + '<td>'
+                            + '<button type="button" class="btn btn-p" data-af-binding-decision="accept" data-item-id="' + afUserEscape(b.itemId || '') + '" data-filter-id="' + afUserEscape(firstFilter) + '">Accept</button> '
+                            + '<button type="button" class="btn btn-s btn-danger" data-af-binding-decision="reject" data-item-id="' + afUserEscape(b.itemId || '') + '" data-filter-id="' + afUserEscape(firstFilter) + '">Reject</button>'
+                            + '</td></tr>';
+                    }).join('') + '</table>';
+
+                content.innerHTML =
+                    '<div class="card"><div class="card-hd"><h2>Pending Bindings</h2><span class="count">' + String(pending.length) + '</span></div>'
+                    + '<div class="card-bd">' + bindingRows + '</div></div>'
+                    + '<div class="card"><div class="card-hd"><h2>Enforcement Activity</h2><span class="count">' + String(events.length) + '</span></div>'
+                    + '<div class="card-bd">'
+                    + '<div class="af-activity-head"><span class="muted">Recent MUTE / UNMUTE / SKIP events</span>'
+                    + '<button type="button" class="btn btn-s" data-af-activity-refresh>Refresh</button></div>'
+                    + '<table><tr><th>Time (UTC)</th><th>Event</th><th>Title</th><th>Position</th><th>Mode</th></tr>' + eventRows + '</table>'
+                    + '</div></div>';
+
+                if (content.getAttribute('data-activity-bound') !== '1') {
+                    content.setAttribute('data-activity-bound', '1');
+                    content.addEventListener('click', function (ev) {
+                        const refresh = ev.target && ev.target.closest ? ev.target.closest('[data-af-activity-refresh]') : null;
+                        if (refresh) {
+                            ev.preventDefault();
+                            renderActivityTab(content);
+                            return;
+                        }
+                        const dec = ev.target && ev.target.closest ? ev.target.closest('[data-af-binding-decision]') : null;
+                        if (dec) {
+                            ev.preventDefault();
+                            const act = dec.getAttribute('data-af-binding-decision');
+                            const itemId = dec.getAttribute('data-item-id');
+                            const filterId = dec.getAttribute('data-filter-id');
+                            dec.disabled = true;
+                            afAngelFinFetch('/AngelFin/bindings/' + act, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                                body: JSON.stringify({ itemId: itemId, filterId: filterId || null })
+                            }).then(function () {
+                                renderActivityTab(content);
+                            }).catch(function (err) {
+                                dec.disabled = false;
+                                window.alert('Binding action failed: ' + (err && err.message ? err.message : err));
+                            });
+                        }
+                    });
+                }
+            })
+            .catch(function (err) {
+                content.innerHTML = '<div class="af-sync-card"><p class="muted">Error: ' + afUserEscape(err && err.message ? err.message : err) + '</p></div>';
+            });
     }
 
     function renderDashTab(tab) {
         const content = dashEmbedOf(tab);
         if (!content || !document.body.contains(content)) return Promise.resolve();
+        if (tab === 'activity') {
+            renderActivityTab(content);
+            return Promise.resolve();
+        }
         if (content.getAttribute('data-loaded') === '1') return Promise.resolve();
         if (content.getAttribute('data-loading') === '1') return Promise.resolve();
         content.setAttribute('data-loading', '1');
@@ -2046,6 +2532,7 @@ export default function (view, params) {
             });
         }
         renderDashTab(name);
+        if (name === 'generation') pollGenerationLive();
     }
 
     function bindDashTabs() {
@@ -2074,6 +2561,8 @@ export default function (view, params) {
         // (never the picker) once that tab has been loaded.
         renderDashTab('overview');
         if (!pollTimer) pollTimer = setInterval(refreshQueues, AF_QUEUE_POLL_MS);
+        livePollStopped = false;
+        pollGenerationLive();
     }
 
     view.addEventListener('viewshow', function () {

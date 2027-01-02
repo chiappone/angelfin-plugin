@@ -58,6 +58,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
     private readonly IGenerationConfigStore _configStore;
     private readonly string _jellyfinDataPath;
     private readonly ILogger _logger;
+    private readonly IImdbParentsGuideService? _imdbParentsGuide;
 
     public GenerationPipeline(
         ISubtitleAcquisitionService subtitles,
@@ -69,7 +70,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
         VisionSweepService visionSweep,
         IGenerationConfigStore configStore,
         string jellyfinDataPath,
-        ILogger<GenerationPipeline> logger)
+        ILogger<GenerationPipeline> logger,
+        IImdbParentsGuideService? imdbParentsGuide = null)
     {
         _subtitles = subtitles ?? throw new ArgumentNullException(nameof(subtitles));
         _items = items ?? throw new ArgumentNullException(nameof(items));
@@ -81,6 +83,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _jellyfinDataPath = jellyfinDataPath ?? throw new ArgumentNullException(nameof(jellyfinDataPath));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _imdbParentsGuide = imdbParentsGuide;
     }
 
     /// <summary>
@@ -100,6 +103,11 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 config.LlmModel,
                 config.VisionConfirmEnabled ? "vc" : "novc",
                 config.VisionSweepEnabled ? "vs" : "novs",
+                $"sg{config.VisionSubgridSize}",
+                config.VisionEnhanceTiles ? "enh" : "noenh",
+                config.VisionTileConfirmEnabled ? "tc" : "notc",
+                config.VisionAutoSkipConfirmed ? "autoskip" : "warn",
+                config.ImdbParentsGuideEnabled ? "imdb" : "noimdb",
                 string.Join(",", CategoryActions.Categories.Where(c => config.CategoryScope.TryGetValue(c, out var on) && on))
             };
             return string.Join("|", parts);
@@ -240,7 +248,9 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
         var classification = await LlmClassifier.ClassifyWithStatsAsync(
             _llm, config.LlmEndpointUrl, config.LlmModel, cues, llmCategories, ct,
-            config.LlmApiKey, config.LlmProvider)
+            config.LlmApiKey, config.LlmProvider,
+            onProgress: (cur, total, detail) =>
+                GenerationLiveStatus.Shared.ReportUnit("chunk", cur, total, detail, logLine: detail))
             .ConfigureAwait(false);
 
         var fullySucceeded = classification.FailedChunks == 0 &&
@@ -323,7 +333,10 @@ public sealed class GenerationPipeline : IGenerationPipeline
 
         var result = await _visionConfirm.ConfirmAsync(
             set, pre, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
-            config.LlmProvider).ConfigureAwait(false);
+            config.LlmProvider,
+            onProgress: (cur, total, detail) =>
+                GenerationLiveStatus.Shared.ReportUnit("window", cur, total, detail, logLine: detail))
+            .ConfigureAwait(false);
 
         WriteArtifact(context.WorkingDirectory, "vision-confirm.json", result);
         // Evidence candidates: one per entry the vision model confirmed.
@@ -363,11 +376,92 @@ public sealed class GenerationPipeline : IGenerationPipeline
                 "No trickplay sheets for this item — whole-movie sweep unavailable.");
         }
 
+        IReadOnlyList<string>? imdbBullets = null;
+        string? imdbId = null;
+        if (config.ImdbParentsGuideEnabled && _imdbParentsGuide is not null)
+        {
+            var item = _items.Resolve(context.Job.ItemId);
+            imdbId = ResolveImdbId(item);
+            if (!string.IsNullOrWhiteSpace(imdbId))
+            {
+                imdbBullets = await _imdbParentsGuide.GetSexNudityBulletsAsync(imdbId, ct).ConfigureAwait(false);
+                if (imdbBullets.Count > 0)
+                {
+                    _logger.LogInformation(
+                        "AngelFin IMDb Parents Guide: loaded {Count} Sex & Nudity bullet(s) for {ImdbId}.",
+                        imdbBullets.Count, imdbId);
+                }
+            }
+        }
+
+        var requestedCategories = context.Job.RequestedCategories;
+        var hasScope = requestedCategories is { Count: > 0 };
+        var includeSexNudity = !hasScope || requestedCategories!.Contains(CategoryActions.SexNudity);
+        var includeViolence = !hasScope || requestedCategories!.Contains(CategoryActions.Violence);
+
+        var sweepOptions = new VisionSweepOptions(
+            SubgridSize: config.VisionSubgridSize,
+            EnhanceTiles: config.VisionEnhanceTiles,
+            ConfirmTiles: config.VisionTileConfirmEnabled,
+            AutoSkipConfirmed: config.VisionAutoSkipConfirmed,
+            ImdbSexNudityBullets: imdbBullets,
+            OnProgress: p =>
+            {
+                var window = $"{FormatClock(p.WindowStartMs)}–{FormatClock(p.WindowEndMs)}";
+                var detail = $"{p.Detail} ({window})";
+                var logLine = p.Detail.StartsWith("Done sheet ", StringComparison.Ordinal) ||
+                              p.Detail.StartsWith("Confirming ", StringComparison.Ordinal)
+                    ? detail
+                    : null;
+                GenerationLiveStatus.Shared.ReportUnit("sheet", p.SheetIndex, p.TotalSheets, detail, p.HitsSoFar, logLine);
+            },
+            IncludeSexNudity: includeSexNudity,
+            IncludeViolence: includeViolence);
+
         var sweep = await _visionSweep.SweepWithStatsAsync(
             set, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
-            config.LlmProvider).ConfigureAwait(false);
+            config.LlmProvider, sweepOptions).ConfigureAwait(false);
         var hits = sweep.Hits;
-        var sweepEntries = _visionSweep.HitsToEntries(set, hits, current);
+        var imdbWarning = string.Empty;
+        var recheckRecovered = false;
+
+        // If IMDb Parents Guide describes Sex & Nudity scenes but the confirmed sweep
+        // produced 0 sexNudity hits, re-check once without tile confirmation and warn if still 0.
+        var sexNudityHitCount = hits.Count(h => !string.Equals(h.Type, "violence", StringComparison.Ordinal));
+        if (imdbBullets is { Count: > 0 } && sexNudityHitCount == 0 && sweep.SheetsAnalyzed > 0)
+        {
+            _logger.LogWarning(
+                "AngelFin IMDb Parents Guide lists {Count} Sex & Nudity bullet(s) for {ImdbId}, " +
+                "but Trickplay sweep found 0 hits — re-checking without tile confirmation filter.",
+                imdbBullets.Count, imdbId);
+
+            if (config.VisionTileConfirmEnabled)
+            {
+                var recheckOptions = sweepOptions with { ConfirmTiles = false };
+                var recheck = await _visionSweep.SweepWithStatsAsync(
+                    set, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,
+                    config.LlmProvider, recheckOptions).ConfigureAwait(false);
+                var recheckSexHits = recheck.Hits.Count(h => !string.Equals(h.Type, "violence", StringComparison.Ordinal));
+                if (recheckSexHits > 0)
+                {
+                    hits = recheck.Hits;
+                    sweep = recheck;
+                    recheckRecovered = true;
+                    imdbWarning = $" — IMDb Parents Guide re-check recovered {recheckSexHits} unconfirmed hit(s) (saved as warn)";
+                }
+                else
+                {
+                    imdbWarning = $" — WARNING: IMDb Parents Guide lists {imdbBullets.Count} Sex & Nudity scene(s) for {imdbId} but sweep found 0 hits";
+                }
+            }
+            else
+            {
+                imdbWarning = $" — WARNING: IMDb Parents Guide lists {imdbBullets.Count} Sex & Nudity scene(s) for {imdbId} but sweep found 0 hits";
+            }
+        }
+
+        var sweepEntries = _visionSweep.HitsToEntries(
+            set, hits, current, autoSkipConfirmed: config.VisionAutoSkipConfirmed && !recheckRecovered);
         var merged = current.Concat(sweepEntries).ToList();
 
         WriteArtifact(context.WorkingDirectory, "vision-sweep.json", merged);
@@ -384,7 +478,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
             : string.Empty;
         return new GenerationStageOutcome(true,
             $"Sweep added {sweepEntries.Count} entry(ies) from {hits.Count} hit(s); " +
-            $"{sweep.SheetsAnalyzed}/{sweep.SheetsTotal} sheet(s) analyzed{failedDetail}.");
+            $"{sweep.SheetsAnalyzed}/{sweep.SheetsTotal} sheet(s) analyzed{failedDetail}{imdbWarning}.");
     }
 
     // ---- stage 6: scene merge ---------------------------------------------
@@ -431,6 +525,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
             methodBits.Add("no analysis");
         }
 
+        var warnCount = entries.Count(e => string.Equals(e.RecommendedAction, "warn", StringComparison.OrdinalIgnoreCase));
         return new FilterMeta
         {
             Label = "Auto-generated (plugin)",
@@ -449,7 +544,8 @@ public sealed class GenerationPipeline : IGenerationPipeline
             Counts = new MetaCounts
             {
                 Mute = entries.Count(e => string.Equals(e.RecommendedAction, "mute", StringComparison.OrdinalIgnoreCase)),
-                Skip = entries.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase))
+                Skip = entries.Count(e => string.Equals(e.RecommendedAction, "skip", StringComparison.OrdinalIgnoreCase)),
+                Warn = warnCount > 0 ? warnCount : null
             },
             Analysis = analysis,
             FilteredContentSummary = FilteredContentSummaryBuilder.Build(entries, visionDisclosure)
@@ -522,7 +618,7 @@ public sealed class GenerationPipeline : IGenerationPipeline
         doc.Meta!.Synchronization = BuildTimingFingerprint(context, subtitleAnalysis, runtimeMs);
 
         var draftPath = Path.Combine(context.WorkingDirectory, DraftFileName);
-        File.WriteAllText(draftPath, JsonSerializer.Serialize(doc, ArtifactJson));
+        AtomicFileWriter.WriteTextAtomic(draftPath, JsonSerializer.Serialize(doc, ArtifactJson), createBackup: false);
 
         // Reviewer evidence: crop one trickplay frame per surviving vision hit
         // and write evidence/ + evidence.json next to the draft. The runner
@@ -579,6 +675,32 @@ public sealed class GenerationPipeline : IGenerationPipeline
             // Fingerprint attachment is best-effort; never fail draft assembly.
             return null;
         }
+    }
+
+    private static string FormatClock(long ms)
+    {
+        var ts = TimeSpan.FromMilliseconds(Math.Max(0, ms));
+        return ts.TotalHours >= 1
+            ? ts.ToString(@"h\:mm\:ss", System.Globalization.CultureInfo.InvariantCulture)
+            : ts.ToString(@"mm\:ss", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string? ResolveImdbId(GenerationItemInfo? item)
+    {
+        if (item?.ProviderIds is not null)
+        {
+            foreach (var kvp in item.ProviderIds)
+            {
+                if ((string.Equals(kvp.Key, "imdb", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(kvp.Key, "imdbId", StringComparison.OrdinalIgnoreCase)) &&
+                    !string.IsNullOrWhiteSpace(kvp.Value))
+                {
+                    return kvp.Value.Trim();
+                }
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(item?.SeriesImdbId) ? null : item.SeriesImdbId.Trim();
     }
 
     private GenerationItemInfo RequireItem(GenerationStageContext context)

@@ -215,6 +215,9 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
             persistedStages = new Dictionary<string, GenerationStageState>(StringComparer.Ordinal);
         }
 
+        var resolvedTitle = _itemProvisioner?.Resolve(job.ItemId)?.Title ?? job.EditionInfo ?? job.ItemId;
+        GenerationLiveStatus.Shared.StartJob(job.JobId, resolvedTitle, stages.Count);
+
         _logger.LogInformation(
             "AngelFin generation job {Job} for item {Item} starting at stage {Stage} of {Total} (pipeline {Fingerprint}).",
             job.JobId,
@@ -236,6 +239,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 continue;
             }
 
+            GenerationLiveStatus.Shared.StartStage(i + 1, stage.StageId, stage.DisplayName);
             ReportStageProgress(progress, completed.Count, stages.Count, stage.DisplayName);
 
             GenerationStageOutcome outcome;
@@ -262,6 +266,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                     UpdatedUtc = _time.UtcNow
                 };
                 _queue.Update(resumed);
+                GenerationLiveStatus.Shared.CompleteJob("cancelled", $"Cancelled at stage '{stage.DisplayName}' (will resume later).");
                 _progressRegistry.Cancelled(Key, $"Job {job.JobId} cancelled at stage '{stage.StageId}'");
                 ReportStageProgress(progress, completed.Count, stages.Count, $"{stage.DisplayName} (cancelled)");
                 _logger.LogInformation(
@@ -281,6 +286,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                     UpdatedUtc = _time.UtcNow
                 };
                 _queue.Update(failed);
+                GenerationLiveStatus.Shared.CompleteJob("failed", $"Failed at '{stage.DisplayName}': {ex.Message}");
                 _progressRegistry.Report(Key, Percent(completed.Count, stages.Count), $"Job {job.JobId} failed at '{stage.StageId}': {ex.Message}");
                 _logger.LogError(ex, "AngelFin generation job {Job} failed at stage '{Stage}'.", job.JobId, stage.StageId);
                 return;
@@ -296,12 +302,14 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                     UpdatedUtc = _time.UtcNow
                 };
                 _queue.Update(failed);
+                GenerationLiveStatus.Shared.CompleteJob("failed", $"Failed at '{stage.DisplayName}': {detail}");
                 _progressRegistry.Report(Key, Percent(completed.Count, stages.Count), $"Job {job.JobId} failed at '{stage.StageId}': {detail}");
                 _logger.LogWarning("AngelFin generation job {Job} failed at stage '{Stage}': {Detail}", job.JobId, stage.StageId, detail);
                 return;
             }
 
             completed.Add(new GenerationStageState(stage.StageId, GenerationStageStatus.Completed, outcome.Detail, _time.UtcNow));
+            GenerationLiveStatus.Shared.Log($"{stage.DisplayName}: {outcome.Detail ?? "done"}");
             var isFinalStage = i == stages.Count - 1;
 
             // Checkpoint after every stage — this is what makes a restart
@@ -326,6 +334,7 @@ public sealed class GenerationRunnerTask : IPluginScheduledTask
                 }
 
                 ReportStageProgress(progress, stages.Count, stages.Count, "completed");
+                GenerationLiveStatus.Shared.CompleteJob("completed", $"Completed: {outcome.Detail ?? "draft ready"}");
                 _logger.LogInformation(
                     "AngelFin generation job {Job} completed; draft at {Draft}.",
                     job.JobId,

@@ -213,6 +213,32 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
             config.VisionSweepEnabled = ParseBool(sweep, config.VisionSweepEnabled);
         }
 
+        if (fields.TryGetValue("visionSubgridSize", out var subgridRaw) &&
+            int.TryParse(subgridRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var subgridVal))
+        {
+            config.VisionSubgridSize = Math.Clamp(subgridVal, 0, 10);
+        }
+
+        if (fields.TryGetValue("visionEnhanceTiles", out var enhanceTiles))
+        {
+            config.VisionEnhanceTiles = ParseBool(enhanceTiles, config.VisionEnhanceTiles);
+        }
+
+        if (fields.TryGetValue("visionTileConfirmEnabled", out var tileConfirm))
+        {
+            config.VisionTileConfirmEnabled = ParseBool(tileConfirm, config.VisionTileConfirmEnabled);
+        }
+
+        if (fields.TryGetValue("visionAutoSkipConfirmed", out var autoSkip))
+        {
+            config.VisionAutoSkipConfirmed = ParseBool(autoSkip, config.VisionAutoSkipConfirmed);
+        }
+
+        if (fields.TryGetValue("imdbParentsGuideEnabled", out var imdbGuide))
+        {
+            config.ImdbParentsGuideEnabled = ParseBool(imdbGuide, config.ImdbParentsGuideEnabled);
+        }
+
         if (fields.TryGetValue("subtitleFallbackEnabled", out var fallback))
         {
             config.SubtitleFallbackEnabled = ParseBool(fallback, config.SubtitleFallbackEnabled);
@@ -320,6 +346,11 @@ public sealed class AngelFinGenerationConfigController : ControllerBase
         llmModelAutoDetect = config.LlmModelAutoDetect,
         visionConfirmEnabled = config.VisionConfirmEnabled,
         visionSweepEnabled = config.VisionSweepEnabled,
+        visionSubgridSize = config.VisionSubgridSize,
+        visionEnhanceTiles = config.VisionEnhanceTiles,
+        visionTileConfirmEnabled = config.VisionTileConfirmEnabled,
+        visionAutoSkipConfirmed = config.VisionAutoSkipConfirmed,
+        imdbParentsGuideEnabled = config.ImdbParentsGuideEnabled,
         categoryScope = config.CategoryScope,
         subtitleFallbackEnabled = config.SubtitleFallbackEnabled,
         generationEnabled = config.GenerationEnabled,

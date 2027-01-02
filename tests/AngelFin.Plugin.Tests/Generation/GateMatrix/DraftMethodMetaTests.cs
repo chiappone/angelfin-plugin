@@ -278,7 +278,9 @@ public sealed class DraftMethodMetaTests : GateMatrixHarness
     {
         WriteTrickplay();
         var store = NewLlmConfigStore();
-        var pipeline = NewLlmPipeline(store, Dir, new FakeSubtitleAcquisition(TestSrt));
+        // Send genuinely unparseable garbage (bare "[]" is now a valid 0-hit sweep response).
+        var pipeline = NewLlmPipeline(
+            store, Dir, new FakeSubtitleAcquisition(TestSrt), new SweepReplyHandler("unparseable garbage response"));
 
         var doc = await RunAllStages(pipeline, store);
 

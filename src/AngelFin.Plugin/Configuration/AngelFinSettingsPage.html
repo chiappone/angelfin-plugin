@@ -101,6 +101,10 @@
               <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M2 8h20"/><path d="M7 4v4"/><path d="M12 4v4"/><path d="M17 4v4"/><path d="M10 12l5 3-5 3z" fill="currentColor" stroke="none"/></svg></span>
               <span class="tab-label">Generation</span>
             </button>
+            <button type="button" data-tab="activity" role="tab" aria-selected="false">
+              <span class="tab-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+              <span class="tab-label">Activity</span>
+            </button>
           </div>
           <div id="afTab-overview" data-tab-panel="overview" class="af-dash-tab active">
             <div id="afDashPills" class="af-dash-pills"></div>
@@ -113,47 +117,89 @@
             <div id="afBrowseEmbed" class="af-embed"><span class="af-dash-loading">Loading browse…</span></div>
           </div>
           <div id="afTab-generation" data-tab-panel="generation" class="af-dash-tab">
+            <div id="afGenLiveBox" class="af-gen-live"></div>
             <div id="afGenEmbed" class="af-embed"><span class="af-dash-loading">Loading generation — movie &amp; series picker and job queue…</span></div>
+          </div>
+          <div id="afTab-activity" data-tab-panel="activity" class="af-dash-tab">
+            <div id="afActivityEmbed" class="af-embed"><span class="af-dash-loading">Loading activity &amp; pending bindings…</span></div>
           </div>
         </section>
         <section id="afSec-enforcement" data-section="enforcement">
           <h3>Enforcement</h3>
-          <p class="section-desc">How playback filtering behaves</p>
-          <div class="field-row check-row">
-            <input type="checkbox" id="EnablePlaybackEnforcement">
-            <label for="EnablePlaybackEnforcement">Enable playback enforcement (master toggle)</label>
+          <p class="section-desc">Control how AngelFin filters playback across your server</p>
+          <div class="af-card">
+            <div class="af-card-title">Playback filtering</div>
+            <div class="af-toggle-list">
+              <div class="af-toggle-item">
+                <input type="checkbox" id="EnablePlaybackEnforcement">
+                <div class="af-toggle-copy">
+                  <label for="EnablePlaybackEnforcement">Enable playback filtering</label>
+                  <div class="field-hint">Master switch to turn muting and skipping on or off for this server.</div>
+                </div>
+              </div>
+              <div class="af-toggle-item">
+                <input type="checkbox" id="EnforceLanguageMutesOnUnknownAudioTrack">
+                <div class="af-toggle-copy">
+                  <label for="EnforceLanguageMutesOnUnknownAudioTrack">Mute profanity when audio track language is untagged</label>
+                  <div class="field-hint">Keeps language mutes active on files whose audio track has no language tag or says &ldquo;und&rdquo;. Still skips muting if the audio is clearly a different language (e.g. Japanese audio with an English filter).</div>
+                </div>
+              </div>
+              <div class="af-toggle-item">
+                <input type="checkbox" id="OnlyReviewed">
+                <div class="af-toggle-copy">
+                  <label for="OnlyReviewed">Only filter reviewed entries</label>
+                  <div class="field-hint">Ignore automatic entries until you mark them reviewed in Dashboard &rarr; Filters.</div>
+                </div>
+              </div>
+            </div>
+            <div class="num-grid" style="margin-top:14px">
+              <div class="field-row">
+                <label for="EnforcementMode">Default behavior</label>
+                <select id="EnforcementMode">
+                  <option value="enforce">Filter playback (mute &amp; skip)</option>
+                  <option value="report-only">Dry run (log only, never mute or skip)</option>
+                </select>
+                <div class="field-hint">Server-wide default. Individual users can override this in the Users tab.</div>
+              </div>
+              <div class="field-row">
+                <label for="MinSeverity">Minimum severity to filter (1–5)</label>
+                <input type="number" id="MinSeverity" min="1" max="5">
+                <div class="field-hint">1 = filter everything, 3 = moderate &amp; severe only, 5 = severe only.</div>
+              </div>
+            </div>
           </div>
-          <div class="field-row">
-            <label for="EnforcementMode">Default filtering</label>
-            <select id="EnforcementMode">
-              <option value="enforce">On — filter playback</option>
-              <option value="report-only">Off — log only, never execute</option>
-            </select>
-            <div class="field-hint">Server-wide default. Individual users can override it in the Users section.</div>
-          </div>
-          <div class="field-row check-row">
-            <input type="checkbox" id="ClaimSessions">
-            <label for="ClaimSessions">Claim sessions (watcher mutual exclusion)</label>
-            <div class="af-callout callout-wide"><span class="callout-lead">Validation:</span> prevents the Angelfin app watcher from double-enforcing claimed sessions.</div>
-          </div>
+          <details class="af-advanced">
+            <summary>Advanced integration</summary>
+            <div class="af-advanced-body">
+              <div class="af-toggle-item">
+                <input type="checkbox" id="ClaimSessions">
+                <div class="af-toggle-copy">
+                  <label for="ClaimSessions">Claim sessions (prevent double-filtering)</label>
+                  <div class="field-hint">Leave on if you also run the standalone AngelFin watcher app so both don&rsquo;t mute/skip the same playback session.</div>
+                </div>
+              </div>
+            </div>
+          </details>
         </section>
         <section id="afSec-timing" data-section="timing">
           <h3>Timing</h3>
-          <p class="section-desc">Mute/skip lead and landing offsets in milliseconds</p>
-          <div class="num-grid">
-            <div class="field-row"><label for="MuteLeadMs">Mute lead</label><input type="number" id="MuteLeadMs" min="0"></div>
-            <div class="field-row"><label for="MuteTailMs">Mute tail</label><input type="number" id="MuteTailMs" min="0"></div>
-            <div class="field-row"><label for="SkipLeadMs">Skip lead</label><input type="number" id="SkipLeadMs" min="0"></div>
-            <div class="field-row"><label for="SkipLandingMs">Skip landing</label><input type="number" id="SkipLandingMs" min="0"></div>
-            <div class="field-row"><label for="ClusterSkipGapMs">Cluster skip gap</label><input type="number" id="ClusterSkipGapMs" min="0"></div>
-            <div class="field-row"><label for="UserSeekGraceMs">User seek grace</label><input type="number" id="UserSeekGraceMs" min="0"></div>
+          <p class="section-desc">Fine-tune when mutes and skips start and end, and keep filter timestamps aligned with your files</p>
+          <div class="af-card">
+            <div class="af-card-title">Mute &amp; skip offsets (milliseconds)</div>
+            <p class="af-card-desc">1000 ms = 1 second. Leave defaults unless a word or scene cuts slightly late or early.</p>
+            <div class="num-grid">
+              <div class="field-row"><label for="MuteLeadMs">Mute lead</label><input type="number" id="MuteLeadMs" min="0"><div class="field-hint">Start muting slightly early</div></div>
+              <div class="field-row"><label for="MuteTailMs">Mute tail</label><input type="number" id="MuteTailMs" min="0"><div class="field-hint">Keep muting slightly after</div></div>
+              <div class="field-row"><label for="SkipLeadMs">Skip lead</label><input type="number" id="SkipLeadMs" min="0"><div class="field-hint">Jump slightly before scene</div></div>
+              <div class="field-row"><label for="SkipLandingMs">Skip landing</label><input type="number" id="SkipLandingMs" min="0"><div class="field-hint">Land slightly after scene</div></div>
+              <div class="field-row"><label for="ClusterSkipGapMs">Combine close skips</label><input type="number" id="ClusterSkipGapMs" min="0"><div class="field-hint">Merge skips closer than this gap</div></div>
+              <div class="field-row"><label for="UserSeekGraceMs">Manual seek grace</label><input type="number" id="UserSeekGraceMs" min="0"><div class="field-hint">Pause skips after you rewind/seek</div></div>
+            </div>
           </div>
-          <div class="field-hint" style="margin-top:12px">User seek grace suppresses skip re-fire after a manual seek so navigation wins over enforcement.</div>
 
-          <div id="afSyncCfgBlock" class="af-sync-cfg">
-            <h3>Filter synchronization</h3>
-            <p class="section-desc">Automatic timing calibration for local media copies, background analysis queue and edition-change detection.</p>
-            <div class="af-callout"><span class="callout-lead">Defaults:</span> <strong>Automatic</strong> mode analyzes matched titles in the background, applies corrections that pass the confidence and offset gates, and accepts edition bindings automatically. Off disables synchronization; Analyze only reports without applying.</div>
+          <div id="afSyncCfgBlock" class="af-sync-cfg af-card">
+            <div class="af-card-title">Automatic Timing Sync</div>
+            <p class="af-card-desc"><strong>Automatic</strong> mode analyzes matched titles in the background and aligns timestamps with your local video files (for example when a movie has a different studio intro length).</p>
             <div class="field-row"><label for="afSyncCfg-mode">Mode</label>
               <select id="afSyncCfg-mode">
                 <option value="off">Off</option>
@@ -172,51 +218,59 @@
               </div>
               <span id="afSyncQueueNote" class="muted af-sync-queue-note"></span>
             </div>
-            <div class="check-grid">
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-enabled"><label for="afSyncCfg-enabled">Enable synchronization</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-reportOnly"><label for="afSyncCfg-reportOnly">Report-only (do not apply automatic corrections)</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAnalyzeOnDownload"><label for="afSyncCfg-autoAnalyzeOnDownload">Auto-analyze on download</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAnalyzeOnMatch"><label for="afSyncCfg-autoAnalyzeOnMatch">Auto-analyze on playback match</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAcceptBinding"><label for="afSyncCfg-autoAcceptBinding">Auto-accept edition binding when timing matches</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-autoApplyHighConfidence"><label for="afSyncCfg-autoApplyHighConfidence">Auto-apply high-confidence corrections</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableDriftCorrection"><label for="afSyncCfg-enableDriftCorrection">Enable linear drift correction</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableAudioAnalysis"><label for="afSyncCfg-enableAudioAnalysis">Enable audio analysis</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableTimingOnlyMatching"><label for="afSyncCfg-enableTimingOnlyMatching">Enable timing-only matching</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableSubtitlecatFallbackForSync"><label for="afSyncCfg-enableSubtitlecatFallbackForSync">Enable subtitlecat fallback for sync</label></div>
-              <div class="check-row"><input type="checkbox" id="afSyncCfg-enableCoarseEntrySnap"><label for="afSyncCfg-enableCoarseEntrySnap">Snap coarse (VidAngel/JCF) entries to subtitle cues</label></div>
+            <div class="af-toggle-list" style="margin-top:12px">
+              <div class="af-toggle-item"><input type="checkbox" id="afSyncCfg-enabled"><div class="af-toggle-copy"><label for="afSyncCfg-enabled">Enable automatic timing sync</label><div class="field-hint">Checks whether each filter matches your file&rsquo;s subtitles and timing.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="afSyncCfg-autoAnalyzeOnMatch"><div class="af-toggle-copy"><label for="afSyncCfg-autoAnalyzeOnMatch">Analyze on playback match</label><div class="field-hint">Queues a background timing check the first time you play a filtered title.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="afSyncCfg-autoApplyHighConfidence"><div class="af-toggle-copy"><label for="afSyncCfg-autoApplyHighConfidence">Auto-apply high-confidence fixes</label><div class="field-hint">Automatically shifts filter timestamps when sync is confident.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="afSyncCfg-reportOnly"><div class="af-toggle-copy"><label for="afSyncCfg-reportOnly">Dry run (don&rsquo;t apply automatic fixes)</label><div class="field-hint">Shows suggested offsets in Dashboard without modifying playback timing.</div></div></div>
             </div>
-            <div class="num-grid">
-              <div class="field-row"><label for="afSyncCfg-maxAutomaticOffsetMs">Max automatic offset (ms)</label><input type="number" id="afSyncCfg-maxAutomaticOffsetMs" min="0"></div>
-              <div class="field-row"><label for="afSyncCfg-maxAutomaticScaleDelta">Max automatic scale delta</label><input type="number" step="any" id="afSyncCfg-maxAutomaticScaleDelta" min="0" max="0.5"></div>
-              <div class="field-row"><label for="afSyncCfg-minConfidence">Min confidence</label><input type="number" step="any" id="afSyncCfg-minConfidence" min="0" max="1"></div>
-              <div class="field-row"><label for="afSyncCfg-backgroundAnalysisConcurrency">Background analysis concurrency</label><input type="number" id="afSyncCfg-backgroundAnalysisConcurrency" min="1" max="4"></div>
-              <div class="field-row"><label for="afSyncCfg-manualOffsetLimitMs">Manual offset limit (ms)</label><input type="number" id="afSyncCfg-manualOffsetLimitMs" min="0"></div>
-              <div class="field-row"><label for="afSyncCfg-excessiveClippingEntryRatio">Excessive clipping entry ratio</label><input type="number" step="any" id="afSyncCfg-excessiveClippingEntryRatio" min="0" max="1"></div>
-              <div class="field-row"><label for="afSyncCfg-minMatchedAnchors">Min matched anchors</label><input type="number" id="afSyncCfg-minMatchedAnchors" min="1"></div>
-              <div class="field-row"><label for="afSyncCfg-minTemporalCoverage">Min temporal coverage</label><input type="number" step="any" id="afSyncCfg-minTemporalCoverage" min="0" max="1"></div>
-              <div class="field-row"><label for="afSyncCfg-minInlierRatio">Min inlier ratio</label><input type="number" step="any" id="afSyncCfg-minInlierRatio" min="0" max="1"></div>
-              <div class="field-row"><label for="afSyncCfg-maxMedianResidualMs">Max median residual (ms)</label><input type="number" id="afSyncCfg-maxMedianResidualMs" min="0"></div>
-              <div class="field-row"><label for="afSyncCfg-maxP95ResidualMs">Max p95 residual (ms)</label><input type="number" id="afSyncCfg-maxP95ResidualMs" min="0"></div>
-              <div class="field-row"><label for="afSyncCfg-minHoldoutCoverage">Min holdout coverage</label><input type="number" step="any" id="afSyncCfg-minHoldoutCoverage" min="0" max="1"></div>
-              <div class="field-row"><label for="afSyncCfg-alreadyAlignedToleranceMs">Already-aligned tolerance (ms)</label><input type="number" id="afSyncCfg-alreadyAlignedToleranceMs" min="0"></div>
-              <div class="field-row"><label for="afSyncCfg-minInlierToleranceMs">Min inlier tolerance (ms)</label><input type="number" id="afSyncCfg-minInlierToleranceMs" min="0"></div>
-              <div class="field-row"><label for="afSyncCfg-maxInlierToleranceMs">Max inlier tolerance (ms)</label><input type="number" id="afSyncCfg-maxInlierToleranceMs" min="0"></div>
-              <div class="field-row"><label for="afSyncCfg-driftMinAnchorsPerThird">Drift min anchors per third</label><input type="number" id="afSyncCfg-driftMinAnchorsPerThird" min="0" max="100"></div>
-              <div class="field-row"><label for="afSyncCfg-editionChangeMinJumpMs">Edition change min jump (ms)</label><input type="number" id="afSyncCfg-editionChangeMinJumpMs" min="100" max="60000"></div>
-              <div class="field-row"><label for="afSyncCfg-editionChangeMinAnchorsPerSegment">Edition change min anchors per segment</label><input type="number" id="afSyncCfg-editionChangeMinAnchorsPerSegment" min="2" max="100"></div>
-              <div class="field-row"><label for="afSyncCfg-editionChangeMinSegments">Edition change min segments</label><input type="number" id="afSyncCfg-editionChangeMinSegments" min="2" max="10"></div>
-              <div class="field-row"><label for="afSyncCfg-driftSnapTolerance">Drift snap tolerance</label><input type="number" step="any" id="afSyncCfg-driftSnapTolerance" min="0" max="0.01"></div>
-              <div class="field-row"><label for="afSyncCfg-timingOnlyMaxConfidence">Timing-only max confidence</label><input type="number" step="any" id="afSyncCfg-timingOnlyMaxConfidence" min="0" max="1"></div>
-              <div class="field-row"><label for="afSyncCfg-fingerprintMinMatchedAnchors">Fingerprint min matched windows</label><input type="number" id="afSyncCfg-fingerprintMinMatchedAnchors" min="1" max="32"></div>
-              <div class="field-row"><label for="afSyncCfg-termAnchorSearchRangeMs">Term anchor search range (ms)</label><input type="number" id="afSyncCfg-termAnchorSearchRangeMs" min="10000" max="600000"></div>
-              <div class="field-row"><label for="afSyncCfg-coarseSnapWindowMs">Coarse snap window (ms)</label><input type="number" id="afSyncCfg-coarseSnapWindowMs" min="1000" max="15000"></div>
-              <div class="field-row"><label for="afSyncCfg-coarseSnapPadMs">Coarse snap pad (ms)</label><input type="number" id="afSyncCfg-coarseSnapPadMs" min="0" max="1000"></div>
-              <div class="field-row"><label for="afSyncCfg-ffmpegPath">FFmpeg path (optional)</label><input type="text" id="afSyncCfg-ffmpegPath" placeholder="Server FFmpeg executable path"></div>
-              <div class="field-row"><label for="afSyncCfg-audioMinConfidence">Audio min confidence</label><input type="number" step="any" id="afSyncCfg-audioMinConfidence" min="0" max="1"></div>
-              <div class="field-row"><label for="afSyncCfg-audioWindowCount">Audio window count</label><input type="number" id="afSyncCfg-audioWindowCount" min="1" max="16"></div>
-              <div class="field-row"><label for="afSyncCfg-audioWindowSeconds">Audio window seconds</label><input type="number" id="afSyncCfg-audioWindowSeconds" min="5" max="120"></div>
-              <div class="field-row"><label for="afSyncCfg-audioValidationToleranceMs">Audio validation tolerance (ms)</label><input type="number" id="afSyncCfg-audioValidationToleranceMs" min="50" max="2000"></div>
-            </div>
+            <details class="af-advanced">
+              <summary>Advanced sync thresholds &amp; audio analysis (35 expert settings)</summary>
+              <div class="af-advanced-body">
+                <p class="field-hint" style="margin-bottom:10px">Only change these if you are debugging sync accuracy or enabling experimental audio-fingerprint alignment.</p>
+                <div class="check-grid" style="margin-bottom:12px">
+                  <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAnalyzeOnDownload"><label for="afSyncCfg-autoAnalyzeOnDownload">Auto-analyze on download</label></div>
+                  <div class="check-row"><input type="checkbox" id="afSyncCfg-autoAcceptBinding"><label for="afSyncCfg-autoAcceptBinding">Auto-accept edition binding</label></div>
+                  <div class="check-row"><input type="checkbox" id="afSyncCfg-enableDriftCorrection"><label for="afSyncCfg-enableDriftCorrection">Linear drift correction</label></div>
+                  <div class="check-row"><input type="checkbox" id="afSyncCfg-enableAudioAnalysis"><label for="afSyncCfg-enableAudioAnalysis">Enable audio analysis</label></div>
+                  <div class="check-row"><input type="checkbox" id="afSyncCfg-enableTimingOnlyMatching"><label for="afSyncCfg-enableTimingOnlyMatching">Timing-only matching</label></div>
+                  <div class="check-row"><input type="checkbox" id="afSyncCfg-enableSubtitlecatFallbackForSync"><label for="afSyncCfg-enableSubtitlecatFallbackForSync">Subtitlecat fallback for sync</label></div>
+                  <div class="check-row"><input type="checkbox" id="afSyncCfg-enableCoarseEntrySnap"><label for="afSyncCfg-enableCoarseEntrySnap">Snap coarse (VidAngel/JCF) entries to cues</label></div>
+                </div>
+                <div class="num-grid">
+                  <div class="field-row"><label for="afSyncCfg-maxAutomaticOffsetMs">Max automatic offset (ms)</label><input type="number" id="afSyncCfg-maxAutomaticOffsetMs" min="0"></div>
+                  <div class="field-row"><label for="afSyncCfg-maxAutomaticScaleDelta">Max automatic scale delta</label><input type="number" step="any" id="afSyncCfg-maxAutomaticScaleDelta" min="0" max="0.5"></div>
+                  <div class="field-row"><label for="afSyncCfg-minConfidence">Min confidence</label><input type="number" step="any" id="afSyncCfg-minConfidence" min="0" max="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-backgroundAnalysisConcurrency">Background analysis concurrency</label><input type="number" id="afSyncCfg-backgroundAnalysisConcurrency" min="1" max="4"></div>
+                  <div class="field-row"><label for="afSyncCfg-manualOffsetLimitMs">Manual offset limit (ms)</label><input type="number" id="afSyncCfg-manualOffsetLimitMs" min="0"></div>
+                  <div class="field-row"><label for="afSyncCfg-excessiveClippingEntryRatio">Excessive clipping entry ratio</label><input type="number" step="any" id="afSyncCfg-excessiveClippingEntryRatio" min="0" max="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-minMatchedAnchors">Min matched anchors</label><input type="number" id="afSyncCfg-minMatchedAnchors" min="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-minTemporalCoverage">Min temporal coverage</label><input type="number" step="any" id="afSyncCfg-minTemporalCoverage" min="0" max="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-minInlierRatio">Min inlier ratio</label><input type="number" step="any" id="afSyncCfg-minInlierRatio" min="0" max="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-maxMedianResidualMs">Max median residual (ms)</label><input type="number" id="afSyncCfg-maxMedianResidualMs" min="0"></div>
+                  <div class="field-row"><label for="afSyncCfg-maxP95ResidualMs">Max p95 residual (ms)</label><input type="number" id="afSyncCfg-maxP95ResidualMs" min="0"></div>
+                  <div class="field-row"><label for="afSyncCfg-minHoldoutCoverage">Min holdout coverage</label><input type="number" step="any" id="afSyncCfg-minHoldoutCoverage" min="0" max="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-alreadyAlignedToleranceMs">Already-aligned tolerance (ms)</label><input type="number" id="afSyncCfg-alreadyAlignedToleranceMs" min="0"></div>
+                  <div class="field-row"><label for="afSyncCfg-minInlierToleranceMs">Min inlier tolerance (ms)</label><input type="number" id="afSyncCfg-minInlierToleranceMs" min="0"></div>
+                  <div class="field-row"><label for="afSyncCfg-maxInlierToleranceMs">Max inlier tolerance (ms)</label><input type="number" id="afSyncCfg-maxInlierToleranceMs" min="0"></div>
+                  <div class="field-row"><label for="afSyncCfg-driftMinAnchorsPerThird">Drift min anchors per third</label><input type="number" id="afSyncCfg-driftMinAnchorsPerThird" min="0" max="100"></div>
+                  <div class="field-row"><label for="afSyncCfg-editionChangeMinJumpMs">Edition change min jump (ms)</label><input type="number" id="afSyncCfg-editionChangeMinJumpMs" min="100" max="60000"></div>
+                  <div class="field-row"><label for="afSyncCfg-editionChangeMinAnchorsPerSegment">Edition change min anchors per segment</label><input type="number" id="afSyncCfg-editionChangeMinAnchorsPerSegment" min="2" max="100"></div>
+                  <div class="field-row"><label for="afSyncCfg-editionChangeMinSegments">Edition change min segments</label><input type="number" id="afSyncCfg-editionChangeMinSegments" min="2" max="10"></div>
+                  <div class="field-row"><label for="afSyncCfg-driftSnapTolerance">Drift snap tolerance</label><input type="number" step="any" id="afSyncCfg-driftSnapTolerance" min="0" max="0.01"></div>
+                  <div class="field-row"><label for="afSyncCfg-timingOnlyMaxConfidence">Timing-only max confidence</label><input type="number" step="any" id="afSyncCfg-timingOnlyMaxConfidence" min="0" max="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-fingerprintMinMatchedAnchors">Fingerprint min matched windows</label><input type="number" id="afSyncCfg-fingerprintMinMatchedAnchors" min="1" max="32"></div>
+                  <div class="field-row"><label for="afSyncCfg-termAnchorSearchRangeMs">Term anchor search range (ms)</label><input type="number" id="afSyncCfg-termAnchorSearchRangeMs" min="10000" max="600000"></div>
+                  <div class="field-row"><label for="afSyncCfg-coarseSnapWindowMs">Coarse snap window (ms)</label><input type="number" id="afSyncCfg-coarseSnapWindowMs" min="1000" max="15000"></div>
+                  <div class="field-row"><label for="afSyncCfg-coarseSnapPadMs">Coarse snap pad (ms)</label><input type="number" id="afSyncCfg-coarseSnapPadMs" min="0" max="1000"></div>
+                  <div class="field-row"><label for="afSyncCfg-ffmpegPath">FFmpeg path (optional)</label><input type="text" id="afSyncCfg-ffmpegPath" placeholder="Server FFmpeg executable path"></div>
+                  <div class="field-row"><label for="afSyncCfg-audioMinConfidence">Audio min confidence</label><input type="number" step="any" id="afSyncCfg-audioMinConfidence" min="0" max="1"></div>
+                  <div class="field-row"><label for="afSyncCfg-audioWindowCount">Audio window count</label><input type="number" id="afSyncCfg-audioWindowCount" min="1" max="16"></div>
+                  <div class="field-row"><label for="afSyncCfg-audioWindowSeconds">Audio window seconds</label><input type="number" id="afSyncCfg-audioWindowSeconds" min="5" max="120"></div>
+                  <div class="field-row"><label for="afSyncCfg-audioValidationToleranceMs">Audio validation tolerance (ms)</label><input type="number" id="afSyncCfg-audioValidationToleranceMs" min="50" max="2000"></div>
+                </div>
+              </div>
+            </details>
             <div id="afSyncCfgSaveBar">
               <span id="AfSyncCfgStatus"></span>
               <button type="button" id="afSyncCfgSaveBtn" disabled>Save synchronization settings</button>
@@ -225,64 +279,97 @@
         </section>
         <section id="afSec-categories" data-section="categories">
           <h3>Categories</h3>
-          <p class="section-desc">Which content categories are filtered</p>
-          <div class="check-grid">
-            <div class="check-row"><input type="checkbox" id="EnableLanguage"><label for="EnableLanguage">Language</label></div>
-            <div class="check-row"><input type="checkbox" id="EnableSexNudity"><label for="EnableSexNudity">Sex / nudity</label></div>
-            <div class="check-row"><input type="checkbox" id="EnableViolence"><label for="EnableViolence">Violence</label></div>
-            <div class="check-row"><input type="checkbox" id="EnableSubstances"><label for="EnableSubstances">Substances</label></div>
-            <div class="check-row"><input type="checkbox" id="EnableMisc"><label for="EnableMisc">Misc</label></div>
+          <p class="section-desc">Choose which types of content AngelFin filters by default (individual users can customize this in Users)</p>
+          <div class="af-card">
+            <div class="af-toggle-list">
+              <div class="af-toggle-item"><input type="checkbox" id="EnableLanguage"><div class="af-toggle-copy"><label for="EnableLanguage">Language</label><div class="field-hint">Mutes profanity and strong language during playback.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="EnableSexNudity"><div class="af-toggle-copy"><label for="EnableSexNudity">Sex / nudity</label><div class="field-hint">Skips nudity, lingerie, kissing, and intimate scenes.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="EnableViolence"><div class="af-toggle-copy"><label for="EnableViolence">Violence</label><div class="field-hint">Skips graphic violence, blood, and gore.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="EnableSubstances"><div class="af-toggle-copy"><label for="EnableSubstances">Substances</label><div class="field-hint">Skips or mutes drug and alcohol use.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="EnableMisc"><div class="af-toggle-copy"><label for="EnableMisc">Misc</label><div class="field-hint">Other tagged scenes that don&rsquo;t fit the categories above.</div></div></div>
+            </div>
           </div>
         </section>
         <section id="afSec-generation" data-section="generation">
           <h3>Generation</h3>
-          <p class="section-desc">LLM-assisted generation of draft filter entries</p>
+          <p class="section-desc">Automatically create draft filters for movies and shows using subtitles and Trickplay video thumbnails</p>
           <div id="afGenReady" class="af-gen-ready"></div>
-          <div class="field-row check-row">
-            <input type="checkbox" id="GenerationEnabled">
-            <label for="GenerationEnabled">Enable generation (master toggle)</label>
-          </div>
-          <div class="field-row">
-            <label for="LlmEndpointUrl">LLM endpoint URL</label>
-            <input type="text" id="LlmEndpointUrl" placeholder="https://llm.example.com/v1">
-            <div class="field-hint">OpenAI-compatible base URL (OpenAI, OpenRouter, Ollama, LM Studio…) or the Anthropic API base when the provider below is Anthropic. Leave empty for the wordlist-only path, which needs no endpoint.</div>
-          </div>
-          <div class="field-row">
-            <label for="LlmProvider">API provider</label>
-            <select id="LlmProvider">
-              <option value="openai">OpenAI-compatible — /chat/completions, Bearer auth</option>
-              <option value="anthropic">Anthropic — /v1/messages, x-api-key auth</option>
-            </select>
-            <div class="field-hint">Anthropic models (claude-…) need the Anthropic provider; anything speaking the OpenAI chat-completions shape stays on OpenAI-compatible.</div>
-          </div>
-          <div class="field-row">
-            <label for="LlmApiKey">LLM API key</label>
-            <input type="password" id="LlmApiKey" placeholder="••••••••">
-            <div class="af-test-row"><button type="button" class="af-test-btn" id="afGenKeyClearBtn">Clear saved key</button></div>
-            <div class="field-hint">Only needed for endpoints that require one (api.openai.com, api.anthropic.com, OpenRouter…). Leave blank to keep the saved key; it is stored server-side and never shown again.</div>
-          </div>
-          <div class="field-row">
-            <label for="LlmModel">Model</label>
-            <input type="text" id="LlmModel" placeholder="e.g. llama3:8b">
-            <div class="field-row check-row">
-              <input type="checkbox" id="LlmModelAutoDetect">
-              <label for="LlmModelAutoDetect">Detect the model automatically when a job starts</label>
+
+          <div class="af-card">
+            <div class="af-card-title">1. AI Model Connection</div>
+            <p class="af-card-desc">Point AngelFin at your local Ollama server (or OpenAI / Anthropic API).</p>
+            <div class="af-toggle-list" style="margin-bottom:12px">
+              <div class="af-toggle-item">
+                <input type="checkbox" id="GenerationEnabled">
+                <div class="af-toggle-copy">
+                  <label for="GenerationEnabled">Enable filter generation</label>
+                  <div class="field-hint">Turns on AI-assisted draft creation when you start a job in Dashboard &rarr; Generation.</div>
+                </div>
+              </div>
             </div>
-            <div class="af-test-row"><button type="button" class="af-test-btn" id="afGenProbeBtn">Detect models</button><span class="af-test-status" id="afGenProbeStatus"></span></div>
-            <div id="afGenModels" class="af-gen-models"></div>
-            <div class="field-hint">Detect models tests the endpoint with the URL exactly as entered above — nothing is saved by probing. Click a detected model to use it; picking one turns off automatic detection.</div>
-          </div>
-          <div class="field-row">
-            <label>Pipeline passes</label>
-            <div class="check-grid">
-              <div class="check-row"><input type="checkbox" id="VisionConfirmEnabled"><label for="VisionConfirmEnabled">Vision confirm pass</label></div>
-              <div class="check-row"><input type="checkbox" id="VisionSweepEnabled"><label for="VisionSweepEnabled">Vision sweep pass</label></div>
-              <div class="check-row"><input type="checkbox" id="SubtitleFallbackEnabled"><label for="SubtitleFallbackEnabled">Subtitle fallback lookups</label></div>
+            <div class="field-row">
+              <label for="LlmEndpointUrl">LLM endpoint URL</label>
+              <input type="text" id="LlmEndpointUrl" placeholder="http://192.168.x.x:11434/v1">
+              <div class="field-hint">For Ollama, use <code>http://&lt;ip&gt;:11434/v1</code>. Leave blank to scan profanity from subtitles only.</div>
             </div>
-            <div class="field-hint">Vision confirm re-checks borderline scenes; vision sweep scans scenes the wordlist missed. Subtitle fallback fetches subtitles for analysis when none are embedded.</div>
+            <div class="num-grid">
+              <div class="field-row">
+                <label for="LlmProvider">API provider</label>
+                <select id="LlmProvider">
+                  <option value="openai">OpenAI-compatible (Ollama, OpenAI, LM Studio)</option>
+                  <option value="anthropic">Anthropic (Claude)</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="LlmApiKey">API key (optional for Ollama)</label>
+                <input type="password" id="LlmApiKey" placeholder="••••••••">
+                <div class="af-test-row"><button type="button" class="af-test-btn" id="afGenKeyClearBtn">Clear saved key</button></div>
+              </div>
+            </div>
+            <div class="field-row" style="margin-top:10px">
+              <label for="LlmModel">Model name</label>
+              <input type="text" id="LlmModel" placeholder="e.g. gemma4:e4b">
+              <div class="field-row check-row" style="margin-top:6px">
+                <input type="checkbox" id="LlmModelAutoDetect">
+                <label for="LlmModelAutoDetect">Pick the model automatically when a job starts</label>
+              </div>
+              <div class="af-test-row"><button type="button" class="af-test-btn" id="afGenProbeBtn">Detect models</button><span class="af-test-status" id="afGenProbeStatus"></span></div>
+              <div id="afGenModels" class="af-gen-models"></div>
+              <div class="field-hint">Click <strong>Detect models</strong> to test your connection and pick a model from the list.</div>
+            </div>
           </div>
-          <div class="field-row">
-            <label>Generate entries for</label>
+
+          <div class="af-card">
+            <div class="af-card-title">2. Scanning &amp; Safety Options</div>
+            <p class="af-card-desc">Unreviewed visual hits default to <code>warn</code> (won&rsquo;t skip during playback until you approve them).</p>
+            <div class="af-toggle-list">
+              <div class="af-toggle-item"><input type="checkbox" id="VisionSweepEnabled"><div class="af-toggle-copy"><label for="VisionSweepEnabled">Scan video thumbnails for visual scenes</label><div class="field-hint">Checks every Trickplay thumbnail sheet to catch quiet scenes that don&rsquo;t appear in subtitles.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="VisionConfirmEnabled"><div class="af-toggle-copy"><label for="VisionConfirmEnabled">Double-check subtitle-flagged scenes with vision</label><div class="field-hint">Looks at thumbnails around suspicious dialogue to drop false alarms.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="VisionAutoSkipConfirmed"><div class="af-toggle-copy"><label for="VisionAutoSkipConfirmed">Auto-skip confirmed visual hits (instead of warn)</label><div class="field-hint">Leave unchecked to review hits safely first; check only if you want new hits to skip immediately.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="ImdbParentsGuideEnabled"><div class="af-toggle-copy"><label for="ImdbParentsGuideEnabled">Use IMDb Parents Guide hints (opt-in)</label><div class="field-hint">Off by default. When enabled, fetches IMDb &ldquo;Sex &amp; Nudity&rdquo; hints to help catch brief/dark scenes and warns if any described scene wasn&rsquo;t found.</div></div></div>
+              <div class="af-toggle-item"><input type="checkbox" id="SubtitleFallbackEnabled"><div class="af-toggle-copy"><label for="SubtitleFallbackEnabled">Download subtitles when none are embedded</label><div class="field-hint">Looks up matching English subtitles automatically if your video file doesn&rsquo;t have one.</div></div></div>
+            </div>
+            <details class="af-advanced">
+              <summary>Advanced vision tuning (sub-grid size, shadow lift, 2× confirmation)</summary>
+              <div class="af-advanced-body">
+                <div class="af-toggle-list" style="margin-bottom:10px">
+                  <div class="af-toggle-item"><input type="checkbox" id="VisionEnhanceTiles"><div class="af-toggle-copy"><label for="VisionEnhanceTiles">Brighten dark scenes automatically</label><div class="field-hint">Applies adaptive shadow lifting and mild contrast boost per thumbnail (leaves pure-black fades untouched).</div></div></div>
+                  <div class="af-toggle-item"><input type="checkbox" id="VisionTileConfirmEnabled"><div class="af-toggle-copy"><label for="VisionTileConfirmEnabled">2&times; upscaled second-look confirmation</label><div class="field-hint">Re-checks each candidate frame zoomed in 2&times; to filter out combat, armor, and vehicles.</div></div></div>
+                </div>
+                <div class="num-grid">
+                  <div class="field-row">
+                    <label for="VisionSubgridSize">Sub-grid size (default 5; 0 disables)</label>
+                    <input type="number" id="VisionSubgridSize" min="0" max="10">
+                    <div class="field-hint">Splits each 10&times;10 sheet into smaller 5&times;5 grids so the AI sees more detail.</div>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="af-card">
+            <div class="af-card-title">3. Categories to Generate</div>
+            <p class="af-card-desc">Uncheck anything you don&rsquo;t want new filter drafts to scan for.</p>
             <div class="check-grid" id="afGenScope">
               <div class="check-row"><input type="checkbox" id="GenScopeLanguage" data-gen-scope="language" checked><label for="GenScopeLanguage">Language</label></div>
               <div class="check-row"><input type="checkbox" id="GenScopeSexNudity" data-gen-scope="sexNudity" checked><label for="GenScopeSexNudity">Sex / nudity</label></div>
@@ -571,6 +658,58 @@
 #AngelFinSettingsPage .af-sync-queue-status { margin: 0; }
 #AngelFinSettingsPage .af-embed .af-sync-panel { margin-top: 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-panel:empty { display: none; }
+#AngelFinSettingsPage .af-embed .af-warn-panel { margin-top: 10px; }
+#AngelFinSettingsPage .af-embed .af-warn-panel:empty { display: none; }
+#AngelFinSettingsPage .af-card { background: rgba(255,255,255,.025); border: 1px solid var(--af-border); border-radius: 9px; padding: 14px 16px; margin-bottom: 14px; }
+#AngelFinSettingsPage .af-card:last-child { margin-bottom: 0; }
+#AngelFinSettingsPage .af-card-title { font-size: 13.5px; font-weight: 700; color: var(--af-text); margin: 0 0 4px; }
+#AngelFinSettingsPage .af-card-desc { font-size: 12px; color: var(--af-muted); margin: 0 0 12px; }
+#AngelFinSettingsPage .af-toggle-list { display: flex; flex-direction: column; }
+#AngelFinSettingsPage .af-toggle-item { display: flex; align-items: flex-start; gap: 11px; padding: 10px 0; border-top: 1px solid rgba(255,255,255,.06); }
+#AngelFinSettingsPage .af-toggle-item:first-child { border-top: none; padding-top: 2px; }
+#AngelFinSettingsPage .af-toggle-item:last-child { padding-bottom: 2px; }
+#AngelFinSettingsPage .af-toggle-item input[type="checkbox"] { margin-top: 2px; }
+#AngelFinSettingsPage .af-toggle-copy { flex: 1 1 auto; min-width: 0; }
+#AngelFinSettingsPage .af-toggle-copy > label { display: block; font-weight: 600; font-size: 13px; color: var(--af-text); cursor: pointer; margin: 0; }
+#AngelFinSettingsPage .af-toggle-copy .field-hint { margin-top: 3px; line-height: 1.4; }
+#AngelFinSettingsPage details.af-advanced { border: 1px solid var(--af-border); border-radius: 8px; padding: 9px 13px; margin-top: 12px; background: rgba(0,0,0,.15); }
+#AngelFinSettingsPage details.af-advanced > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--af-muted); user-select: none; }
+#AngelFinSettingsPage details.af-advanced[open] > summary { color: var(--af-text); margin-bottom: 10px; }
+#AngelFinSettingsPage .af-advanced-body { padding-top: 4px; }
+#AngelFinSettingsPage .af-embed .af-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#AngelFinSettingsPage .af-embed .af-help-banner { background: rgba(0,164,220,.07); border: 1px solid rgba(0,164,220,.25); border-radius: 7px; padding: 8px 11px; font-size: 12px; color: var(--af-text); margin: 6px 0 10px; line-height: 1.45; }
+#AngelFinSettingsPage .af-embed details.af-inline-more { display: inline-block; position: relative; }
+#AngelFinSettingsPage .af-embed details.af-inline-more > summary { cursor: pointer; font-size: 12px; color: var(--af-muted); padding: 4px 10px; border: 1px solid var(--af-border); border-radius: 7px; list-style: none; }
+#AngelFinSettingsPage .af-embed details.af-inline-more > summary::-webkit-details-marker { display: none; }
+#AngelFinSettingsPage .af-embed details.af-inline-more[open] > .af-inline-more-menu { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 8px; border: 1px solid var(--af-border); border-radius: 7px; background: var(--af-panel); }
+#AngelFinSettingsPage .af-embed .af-filter-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; padding: 8px 10px; border: 1px solid rgba(253,230,138,.35); border-radius: 8px; background: rgba(253,230,138,.05); }
+#AngelFinSettingsPage .af-embed .af-entry-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+#AngelFinSettingsPage .af-embed .af-entry-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px; font-size: 11.5px; color: var(--af-muted); }
+#AngelFinSettingsPage .af-embed .af-entry-table-wrap { max-height: 460px; overflow-y: auto; border: 1px solid var(--af-border); border-radius: 6px; }
+#AngelFinSettingsPage .af-embed .af-entry-row-warn td { background: rgba(253,230,138,.04); }
+#AngelFinSettingsPage .af-embed .af-activity-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+#AngelFinSettingsPage .af-gen-live { margin-bottom: 12px; }
+#AngelFinSettingsPage .af-gen-live:empty { display: none; }
+#AngelFinSettingsPage .af-live-card { border: 1px solid var(--af-border); border-radius: 9px; padding: 12px 14px; background: var(--af-panel-2); }
+#AngelFinSettingsPage .af-live-card.running { border-color: rgba(34,184,230,.55); box-shadow: 0 0 0 1px rgba(34,184,230,.12); }
+#AngelFinSettingsPage .af-live-card.completed { border-color: rgba(79,216,143,.45); }
+#AngelFinSettingsPage .af-live-card.failed { border-color: rgba(255,122,122,.5); }
+#AngelFinSettingsPage .af-live-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+#AngelFinSettingsPage .af-live-title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13.5px; color: var(--af-text); }
+#AngelFinSettingsPage .af-live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--af-muted); flex: 0 0 auto; }
+#AngelFinSettingsPage .af-live-card.running .af-live-dot { background: var(--af-accent-bright); animation: afPulse 1.4s ease-in-out infinite; }
+#AngelFinSettingsPage .af-live-card.completed .af-live-dot { background: #4fd88f; }
+#AngelFinSettingsPage .af-live-card.failed .af-live-dot { background: #ff7a7a; }
+@keyframes afPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.85); } }
+#AngelFinSettingsPage .af-live-sub { font-size: 12px; color: var(--af-muted); margin-bottom: 8px; }
+#AngelFinSettingsPage .af-progress-track { height: 8px; background: rgba(255,255,255,.08); border-radius: 999px; overflow: hidden; margin-bottom: 10px; }
+#AngelFinSettingsPage .af-progress-bar { height: 100%; background: linear-gradient(90deg, #00a4dc, #22b8e6); border-radius: 999px; transition: width .35s ease; }
+#AngelFinSettingsPage .af-live-card.completed .af-progress-bar { background: #4fd88f; }
+#AngelFinSettingsPage .af-live-card.failed .af-progress-bar { background: #ff7a7a; }
+#AngelFinSettingsPage .af-live-stats { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 8px; }
+#AngelFinSettingsPage .af-live-chip { font-size: 11.5px; color: var(--af-text); background: rgba(255,255,255,.04); border: 1px solid var(--af-border); border-radius: 6px; padding: 3px 8px; }
+#AngelFinSettingsPage .af-live-chip strong { color: var(--af-muted); font-weight: 600; margin-right: 4px; }
+#AngelFinSettingsPage .af-live-log { margin: 8px 0 0; padding: 8px 10px; max-height: 170px; overflow-y: auto; background: #141518; border: 1px solid var(--af-border); border-radius: 7px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.45; color: #c7cbd6; white-space: pre-wrap; word-break: break-word; }
 #AngelFinSettingsPage .af-embed .af-sync-card { border: 1px solid var(--af-border); border-radius: 8px; padding: 10px 12px; background: rgba(255,255,255,.02); }
 #AngelFinSettingsPage .af-embed .af-sync-warning { border: 1px solid rgba(253,230,138,.45); border-radius: 8px; padding: 8px 10px; color: #fde68a; font-size: 12px; margin: 0 0 8px; }
 #AngelFinSettingsPage .af-embed .af-sync-queue { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--af-border); }

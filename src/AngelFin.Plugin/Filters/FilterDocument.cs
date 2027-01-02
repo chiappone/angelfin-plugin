@@ -374,4 +374,8 @@ public sealed class MetaCounts
 
     [JsonPropertyName("skip")]
     public int Skip { get; set; }
+
+    [JsonPropertyName("warn")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Warn { get; set; }
 }

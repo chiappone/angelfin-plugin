@@ -68,6 +68,30 @@ public sealed record VisionSweepResult(
     int SheetsFailed,
     int SummaryEvidenceSheets = 0);
 
+/// <summary>Live per-sheet / per-subgrid progress report from the vision sweep.</summary>
+public sealed record VisionSweepProgress(
+    int SheetIndex,
+    int TotalSheets,
+    int SubgridIndex,
+    int SubgridCount,
+    long WindowStartMs,
+    long WindowEndMs,
+    int HitsSoFar,
+    string Detail);
+
+/// <summary>
+/// Options controlling the upgraded Trickplay vision sweep pipeline.
+/// </summary>
+public sealed record VisionSweepOptions(
+    int SubgridSize = 5,
+    bool EnhanceTiles = true,
+    bool ConfirmTiles = true,
+    bool AutoSkipConfirmed = false,
+    IReadOnlyList<string>? ImdbSexNudityBullets = null,
+    Action<VisionSweepProgress>? OnProgress = null,
+    bool IncludeSexNudity = true,
+    bool IncludeViolence = true);
+
 /// <summary>
 /// Persisted sheet-level accounting for the sweep stage (written beside
 /// <c>vision-sweep.json</c>): lets draft assembly know whether any sheet was

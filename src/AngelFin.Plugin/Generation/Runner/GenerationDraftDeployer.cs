@@ -145,7 +145,7 @@ public sealed class GenerationDraftDeployer
             }
 
             doc.Revision = (existing?.Revision ?? 0) + 1;
-            File.WriteAllText(targetPath, JsonSerializer.Serialize(doc, WriteOptions));
+            AtomicFileWriter.WriteTextAtomic(targetPath, JsonSerializer.Serialize(doc, WriteOptions), createBackup: true);
             _logger.LogInformation(
                 "AngelFin local filter deploy: wrote {File} (filterId={FilterId}, revision={Revision}, {Entries} entries).",
                 targetPath,
@@ -244,7 +244,7 @@ public sealed class GenerationDraftDeployer
             }
 
             doc.Revision = (existing?.Revision ?? 0) + 1;
-            File.WriteAllText(targetPath, SeriesDraftAssembler.Serialize(doc));
+            AtomicFileWriter.WriteTextAtomic(targetPath, SeriesDraftAssembler.Serialize(doc), createBackup: true);
             _logger.LogInformation(
                 "AngelFin local series filter deploy: wrote {File} (filterId={FilterId}, revision={Revision}, {Episodes} episodes).",
                 targetPath,
