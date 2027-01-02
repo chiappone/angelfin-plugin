@@ -394,6 +394,11 @@ public sealed class GenerationPipeline : IGenerationPipeline
             }
         }
 
+        var requestedCategories = context.Job.RequestedCategories;
+        var hasScope = requestedCategories is { Count: > 0 };
+        var includeSexNudity = !hasScope || requestedCategories!.Contains(CategoryActions.SexNudity);
+        var includeViolence = !hasScope || requestedCategories!.Contains(CategoryActions.Violence);
+
         var sweepOptions = new VisionSweepOptions(
             SubgridSize: config.VisionSubgridSize,
             EnhanceTiles: config.VisionEnhanceTiles,
@@ -409,7 +414,9 @@ public sealed class GenerationPipeline : IGenerationPipeline
                     ? detail
                     : null;
                 GenerationLiveStatus.Shared.ReportUnit("sheet", p.SheetIndex, p.TotalSheets, detail, p.HitsSoFar, logLine);
-            });
+            },
+            IncludeSexNudity: includeSexNudity,
+            IncludeViolence: includeViolence);
 
         var sweep = await _visionSweep.SweepWithStatsAsync(
             set, config.LlmModel, config.LlmEndpointUrl, config.LlmApiKey, ct,

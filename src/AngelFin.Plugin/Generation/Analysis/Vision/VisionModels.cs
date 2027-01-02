@@ -88,7 +88,9 @@ public sealed record VisionSweepOptions(
     bool ConfirmTiles = true,
     bool AutoSkipConfirmed = false,
     IReadOnlyList<string>? ImdbSexNudityBullets = null,
-    Action<VisionSweepProgress>? OnProgress = null);
+    Action<VisionSweepProgress>? OnProgress = null,
+    bool IncludeSexNudity = true,
+    bool IncludeViolence = true);
 
 /// <summary>
 /// Persisted sheet-level accounting for the sweep stage (written beside

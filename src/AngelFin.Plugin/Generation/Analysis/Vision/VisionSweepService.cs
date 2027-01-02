@@ -99,7 +99,8 @@ public sealed class VisionSweepService
         var enhance = options?.EnhanceTiles ?? false;
         var confirmTiles = options?.ConfirmTiles ?? false;
         var imdbBullets = options?.ImdbSexNudityBullets;
-        var confirmPrompt = confirmTiles ? BuildConfirmTilePrompt() : string.Empty;
+        var includeSexNudity = options?.IncludeSexNudity ?? true;
+        var includeViolence = options?.IncludeViolence ?? true;
 
         for (var sheetIndex = 0; sheetIndex < set.SheetPaths.Count; sheetIndex++)
         {
@@ -130,7 +131,8 @@ public sealed class VisionSweepService
                         hits.Count,
                         $"Scanning sheet {sheetIndex + 1}/{set.SheetPaths.Count} · grid {subIdx + 1}/{subgrids.Count}"));
 
-                    var subPrompt = BuildSubgridPrompt(chunk.SubRows, chunk.SubCols, chunk.Labeled, imdbBullets);
+                    var subPrompt = BuildSubgridPrompt(
+                        chunk.SubRows, chunk.SubCols, chunk.Labeled, imdbBullets, includeSexNudity, includeViolence);
                     string subReply;
                     try
                     {
@@ -206,6 +208,7 @@ public sealed class VisionSweepService
                             string confirmReply;
                             try
                             {
+                                var confirmPrompt = BuildConfirmTilePrompt(candidate.Type);
                                 confirmReply = await _chat.CompleteVisionAsync(
                                     endpointUrl, model, apiKey, new[] { tileUrl }, confirmPrompt, ct, provider)
                                     .ConfigureAwait(false);
@@ -426,14 +429,64 @@ public sealed class VisionSweepService
             "\"desc\": \"<5 words>\"}]}. Empty array if none.";
     }
 
-    /// <summary>Port of <c>build_prompt</c> from <c>af_trickplay_scan.py</c> (0-indexed sub-grids).</summary>
+    /// <summary>
+    /// Builds the 0-indexed sub-grid prompt respecting the requested visual
+    /// categories so both <c>sexNudity</c> and <c>violence</c> are preserved
+    /// when enabled.
+    /// </summary>
     internal static string BuildSubgridPrompt(
-        int rows, int cols, bool labeled, IReadOnlyList<string>? imdbBullets = null)
+        int rows,
+        int cols,
+        bool labeled,
+        IReadOnlyList<string>? imdbBullets = null,
+        bool includeSexNudity = true,
+        bool includeViolence = true)
     {
         var labelHint = labeled
             ? "Each tile has thin grid borders and a [row,col] label in its top-left corner.\n"
             : string.Empty;
-        var hints = ImdbParentsGuideService.FormatPromptHints(imdbBullets);
+        var hints = includeSexNudity ? ImdbParentsGuideService.FormatPromptHints(imdbBullets) : string.Empty;
+
+        if (includeSexNudity && includeViolence)
+        {
+            return
+                $"You are inspecting a {rows}x{cols} Trickplay video contact sheet grid.\n" +
+                $"Rows are 0-indexed from top (0) to bottom ({rows - 1}).\n" +
+                $"Columns are 0-indexed from left (0) to right ({cols - 1}).\n" +
+                labelHint + "\n" +
+                "Task: Scan EVERY tile and report any tiles showing:\n" +
+                "(a) nudity, partial nudity, lingerie/underwear, kissing, sexual activity, or intimate bedroom/making-out scenes " +
+                "(\"type\": \"sexual\" or \"nudity\"),\n" +
+                "(b) graphic violence — blood, gore, physical attacks, or weapons causing injury (\"type\": \"violence\").\n" +
+                "IMPORTANT GUARDRAILS:\n" +
+                "- Darkness alone is NOT content.\n" +
+                "- Ordinary clothed conversation, aircraft, jets, ships, cars, other vehicles, and armor alone are NOT content.\n" +
+                "- Do NOT flag shirtless non-intimate scenes or combat/action poses as \"sexual\" or \"nudity\".\n" +
+                hints + "\n" +
+                "Output format:\n" +
+                "Return ONLY valid JSON: {\"hits\": [{\"row\": <0-" + (rows - 1) + ">, \"col\": <0-" + (cols - 1) +
+                ">, \"type\": \"sexual\"|\"nudity\"|\"violence\", \"confidence\": <0-1>, \"desc\": \"<short>\"}]}.\n" +
+                "If no tiles match, return [] or {\"hits\": []} with no extra commentary.";
+        }
+
+        if (includeViolence && !includeSexNudity)
+        {
+            return
+                $"You are inspecting a {rows}x{cols} Trickplay video contact sheet grid.\n" +
+                $"Rows are 0-indexed from top (0) to bottom ({rows - 1}).\n" +
+                $"Columns are 0-indexed from left (0) to right ({cols - 1}).\n" +
+                labelHint + "\n" +
+                "Task: Scan EVERY tile and identify any tiles showing graphic violence — blood, gore, " +
+                "physical attacks, or weapons causing injury.\n" +
+                "IMPORTANT GUARDRAILS:\n" +
+                "- Darkness alone is NOT content.\n" +
+                "- Ignore non-violent vehicles, aircraft, armor, and ordinary clothed conversation.\n\n" +
+                "Output format:\n" +
+                "Return ONLY valid JSON: {\"hits\": [{\"row\": <0-" + (rows - 1) + ">, \"col\": <0-" + (cols - 1) +
+                ">, \"type\": \"violence\", \"confidence\": <0-1>, \"desc\": \"<short>\"}]}.\n" +
+                "If no tiles match, return [] or {\"hits\": []} with no extra commentary.";
+        }
+
         return
             $"You are inspecting a {rows}x{cols} Trickplay video contact sheet grid.\n" +
             $"Rows are 0-indexed from top (0) to bottom ({rows - 1}).\n" +
@@ -453,15 +506,29 @@ public sealed class VisionSweepService
             "If no tiles match, return [] with no extra commentary.";
     }
 
-    /// <summary>Port of <c>build_confirm_prompt</c> from <c>af_trickplay_scan.py</c>.</summary>
-    internal static string BuildConfirmTilePrompt() =>
-        "Inspect this single upscaled video frame.\n" +
-        "Does it show nudity, partial nudity, lingerie/underwear, kissing, sexual activity, " +
-        "or an intimate bedroom/making-out scene?\n" +
-        "Ignore shirtless non-intimate scenes, combat, explosions, armor, weapons, aircraft, vehicles, " +
-        "and ordinary clothed conversation.\n" +
-        "Return ONLY valid JSON: {\"confirmed\": true, \"reason\": \"short description\"} " +
-        "or {\"confirmed\": false, \"reason\": \"short description\"}.";
+    /// <summary>Category-aware 2× single-tile confirmation prompt.</summary>
+    internal static string BuildConfirmTilePrompt(string candidateType = "sexual")
+    {
+        if (string.Equals(candidateType, ViolenceType, StringComparison.OrdinalIgnoreCase))
+        {
+            return
+                "Inspect this single upscaled video frame.\n" +
+                "Does it show graphic violence — blood, gore, physical attacks, or weapons causing injury?\n" +
+                "Ignore non-violent vehicles, aircraft, armor, action poses without injury, darkness alone, " +
+                "and ordinary clothed conversation.\n" +
+                "Return ONLY valid JSON: {\"confirmed\": true, \"reason\": \"short description\"} " +
+                "or {\"confirmed\": false, \"reason\": \"short description\"}.";
+        }
+
+        return
+            "Inspect this single upscaled video frame.\n" +
+            "Does it show nudity, partial nudity, lingerie/underwear, kissing, sexual activity, " +
+            "or an intimate bedroom/making-out scene?\n" +
+            "Ignore shirtless non-intimate scenes, combat, explosions, armor, weapons, aircraft, vehicles, " +
+            "and ordinary clothed conversation.\n" +
+            "Return ONLY valid JSON: {\"confirmed\": true, \"reason\": \"short description\"} " +
+            "or {\"confirmed\": false, \"reason\": \"short description\"}.";
+    }
 
     /// <summary>
     /// Strips <c>&lt;think&gt;...&lt;/think&gt;</c> blocks and Markdown code

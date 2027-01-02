@@ -764,7 +764,7 @@ export default function (view, params) {
             visionEnhanceTiles: el('VisionEnhanceTiles') ? el('VisionEnhanceTiles').checked : true,
             visionTileConfirmEnabled: el('VisionTileConfirmEnabled') ? el('VisionTileConfirmEnabled').checked : true,
             visionAutoSkipConfirmed: el('VisionAutoSkipConfirmed') ? el('VisionAutoSkipConfirmed').checked : false,
-            imdbParentsGuideEnabled: el('ImdbParentsGuideEnabled') ? el('ImdbParentsGuideEnabled').checked : true,
+            imdbParentsGuideEnabled: el('ImdbParentsGuideEnabled') ? el('ImdbParentsGuideEnabled').checked : false,
             subtitleFallbackEnabled: el('SubtitleFallbackEnabled').checked,
             categoryScope: scope
         };

@@ -81,6 +81,7 @@ public static class CommunityIngestMapper
             edition["name"] = "theatrical";
         }
 
+        NormalizeWarnEntriesForCommunity(doc);
         ingestJson = root.ToJsonString();
         return true;
     }
@@ -149,8 +150,81 @@ public static class CommunityIngestMapper
         work["mediaType"] = "series";
         doc["filterId"] = string.IsNullOrWhiteSpace(filterIdOverride) ? "pending-ingest" : filterIdOverride;
 
+        NormalizeWarnEntriesForCommunity(doc);
         ingestJson = root.ToJsonString();
         return true;
+    }
+
+    /// <summary>
+    /// Keeps Community registry payloads backward-compatible with schema v1/v3
+    /// (which only accept <c>mute</c>/<c>skip</c>): converts local-only
+    /// <c>warn</c> entries to pending-review <c>skip</c> entries and drops
+    /// <c>meta.counts.warn</c> while recomputing <c>mute</c>/<c>skip</c>.
+    /// </summary>
+    internal static void NormalizeWarnEntriesForCommunity(JsonObject doc)
+    {
+        var changed = false;
+        if (doc["entries"] is JsonArray movieEntries)
+        {
+            changed |= NormalizeEntryArray(movieEntries);
+        }
+
+        if (doc["episodes"] is JsonArray episodes)
+        {
+            foreach (var epNode in episodes)
+            {
+                if (epNode is JsonObject epObj && epObj["entries"] is JsonArray epEntries)
+                {
+                    changed |= NormalizeEntryArray(epEntries);
+                }
+            }
+        }
+
+        if (doc["meta"] is JsonObject meta && meta["counts"] is JsonObject counts)
+        {
+            var hadWarn = counts.Remove("warn");
+            if ((changed || hadWarn) && doc["entries"] is JsonArray entries)
+            {
+                var muteCount = 0;
+                var skipCount = 0;
+                foreach (var node in entries)
+                {
+                    var act = (node as JsonObject)?["recommendedAction"]?.ToString();
+                    if (string.Equals(act, "mute", StringComparison.OrdinalIgnoreCase))
+                    {
+                        muteCount++;
+                    }
+                    else if (string.Equals(act, "skip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        skipCount++;
+                    }
+                }
+
+                counts["mute"] = muteCount;
+                counts["skip"] = skipCount;
+            }
+        }
+    }
+
+    private static bool NormalizeEntryArray(JsonArray entries)
+    {
+        var changed = false;
+        foreach (var node in entries)
+        {
+            if (node is not JsonObject entry)
+            {
+                continue;
+            }
+
+            var action = entry["recommendedAction"]?.ToString();
+            if (string.Equals(action, "warn", StringComparison.OrdinalIgnoreCase))
+            {
+                entry["recommendedAction"] = "skip";
+                changed = true;
+            }
+        }
+
+        return changed;
     }
 
     private static long? TryReadPositiveInteger(JsonNode? node)

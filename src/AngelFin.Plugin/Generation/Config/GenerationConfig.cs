@@ -58,11 +58,12 @@ public sealed class GenerationConfig
     public bool VisionAutoSkipConfirmed { get; set; } = false;
 
     /// <summary>
-    /// When true, fetch and cache IMDb Parents Guide "Sex &amp; Nudity" bullets
-    /// using <c>work.imdbId</c> and inject them as hints into the vision prompt.
+    /// When true (opt-in, default false), fetch and cache IMDb Parents Guide
+    /// "Sex &amp; Nudity" bullets using <c>work.imdbId</c> and inject them as
+    /// hints into the vision prompt.
     /// </summary>
     [JsonPropertyName("imdbParentsGuideEnabled")]
-    public bool ImdbParentsGuideEnabled { get; set; } = true;
+    public bool ImdbParentsGuideEnabled { get; set; } = false;
 
     /// <summary>Category scope for generation: which categories the pipeline generates entries for.</summary>
     [JsonPropertyName("categoryScope")]

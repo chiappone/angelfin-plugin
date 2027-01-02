@@ -5,6 +5,8 @@ using AngelFin.Plugin.Api;
 using AngelFin.Plugin.Filters;
 using AngelFin.Plugin.Generation.Analysis.Trickplay;
 using AngelFin.Plugin.Generation.Analysis.Vision;
+using AngelFin.Plugin.Generation.Config;
+using AngelFin.Plugin.Generation.Pipeline;
 using AngelFin.Plugin.Generation.Runner;
 using AngelFin.Plugin.Planning;
 using Microsoft.AspNetCore.Mvc;
@@ -347,6 +349,71 @@ public sealed class VisionPipelineUpgradeTests : IDisposable
         {
             AngelFinRuntime.FilterDataDirectory = previousDir;
         }
+    }
+
+    [Fact]
+    public void BuildSubgridPrompt_PreservesViolenceAndSexNudity_BasedOnCategoryScope()
+    {
+        var both = VisionSweepService.BuildSubgridPrompt(5, 5, labeled: true, includeSexNudity: true, includeViolence: true);
+        Assert.Contains("nudity", both, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("graphic violence", both, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"violence\"", both, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[row,col]", both, StringComparison.OrdinalIgnoreCase);
+
+        var violenceOnly = VisionSweepService.BuildSubgridPrompt(5, 5, labeled: true, includeSexNudity: false, includeViolence: true);
+        Assert.Contains("graphic violence", violenceOnly, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("lingerie", violenceOnly, StringComparison.OrdinalIgnoreCase);
+
+        var sexOnly = VisionSweepService.BuildSubgridPrompt(5, 5, labeled: true, includeSexNudity: true, includeViolence: false);
+        Assert.Contains("lingerie", sexOnly, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("IGNORE combat", sexOnly, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Contains("graphic violence", VisionSweepService.BuildConfirmTilePrompt("violence"), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("lingerie", VisionSweepService.BuildConfirmTilePrompt("sexual"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ImdbParentsGuide_IsOptInByDefault()
+    {
+        Assert.False(new GenerationConfig().ImdbParentsGuideEnabled);
+    }
+
+    [Fact]
+    public void CommunityIngestMapper_ConvertsWarnEntriesToSkip_AndRemovesWarnCount()
+    {
+        const string draft = """
+            {
+              "schemaVersion": 1,
+              "work": { "title": "Test", "year": 2026, "mediaType": "Video" },
+              "edition": { "runtimeMs": 600000 },
+              "entries": [
+                { "startMs": 10000, "endMs": 15000, "recommendedAction": "warn", "category": "sexNudity", "severity": 3, "label": "[REVIEW] test", "provenance": { "source": "vision-sweep", "reviewed": false } },
+                { "startMs": 20000, "endMs": 22000, "recommendedAction": "mute", "category": "language", "severity": 2, "label": "word" }
+              ],
+              "meta": { "counts": { "mute": 1, "skip": 0, "warn": 1 } }
+            }
+            """;
+
+        var item = new GenerationItemInfo(
+            "item-1",
+            "Test",
+            2026,
+            "Video",
+            600_000,
+            new Dictionary<string, string> { ["Tmdb"] = "12345" });
+
+        var ok = CommunityIngestMapper.TryBuildIngestDocument(draft, item, out var ingestJson, out var error);
+        Assert.True(ok, error);
+
+        using var parsed = JsonDocument.Parse(ingestJson);
+        var entries = parsed.RootElement.GetProperty("entries");
+        Assert.Equal("skip", entries[0].GetProperty("recommendedAction").GetString());
+        Assert.Equal("mute", entries[1].GetProperty("recommendedAction").GetString());
+
+        var counts = parsed.RootElement.GetProperty("meta").GetProperty("counts");
+        Assert.False(counts.TryGetProperty("warn", out _));
+        Assert.Equal(1, counts.GetProperty("skip").GetInt32());
+        Assert.Equal(1, counts.GetProperty("mute").GetInt32());
     }
 
     [Fact]
